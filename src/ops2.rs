@@ -1,0 +1,455 @@
+//! Pixel and file operations the menus run, and the canvas's right-click menu.
+
+use crate::app::App;
+use crate::dialogs::Dialog;
+use crate::menus::{Action, AlignTo, Fit, MItem};
+use crate::model::*;
+use crate::ops::{remove_nodes, tidy_stories};
+use eframe::egui;
+use kurbo::{Affine, Point};
+
+impl App {
+    pub fn flatten(&mut self) {
+        let Some(tab) = self.tab() else { return };
+        let page = tab.page;
+        let pg = &tab.pages()[page];
+        let scale = (tab.doc.dpi / 72.0).min(6000.0 / pg.w.max(pg.h).max(1.0));
+        let Some(comp) = self.composite(page, scale) else { return };
+        self.edit("Acoplar", |t| {
+            let id = t.doc.new_id();
+            let lid = t.doc.new_id();
+            let px = Node::new(id, "Fondo", Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new((*comp).clone())), xf: Xf::from(Affine::scale(1.0 / scale)), source: None }));
+            let mut layer = Node::new(lid, "Capa 1", Kind::Group);
+            layer.children.push(px);
+            if let Some(p) = t.pages_mut().get_mut(page) {
+                p.layers = vec![layer];
+                p.bg = None;
+                p.master = None;
+            }
+            tidy_stories(&mut t.doc);
+            t.sel = vec![id];
+        });
+    }
+
+    pub fn rasterize_selection(&mut self) {
+        let Some(tab) = self.tab() else { return };
+        let scale = tab.doc.dpi / 72.0;
+        let items: Vec<Node> = tab.selected().iter().filter(|n| !matches!(n.kind, Kind::Pixel(_))).map(|n| (*n).clone()).collect();
+        let mut outs = vec![];
+        {
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) };
+            for n in items {
+                let Some(b) = n.page_bounds() else { continue };
+                let b = b.inflate(2.0, 2.0);
+                let (w, h) = (((b.width() * scale).ceil() as u32).max(1), ((b.height() * scale).ceil() as u32).max(1));
+                let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { continue };
+                crate::render::render_node(&ctx, &n, &mut pm, Affine::scale(scale) * Affine::translate((-b.x0, -b.y0)), None);
+                outs.push((n.id, n.name.clone(), pm, b));
+            }
+        }
+        self.edit("Rasterizar", |t| {
+            for (id, name, pm, b) in outs {
+                let Some(p) = t.doc.find(id) else { continue };
+                let node = Node::new(id, &name, Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(Affine::translate((b.x0, b.y0)) * Affine::scale(1.0 / scale)), source: None }));
+                if let Some((list, i)) = t.doc.siblings_mut(&p) {
+                    list[i] = node;
+                }
+            }
+            tidy_stories(&mut t.doc);
+        });
+    }
+
+    pub fn merge_down(&mut self, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(id) = tab.sel.first().copied() else { return };
+        let Some(p) = tab.doc.find(id) else { return };
+        let i = *p.idx.last().unwrap();
+        if i == 0 {
+            self.notify("No hay ninguna capa debajo.", now);
+            return;
+        }
+        let mut below_path = p.clone();
+        *below_path.idx.last_mut().unwrap() = i - 1;
+        let (Some(top), Some(below)) = (tab.doc.node(&p).cloned(), tab.doc.node(&below_path).cloned()) else { return };
+        let scale = tab.doc.dpi / 72.0;
+        let Some(b) = top.page_bounds().into_iter().chain(below.page_bounds()).reduce(|a, b| a.union(b)) else { return };
+        let (w, h) = (((b.width() * scale).ceil() as u32).max(1), ((b.height() * scale).ceil() as u32).max(1));
+        let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return };
+        {
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) };
+            let xf = Affine::scale(scale) * Affine::translate((-b.x0, -b.y0));
+            crate::render::render_node(&ctx, &below, &mut pm, xf, None);
+            crate::render::render_node(&ctx, &top, &mut pm, xf, None);
+        }
+        let (bid, name) = (below.id, below.name.clone());
+        self.edit("Combinar hacia abajo", |t| {
+            remove_nodes(&mut t.doc, &[id]);
+            if let Some(bp) = t.doc.find(bid) {
+                let node = Node::new(bid, &name, Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(Affine::translate((b.x0, b.y0)) * Affine::scale(1.0 / scale)), source: None }));
+                if let Some((list, j)) = t.doc.siblings_mut(&bp) {
+                    list[j] = node;
+                }
+            }
+            tidy_stories(&mut t.doc);
+            t.sel = vec![bid];
+        });
+    }
+
+    pub fn add_mask(&mut self, from_sel: bool, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(n) = tab.first_selected().cloned() else {
+            self.notify("Selecciona una capa.", now);
+            return;
+        };
+        let Some(b) = n.page_bounds() else { return };
+        let scale = (tab.doc.dpi / 72.0).min(4000.0 / b.width().max(b.height()).max(1.0));
+        let (w, h) = (((b.width() * scale).ceil() as u32).max(1), ((b.height() * scale).ceil() as u32).max(1));
+        let mut r = Raster::new(w, h);
+        {
+            let pm = r.make_mut();
+            match (&tab.psel, from_sel) {
+                (Some(s), true) => {
+                    for y in 0..h {
+                        for x in 0..w {
+                            let v = (s.at_pt(b.x0 + (x as f64 + 0.5) / scale, b.y0 + (y as f64 + 0.5) / scale) * 255.0) as u8;
+                            pm.pixels_mut()[(y * w + x) as usize] = tiny_skia::PremultipliedColorU8::from_rgba(v, v, v, 255).unwrap();
+                        }
+                    }
+                }
+                _ => pm.fill(tiny_skia::Color::WHITE),
+            }
+        }
+        let id = n.id;
+        self.edit("Máscara de capa", |t| {
+            if let Some(node) = t.doc.get_mut(id) {
+                node.mask = Some(MaskData { raster: r, xf: Xf::from(Affine::translate((b.x0, b.y0)) * Affine::scale(1.0 / scale)), enabled: true });
+            }
+            t.psel = None;
+        });
+    }
+
+    /// Applies (pixels) or deletes the masks of the selection.
+    pub fn mask_done(&mut self, apply: bool) {
+        let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
+        self.edit(if apply { "Aplicar máscara" } else { "Eliminar máscara" }, |t| {
+            for id in ids {
+                let Some(n) = t.doc.get_mut(id) else { continue };
+                let Some(mask) = n.mask.take() else { continue };
+                if !apply {
+                    continue;
+                }
+                if let Kind::Pixel(p) = &mut n.kind {
+                    let (w, h) = (p.raster.w(), p.raster.h());
+                    let mut cov = tiny_skia::Pixmap::new(w, h).unwrap();
+                    let m = p.xf.a().inverse() * mask.xf.a();
+                    cov.draw_pixmap(0, 0, (*mask.raster.0).as_ref(), &tiny_skia::PixmapPaint::default(), crate::render::skia_xf(m), None);
+                    let data: Vec<u8> = cov.pixels().iter().map(|c| c.red()).collect();
+                    if let Some(mk) = tiny_skia::Mask::from_vec(data, tiny_skia::IntSize::from_wh(w, h).unwrap()) {
+                        p.raster.make_mut().apply_mask(&mk);
+                    }
+                } else {
+                    n.mask = Some(mask);
+                }
+            }
+        });
+    }
+
+    pub fn select_alpha(&mut self, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(id) = tab.active_pixel() else {
+            self.notify("Selecciona una capa de píxeles.", now);
+            return;
+        };
+        let Some(page) = tab.page_of(id) else { return };
+        let Some(Kind::Pixel(p)) = tab.doc.get(id).map(|n| &n.kind) else { return };
+        let pg = tab.pages()[page].clone();
+        let scale = (tab.doc.dpi / 72.0).min(3000.0 / pg.w.max(pg.h).max(1.0));
+        let mut s = crate::raster::Selection::empty(page, pg.w, pg.h, scale);
+        let inv = p.xf.a().inverse();
+        for y in 0..s.h {
+            for x in 0..s.w {
+                let q = inv * Point::new((x as f64 + 0.5) / scale, (y as f64 + 0.5) / scale);
+                if q.x >= 0.0 && q.y >= 0.0 {
+                    if let Some(c) = p.raster.0.pixel(q.x as u32, q.y as u32) {
+                        s.data[(y * s.w + x) as usize] = c.alpha();
+                    }
+                }
+            }
+        }
+        if let Some(t) = self.tab_mut() {
+            t.psel = Some(s);
+        }
+    }
+
+    /// Runs a pixel operation on the active pixel layer, limited to the selection.
+    pub fn pixel_op(&mut self, label: &str, now: f64, f: &dyn Fn(&mut tiny_skia::Pixmap)) {
+        let Some(tab) = self.tab() else { return };
+        let Some(id) = tab.active_pixel() else {
+            self.notify("Selecciona una capa de píxeles en el panel Capas.", now);
+            return;
+        };
+        self.edit(label, |t| {
+            let psel = t.psel.clone();
+            if let Some(Node { kind: Kind::Pixel(p), .. }) = t.doc.get_mut(id) {
+                let xf = p.xf.a();
+                let orig = (*p.raster.0).clone();
+                let pm = p.raster.make_mut();
+                f(pm);
+                if let Some(s) = psel {
+                    let w = pm.width();
+                    let mask: Vec<u8> = (0..pm.width() * pm.height())
+                        .map(|i| {
+                            let q = xf * Point::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+                            (s.at_pt(q.x, q.y) * 255.0) as u8
+                        })
+                        .collect();
+                    crate::filters::mix_by_mask(pm, &orig, &mask);
+                }
+            }
+        });
+    }
+
+    pub fn fill_pixel_selection(&mut self, stroke: bool, now: f64) {
+        let fg = self.fg;
+        let Some(sel) = self.tab().and_then(|t| t.psel.clone()) else {
+            self.notify("Primero haz una selección de píxeles.", now);
+            return;
+        };
+        if let Some(t) = self.tab_mut() {
+            t.snapshot(if stroke { "Contornear" } else { "Rellenar" });
+        }
+        let Some(id) = self.ensure_pixel_layer(sel.page, true) else { return };
+        let Some(t) = self.tab_mut() else { return };
+        let dpi = t.doc.dpi;
+        if let Some(Node { kind: Kind::Pixel(p), .. }) = t.doc.get_mut(id) {
+            let xf = p.xf.a();
+            let pm = p.raster.make_mut();
+            let w = pm.width();
+            if stroke {
+                let mut pb = tiny_skia::PathBuilder::new();
+                for (a, b) in sel.outline() {
+                    pb.move_to(a.0 as f32, a.1 as f32);
+                    pb.line_to(b.0 as f32, b.1 as f32);
+                }
+                if let Some(path) = pb.finish() {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.set_color(crate::render::skia_color(fg));
+                    let st = tiny_skia::Stroke { width: 3.0 * (72.0 / dpi) as f32, ..Default::default() };
+                    pm.stroke_path(&path, &paint, &st, crate::render::skia_xf(xf.inverse()), None);
+                }
+            } else {
+                let mask: Vec<u8> = (0..pm.width() * pm.height())
+                    .map(|i| {
+                        let q = xf * Point::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+                        (sel.at_pt(q.x, q.y) * 255.0) as u8
+                    })
+                    .collect();
+                crate::raster::fill_mask(pm, &mask, fg, 1.0);
+            }
+        }
+        t.touch();
+    }
+
+    pub fn clear_pixels_in_selection(&mut self) {
+        let Some(tab) = self.tab() else { return };
+        let Some(id) = tab.active_pixel() else { return };
+        self.edit("Borrar píxeles", |t| {
+            let Some(sel) = t.psel.clone() else { return };
+            if let Some(Node { kind: Kind::Pixel(p), .. }) = t.doc.get_mut(id) {
+                let xf = p.xf.a();
+                let pm = p.raster.make_mut();
+                let w = pm.width();
+                for (i, px) in pm.pixels_mut().iter_mut().enumerate() {
+                    let q = xf * Point::new((i as u32 % w) as f64 + 0.5, (i as u32 / w) as f64 + 0.5);
+                    let k = 1.0 - sel.at_pt(q.x, q.y);
+                    if k < 1.0 {
+                        crate::raster::put(px, [px.red() as f32 * k, px.green() as f32 * k, px.blue() as f32 * k, px.alpha() as f32 * k]);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Places a picture: into the selected frame (filling it), or on the page.
+    pub fn add_picture(&mut self, page: usize, pm: tiny_skia::Pixmap, source: Option<String>, name: &str) {
+        let Some(tab) = self.tab() else { return };
+        let frame = tab.first_selected().filter(|n| matches!(&n.kind, Kind::Shape(_))).map(|n| n.id);
+        let dpi = tab.doc.dpi;
+        let pg = tab.pages().get(page).cloned();
+        let name = name.to_string();
+        self.edit("Colocar", |t| {
+            let id = t.doc.new_id();
+            let (w, h) = (pm.width() as f64, pm.height() as f64);
+            match frame {
+                Some(fid) => {
+                    let Some(fb) = t.doc.get(fid).and_then(|n| n.page_bounds()) else { return };
+                    let s = (fb.width() / w).max(fb.height() / h);
+                    let xf = Affine::translate((fb.x0 + (fb.width() - w * s) / 2.0, fb.y0 + (fb.height() - h * s) / 2.0)) * Affine::scale(s);
+                    let pic = Node::new(id, &name, Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(xf), source }));
+                    if let Some(f) = t.doc.get_mut(fid) {
+                        f.children.clear();
+                        f.children.push(pic);
+                        if let Kind::Shape(s) = &mut f.kind {
+                            s.frame = true;
+                        }
+                    }
+                    t.sel = vec![fid];
+                }
+                None => {
+                    let Some(pg) = pg else { return };
+                    let mut s = 72.0 / dpi.max(1.0);
+                    let fit = ((pg.w * 0.9) / (w * s)).min((pg.h * 0.9) / (h * s));
+                    if fit < 1.0 {
+                        s *= fit;
+                    }
+                    let xf = Affine::translate(((pg.w - w * s) / 2.0, (pg.h - h * s) / 2.0)) * Affine::scale(s);
+                    let pic = Node::new(id, &name, Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(xf), source }));
+                    t.insert(page, pic);
+                }
+            }
+        });
+    }
+
+    pub fn place(&mut self, now: f64) {
+        let Some(path) = crate::fileio::pick_place() else { return };
+        let page = self.tab().map(|t| t.page).unwrap_or(0);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext == "svg" {
+            match crate::fileio::import_svg(&path) {
+                Ok((nodes, w, h)) => {
+                    let center = self.tab().and_then(|t| t.pages().get(page).map(|p| Point::new(p.w / 2.0, p.h / 2.0))).unwrap_or(Point::ZERO);
+                    let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "SVG".into());
+                    self.edit("Colocar SVG", |t| {
+                        let id = t.doc.new_id();
+                        let mut g = Node::new(id, &name, Kind::Group);
+                        let mut next = t.doc.next_id + 1;
+                        for mut n in nodes {
+                            n.reassign_ids(&mut next);
+                            g.children.push(n);
+                        }
+                        t.doc.next_id = next;
+                        g.transform_by(Affine::translate((center.x - w / 2.0, center.y - h / 2.0)));
+                        t.insert(page, g);
+                    });
+                }
+                Err(e) => self.notify(format!("No se pudo colocar: {e}"), now),
+            }
+            return;
+        }
+        match crate::fileio::load_image(&path) {
+            Ok(pm) => {
+                let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.add_picture(page, pm, Some(path.display().to_string()), &name);
+            }
+            Err(e) => self.notify(format!("No se pudo colocar: {e}"), now),
+        }
+    }
+
+    pub fn print(&mut self, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let path = std::env::temp_dir().join(format!("{}.pdf", tab.title().replace('/', "-")));
+        let mut st = crate::dialogs::ExportState::new(tab);
+        st.kind = crate::menus::ExportKind::Pdf;
+        st.dpi = 200.0;
+        match crate::fileio::export(tab, &self.fonts, &st, &path) {
+            Ok(_) => {
+                let _ = std::process::Command::new("open").arg(&path).status();
+                self.notify("El PDF se abrió en Vista Previa: imprímelo desde allí con ⌘P.", now);
+            }
+            Err(e) => self.notify(format!("No se pudo preparar la impresión: {e}"), now),
+        }
+    }
+
+    pub fn package(&mut self, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(dir) = crate::fileio::pick_folder() else { return };
+        match crate::fileio::package(tab, &self.fonts, &dir) {
+            Ok(folder) => self.notify(format!("Paquete creado en {}", folder.display()), now),
+            Err(e) => self.notify(format!("No se pudo empaquetar: {e}"), now),
+        }
+    }
+
+    pub fn run_export(&mut self, st: crate::dialogs::ExportState, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let ext = match st.kind {
+            crate::menus::ExportKind::Png => "png",
+            crate::menus::ExportKind::Jpeg => "jpg",
+            crate::menus::ExportKind::Pdf => "pdf",
+            crate::menus::ExportKind::Svg => "svg",
+        };
+        let Some(path) = crate::fileio::pick_save(&tab.title(), ext) else { return };
+        match crate::fileio::export(tab, &self.fonts, &st, &path) {
+            Ok(n) => self.notify(format!("Exportado: {} ({} archivo{})", path.display(), n, if n == 1 { "" } else { "s" }), now),
+            Err(e) => self.notify(format!("No se pudo exportar: {e}"), now),
+        }
+    }
+
+    pub fn open_adjust_dialog(&mut self, i: usize, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(id) = tab.active_pixel() else {
+            self.notify("Selecciona una capa de píxeles, o usa Capa › Nueva capa de ajuste.", now);
+            return;
+        };
+        let Some(Kind::Pixel(p)) = tab.doc.get(id).map(|n| &n.kind) else { return };
+        let orig = p.raster.clone();
+        if let Some(adj) = Adj::all().get(i).cloned() {
+            self.dialog = Some(Dialog::Adjust { layer: id, adj, orig });
+        }
+    }
+
+    pub fn open_filter_dialog(&mut self, k: crate::menus::FilterKind, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(id) = tab.active_pixel() else {
+            self.notify("Los filtros trabajan sobre una capa de píxeles: selecciónala en el panel Capas.", now);
+            return;
+        };
+        let Some(Kind::Pixel(p)) = tab.doc.get(id).map(|n| &n.kind) else { return };
+        let orig = p.raster.clone();
+        self.dialog = Some(Dialog::Filter { layer: id, filter: crate::dialogs::default_filter(k), orig, preview: true });
+    }
+
+    /// Right-click menu on the canvas.
+    pub fn canvas_menu(&mut self, ui: &mut egui::Ui) {
+        use Action as A;
+        let a = |l: &str, act: A| MItem::Act { label: l.into(), act, key: None, checked: None, enabled: true };
+        let sub = |l: &str, items: Vec<MItem>| MItem::Sub { label: l.into(), items };
+        let (has_sel, has_text, has_frame, shapes) = match self.tab() {
+            Some(t) => {
+                let s = t.selected();
+                (!s.is_empty(), s.iter().any(|n| matches!(n.kind, Kind::Text(_))), s.iter().any(|n| matches!(&n.kind, Kind::Shape(sd) if sd.frame)), s.iter().filter(|n| matches!(n.kind, Kind::Shape(_))).count())
+            }
+            None => (false, false, false, 0),
+        };
+        let mut items = vec![];
+        if has_sel {
+            items.extend([a("Cortar", A::Cut), a("Copiar", A::Copy), a("Pegar", A::Paste), a("Duplicar", A::Duplicate), a("Borrar", A::Delete), MItem::Sep]);
+            items.push(sub("Organizar", vec![a("Traer al frente", A::Arrange(2)), a("Hacia delante", A::Arrange(1)), a("Hacia atrás", A::Arrange(-1)), a("Enviar detrás", A::Arrange(-2))]));
+            items.push(sub("Alinear", vec![a("Izquierda", A::AlignObjects(AlignTo::Left)), a("Centro horizontal", A::AlignObjects(AlignTo::HCenter)), a("Derecha", A::AlignObjects(AlignTo::Right)), a("Arriba", A::AlignObjects(AlignTo::Top)), a("Centro vertical", A::AlignObjects(AlignTo::VCenter)), a("Abajo", A::AlignObjects(AlignTo::Bottom))]));
+            items.extend([a("Agrupar", A::Group), a("Desagrupar", A::Ungroup), a("Bloquear", A::Lock), a("Ocultar", A::Hide), MItem::Sep, a("Convertir en curvas", A::ConvertToCurves)]);
+            if shapes >= 2 {
+                use crate::booleans::BoolOp as B;
+                items.push(sub("Geometría", vec![a("Añadir", A::Boolean(B::Add)), a("Sustraer", A::Boolean(B::Subtract)), a("Formar intersección", A::Boolean(B::Intersect)), a("Excluir superposición", A::Boolean(B::Xor)), a("Dividir", A::Boolean(B::Divide))]));
+            }
+            if has_frame || shapes == 1 {
+                items.push(a("Colocar imagen en el marco…", A::Place));
+            }
+            if has_frame {
+                items.push(sub("Encaje", vec![a("Llenar marco proporcionalmente", A::FitContent(Fit::FillProportional)), a("Encajar contenido proporcionalmente", A::FitContent(Fit::FitProportional)), a("Centrar contenido", A::FitContent(Fit::Center))]));
+            }
+            if has_text {
+                items.push(a("Opciones de marco de texto…", A::TextFrameOptions));
+                items.push(a("Crear contornos", A::CreateOutlines));
+            }
+            items.push(sub("Ajuste de texto", vec![a("Sin ajuste", A::Wrap(WrapMode::None)), a("Cuadro delimitador", A::Wrap(WrapMode::Box)), a("Saltar objeto", A::Wrap(WrapMode::Jump))]));
+            items.push(sub("Efectos", vec![a("Sombra paralela", A::DropShadow), a("Resplandor exterior", A::OuterGlow), a("Borrar efectos", A::ClearEffects)]));
+        } else {
+            items.extend([a("Pegar", A::Paste), a("Colocar…", A::Place), a("Seleccionar todo", A::SelectAll), MItem::Sep, a("Encajar página en la ventana", A::FitPage), a("Añadir página", A::AddPage)]);
+        }
+        let mut chosen = None;
+        crate::menus::draw_menu_items(ui, &items, &mut chosen);
+        if let Some(act) = chosen {
+            let ctx = ui.ctx().clone();
+            self.action(act, &ctx);
+        }
+    }
+}

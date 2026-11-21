@@ -1,0 +1,226 @@
+//! The sidebars, as floating cards in Pixelmator Pro's way. Left of the canvas (after the tools
+//! bar), Layers (and Pages in Form), which the top bar's drawer shows and hides. On the right,
+//! the options of the tool in use (and of the selection), changing at once with the tool,
+//! followed by the palettes kept open there. Other palettes spring open from the icon strip at
+//! the bottom of that card and fold away when the pointer leaves them; their pin keeps them in
+//! the sidebar.
+
+use crate::app::{App, Persona};
+use crate::studio::*;
+use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Vec2};
+
+pub const LEFT_W: f32 = 236.0;
+pub const RIGHT_W: f32 = 300.0;
+
+/// The palettes that open from the Tools sidebar's strip, per mode.
+pub fn palettes(p: Persona) -> Vec<u8> {
+    match p {
+        Persona::Vector => vec![P_COLOR, P_SWATCHES, P_FILL, P_OUTLINE, P_EFFECTS, P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_GLYPHS, P_NAVIGATOR, P_HISTORY],
+        Persona::Layout => vec![P_COLOR, P_SWATCHES, P_FILL, P_OUTLINE, P_EFFECTS, P_STYLES, P_CHARACTER, P_PARAGRAPH, P_WRAP, P_GLYPHS, P_PREFLIGHT, P_HISTORY],
+        Persona::Pixel => vec![P_COLOR, P_SWATCHES, P_BRUSHES, P_ADJUST, P_EFFECTS, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_TRANSFORM, P_HISTORY],
+    }
+}
+
+impl App {
+    /// The palettes kept open in the Tools sidebar for this mode.
+    pub fn docked(&self) -> Vec<u8> {
+        palettes(self.persona).into_iter().filter(|id| self.settings.dock.contains(id)).collect()
+    }
+
+    pub fn open_palette(&mut self, id: u8) {
+        self.settings.right_open = true;
+        if self.docked().contains(&id) {
+            self.dock_focus = Some(id);
+        } else {
+            self.spring = Some(id);
+            self.spring_left = None;
+        }
+    }
+
+    pub fn toggle_dock(&mut self, id: u8) {
+        if self.settings.dock.contains(&id) {
+            self.settings.dock.retain(|x| *x != id);
+        } else {
+            self.settings.dock.push(id);
+            if self.spring == Some(id) {
+                self.spring = None;
+            }
+        }
+        self.settings.save();
+    }
+
+    /// The Layers sidebar (left).
+    pub fn layers_sidebar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let full = ui.max_rect().shrink2(Vec2::new(4.0, 8.0));
+        crate::theme::paint_card(ui, full, &pal);
+        let full = full.shrink2(Vec2::new(2.0, 2.0));
+        let form = self.persona == Persona::Layout;
+        let mut tab = self.left_tab;
+        if form {
+            let r = Rect::from_min_size(full.min + Vec2::new(10.0, 8.0), Vec2::new(full.width() - 20.0, 24.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Páginas")], r.width());
+            self.left_tab = tab;
+        } else {
+            tab = 0;
+            ui.painter().text(full.min + Vec2::new(14.0, 20.0), Align2::LEFT_CENTER, "Capas", crate::theme::semibold(13.0), pal.ink);
+        }
+        let body = Rect::from_min_max(full.min + Vec2::new(8.0, 40.0), full.max - Vec2::new(8.0, 8.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            if tab == 1 {
+                self.pages_panel(ui);
+            } else {
+                egui::ScrollArea::vertical().id_salt("layers-side").auto_shrink(false).show(ui, |ui| self.panel(ui, P_LAYERS));
+            }
+        });
+    }
+
+    /// The options sidebar (right): the options of the tool in use and of the selection — they
+    /// change as soon as another tool is chosen — then the palettes kept open, and the palette
+    /// strip at the bottom.
+    pub fn options_sidebar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let card = ui.max_rect().shrink2(Vec2::new(4.0, 8.0));
+        crate::theme::paint_card(ui, card, &pal);
+        let full = card.shrink2(Vec2::new(2.0, 2.0));
+        let y = full.top() + 2.0;
+        let now = ui.input(|i| i.time);
+        // The palette strip at the bottom.
+        let strip_h = 40.0;
+        let strip = Rect::from_min_max(egui::pos2(full.left(), full.bottom() - strip_h), full.max);
+        // Options and the palettes kept open.
+        let body = Rect::from_min_max(egui::pos2(full.left() + 10.0, y + 8.0), egui::pos2(full.right() - 8.0, strip.top() - 4.0));
+        let docked = self.docked();
+        let focus = self.dock_focus.take();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical().id_salt(("tool-options", self.persona.idx())).auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                // Visualización ▸ Opciones de herramientas hides them, leaving the grid compact.
+                if self.settings.tool_options {
+                    self.panel_properties(ui);
+                }
+                for id in &docked {
+                    ui.add_space(8.0);
+                    let (name, icon) = panel_name(*id);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+                    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.line));
+                    crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 8.0, r.center().y + 2.0), Vec2::splat(13.0)), pal.muted);
+                    ui.painter().text(egui::pos2(r.left() + 20.0, r.center().y + 2.0), Align2::LEFT_CENTER, name, crate::theme::semibold(12.0), if focus == Some(*id) { pal.accent } else { pal.ink });
+                    let pin = Rect::from_center_size(egui::pos2(r.right() - 10.0, r.center().y + 2.0), Vec2::splat(18.0));
+                    let pr = ui.interact(pin, ui.id().with(("unpin", *id)), Sense::click()).on_hover_text("Quitar de la barra lateral");
+                    crate::icons::paint(ui, "pin-off", pin.shrink(3.0), if pr.hovered() { pal.ink } else { pal.accent });
+                    if pr.clicked() {
+                        self.toggle_dock(*id);
+                    }
+                    if focus == Some(*id) {
+                        ui.scroll_to_rect(r, Some(egui::Align::TOP));
+                    }
+                    self.panel(ui, *id);
+                }
+            });
+        });
+        ui.painter().line_segment([strip.left_top(), strip.right_top()], Stroke::new(1.0, pal.line));
+        let list = palettes(self.persona);
+        let w = ((strip.width() - 12.0) / list.len() as f32).min(32.0);
+        let mut hovered: Option<u8> = None;
+        for (i, id) in list.iter().enumerate() {
+            let r = Rect::from_center_size(egui::pos2(strip.left() + 6.0 + w * (i as f32 + 0.5), strip.center().y), Vec2::new(w - 2.0, 28.0));
+            let (name, icon) = panel_name(*id);
+            let resp = ui.interact(r, ui.id().with(("strip", *id)), Sense::click());
+            let pinned = docked.contains(id);
+            let open = self.spring == Some(*id);
+            if open {
+                ui.painter().rect_filled(r, CornerRadius::same(6), pal.sel);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(6), pal.hover);
+            }
+            crate::icons::paint(ui, icon, Rect::from_center_size(r.center(), Vec2::splat(16.0)), if open || resp.hovered() { pal.ink } else { pal.muted });
+            if pinned {
+                ui.painter().circle_filled(egui::pos2(r.center().x, r.bottom() - 1.0), 2.0, pal.accent);
+            }
+            let resp = resp.on_hover_text(if pinned { format!("{name} (en la barra lateral)") } else { format!("{name}: clic o pausa el puntero para abrirla; el alfiler la deja en la barra lateral") });
+            if resp.hovered() {
+                hovered = Some(*id);
+            }
+            if resp.clicked() {
+                if pinned {
+                    self.dock_focus = Some(*id);
+                } else {
+                    self.spring = if open { None } else { Some(*id) };
+                    self.spring_left = None;
+                }
+            }
+        }
+        match hovered {
+            Some(id) if !docked.contains(&id) => {
+                let since = *self.rail_hover.get_or_insert((id, now));
+                if since.0 != id {
+                    self.rail_hover = Some((id, now));
+                } else if (self.spring.is_some() && self.spring != Some(id)) || (self.spring.is_none() && now - since.1 > 0.55) {
+                    self.spring = Some(id);
+                    self.spring_left = None;
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            }
+            _ => self.rail_hover = None,
+        }
+        self.rail_rect = strip;
+    }
+
+    /// A palette that springs open next to the options sidebar.
+    pub fn spring_palette(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.spring else { return };
+        if !palettes(self.persona).contains(&id) {
+            self.spring = None;
+            return;
+        }
+        let pal = self.pal;
+        let size = Vec2::new(RIGHT_W - 20.0, 460.0_f32.min(ctx.content_rect().height() - 120.0).max(240.0));
+        let pos = egui::pos2(self.rail_rect.left() - size.x - 10.0, (self.rail_rect.bottom() - size.y).max(60.0));
+        let mut pin = false;
+        let area = egui::Area::new(egui::Id::new("spring-palette")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            let card = Rect::from_min_size(ui.max_rect().min, size);
+            ui.painter().add(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(if pal.dark { 120 } else { 45 }) }.as_shape(card, CornerRadius::same(crate::theme::CARD_RADIUS)));
+            crate::theme::paint_card(ui, card, &pal);
+            let (name, icon) = panel_name(id);
+            crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(card.left() + 18.0, card.top() + 17.0), Vec2::splat(14.0)), pal.muted);
+            ui.painter().text(egui::pos2(card.left() + 32.0, card.top() + 17.0), Align2::LEFT_CENTER, name, crate::theme::semibold(12.5), pal.ink);
+            let pr = Rect::from_center_size(egui::pos2(card.right() - 18.0, card.top() + 17.0), Vec2::splat(22.0));
+            let presp = ui.interact(pr, ui.id().with(("pin", id)), Sense::click()).on_hover_text("Dejarla en la barra lateral");
+            if presp.hovered() {
+                ui.painter().rect_filled(pr, CornerRadius::same(5), pal.hover);
+            }
+            crate::icons::paint(ui, "pin", pr.shrink(4.0), pal.muted);
+            pin = presp.clicked();
+            let body = Rect::from_min_max(egui::pos2(card.left() + 10.0, card.top() + 34.0), egui::pos2(card.right() - 10.0, card.bottom() - 8.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                egui::ScrollArea::vertical().id_salt(("spring", id)).auto_shrink(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                    self.panel(ui, id);
+                });
+            });
+            ui.allocate_rect(card, Sense::hover());
+        });
+        if pin {
+            self.toggle_dock(id);
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let inside = ctx.input(|i| i.pointer.hover_pos()).map(|p| area.response.rect.expand(10.0).contains(p) || self.rail_rect.contains(p)).unwrap_or(false);
+        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.any_popup_open() || ctx.egui_wants_keyboard_input();
+        if inside || busy {
+            self.spring_left = None;
+        } else {
+            let since = *self.spring_left.get_or_insert(now);
+            if now - since > 0.7 {
+                self.spring = None;
+                self.spring_left = None;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.spring = None;
+        }
+    }
+}

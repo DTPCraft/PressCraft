@@ -1,0 +1,7 @@
+/target
+/mobile/target
+/shots
+/research
+.DS_Store
+*.pdf-tmp
+*.presscraft-tmp

@@ -1,0 +1,542 @@
+//! Draws documents with tiny-skia: pages and their master items, vector shapes with solid and
+//! gradient fills, strokes with caps, joins and dashes, text from the composer, pixel layers,
+//! adjustment layers on what lies below, blend modes, opacity, layer masks, content clipped to
+//! frames, and layer effects (drop shadow, inner shadow, outer glow, outline, colour overlay,
+//! blur). The same code renders the canvas, thumbnails and exports.
+
+use crate::model::{Document, Effects, Geom, Gradient, Kind, Node, Page, Paint, Rgba, StrokeStyle};
+use crate::text::{FontDb, StoryLayout};
+use kurbo::{Affine, BezPath, PathEl, Rect};
+use std::collections::HashMap;
+use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
+
+pub struct Ctx<'a> {
+    pub doc: &'a Document,
+    pub fonts: &'a FontDb,
+    pub layouts: &'a HashMap<u64, StoryLayout>,
+    /// The Outline view: every object as a thin line, without fills, effects or adjustments.
+    pub outline: bool,
+    /// Faster, rougher drawing while something is being dragged.
+    pub draft: bool,
+    /// The number of the page being drawn: master text shows it where it has "#".
+    pub page_number: std::cell::Cell<Option<u32>>,
+}
+
+pub fn skia_xf(a: Affine) -> Transform {
+    let c = a.as_coeffs();
+    Transform::from_row(c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32, c[4] as f32, c[5] as f32)
+}
+
+pub fn to_skia_path(b: &BezPath) -> Option<tiny_skia::Path> {
+    let mut pb = tiny_skia::PathBuilder::new();
+    for el in b.elements() {
+        match *el {
+            PathEl::MoveTo(p) => pb.move_to(p.x as f32, p.y as f32),
+            PathEl::LineTo(p) => pb.line_to(p.x as f32, p.y as f32),
+            PathEl::QuadTo(c, p) => pb.quad_to(c.x as f32, c.y as f32, p.x as f32, p.y as f32),
+            PathEl::CurveTo(a, b, p) => pb.cubic_to(a.x as f32, a.y as f32, b.x as f32, b.y as f32, p.x as f32, p.y as f32),
+            PathEl::ClosePath => pb.close(),
+        }
+    }
+    pb.finish()
+}
+
+pub fn skia_color(c: Rgba) -> tiny_skia::Color {
+    tiny_skia::Color::from_rgba(c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0), c.a.clamp(0.0, 1.0)).unwrap_or(tiny_skia::Color::BLACK)
+}
+
+fn gradient_shader(g: &Gradient, radial: bool, bbox: Rect) -> Option<tiny_skia::Shader<'static>> {
+    let map = |p: [f64; 2]| tiny_skia::Point::from_xy((bbox.x0 + p[0] * bbox.width()) as f32, (bbox.y0 + p[1] * bbox.height()) as f32);
+    let mut stops: Vec<tiny_skia::GradientStop> = g.stops.iter().map(|(t, c)| tiny_skia::GradientStop::new(*t, skia_color(*c))).collect();
+    if stops.len() == 1 {
+        stops.push(stops[0]);
+    }
+    let (s, e) = (map(g.start), map(g.end));
+    if radial {
+        let r = ((e.x - s.x).powi(2) + (e.y - s.y).powi(2)).sqrt().max(0.5);
+        tiny_skia::RadialGradient::new(s, 0.0, s, r, stops, tiny_skia::SpreadMode::Pad, Transform::identity())
+    } else {
+        tiny_skia::LinearGradient::new(s, e, stops, tiny_skia::SpreadMode::Pad, Transform::identity())
+    }
+}
+
+/// A tiny-skia paint for a fill or stroke (gradients spread over `bbox`, the shape's own box).
+pub fn make_paint(p: &Paint, bbox: Rect) -> Option<tiny_skia::Paint<'static>> {
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    match p {
+        Paint::None => return None,
+        Paint::Solid(c) => paint.set_color(skia_color(*c)),
+        Paint::Linear(g) => paint.shader = gradient_shader(g, false, bbox)?,
+        Paint::Radial(g) => paint.shader = gradient_shader(g, true, bbox)?,
+        // Drawn as pictures by `paints::fill_path`; elsewhere their main colour.
+        other => paint.set_color(skia_color(other.main_color()?)),
+    }
+    Some(paint)
+}
+
+pub fn skia_stroke(s: &StrokeStyle) -> tiny_skia::Stroke {
+    let mut st = tiny_skia::Stroke {
+        width: s.width as f32,
+        miter_limit: s.miter as f32,
+        line_cap: match s.cap {
+            crate::model::Cap::Butt => tiny_skia::LineCap::Butt,
+            crate::model::Cap::Round => tiny_skia::LineCap::Round,
+            crate::model::Cap::Square => tiny_skia::LineCap::Square,
+        },
+        line_join: match s.join {
+            crate::model::Join::Miter => tiny_skia::LineJoin::Miter,
+            crate::model::Join::Round => tiny_skia::LineJoin::Round,
+            crate::model::Join::Bevel => tiny_skia::LineJoin::Bevel,
+        },
+        dash: None,
+    };
+    if s.dash.len() >= 2 {
+        let v: Vec<f32> = s.dash.iter().map(|d| (d * s.width).max(0.1) as f32).collect();
+        st.dash = tiny_skia::StrokeDash::new(v, 0.0);
+    }
+    st
+}
+
+fn checker_pattern() -> Pixmap {
+    let mut pm = Pixmap::new(16, 16).unwrap();
+    pm.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(214, 214, 218, 255);
+    for (x, y) in [(0.0, 0.0), (8.0, 8.0)] {
+        if let Some(r) = tiny_skia::Rect::from_xywh(x, y, 8.0, 8.0) {
+            pm.fill_rect(r, &paint, Transform::identity(), None);
+        }
+    }
+    pm
+}
+
+/// Fills a rectangle (device pixels) with the transparency checkerboard.
+pub fn fill_checker(target: &mut Pixmap, path: &tiny_skia::Path, xf: Transform) {
+    let pat = checker_pattern();
+    let shader = tiny_skia::Pattern::new(pat.as_ref(), tiny_skia::SpreadMode::Repeat, tiny_skia::FilterQuality::Nearest, 1.0, Transform::identity());
+    let paint = tiny_skia::Paint { shader, anti_alias: false, ..Default::default() };
+    target.fill_path(path, &paint, FillRule::Winding, xf, None);
+}
+
+fn avg_scale(a: Affine) -> f64 {
+    a.determinant().abs().sqrt().max(1e-6)
+}
+
+/// Draws a page (paper, master items, layers) with `xf` mapping page points to target pixels.
+pub fn render_page(ctx: &Ctx, page: &Page, target: &mut Pixmap, xf: Affine, clip_to_page: bool) {
+    let page_rect = to_skia_path(&kurbo::Shape::to_path(&page.rect(), 0.1)).unwrap();
+    let sxf = skia_xf(xf);
+    match page.bg {
+        _ if ctx.outline => {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(tiny_skia::Color::WHITE);
+            target.fill_path(&page_rect, &paint, FillRule::Winding, sxf, None);
+        }
+        Some(c) => {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(skia_color(c));
+            target.fill_path(&page_rect, &paint, FillRule::Winding, sxf, None);
+        }
+        None => fill_checker(target, &page_rect, sxf),
+    }
+    let clip = if clip_to_page {
+        let mut m = Mask::new(target.width(), target.height()).unwrap();
+        m.fill_path(&page_rect, FillRule::Winding, true, sxf);
+        Some(m)
+    } else {
+        None
+    };
+    // Master items show this page's number where their text has "#".
+    let number = ctx.page_number.get();
+    if let Some(mi) = page.master {
+        if let Some(master) = ctx.doc.masters.get(mi) {
+            for n in &master.layers {
+                render_node(ctx, n, target, xf, clip.as_ref());
+            }
+        }
+    }
+    ctx.page_number.set(None);
+    for n in &page.layers {
+        render_node(ctx, n, target, xf, clip.as_ref());
+    }
+    ctx.page_number.set(number);
+}
+
+/// A story with "#" replaced by a page number.
+fn numbered_story(s: &crate::model::Story, n: u32) -> crate::model::Story {
+    let mut s = s.clone();
+    let num = n.to_string();
+    for p in &mut s.paras {
+        while let Some(ci) = p.text.chars().position(|c| c == '#') {
+            let f = p.fmt_at(ci).clone();
+            p.delete(ci, ci + 1);
+            p.insert(ci, &num, f);
+        }
+    }
+    s
+}
+
+fn needs_isolation(n: &Node) -> bool {
+    match n.kind {
+        Kind::Adjust(_) => false,
+        Kind::Group => n.opacity < 0.999 || n.blend != crate::model::Blend::Normal || n.effects.any() || n.mask.is_some() || n.vfx.fade.is_some(),
+        _ => n.opacity < 0.999 || n.blend != crate::model::Blend::Normal || n.effects.any() || n.mask.is_some() || !n.children.is_empty() || n.vfx.fade.is_some(),
+    }
+}
+
+/// A node's own box and the map from its units to page units (what a fade spreads over).
+pub fn node_frame(n: &Node) -> Option<(Rect, Affine)> {
+    match &n.kind {
+        Kind::Shape(s) => Some((s.local_bounds(), s.xf.a())),
+        Kind::Text(t) => Some((Rect::new(0.0, 0.0, t.w, t.h), t.xf.a())),
+        Kind::Pixel(p) => Some((Rect::new(0.0, 0.0, p.raster.0.width() as f64, p.raster.0.height() as f64), p.xf.a())),
+        Kind::Group => n.page_bounds().map(|b| (b, Affine::IDENTITY)),
+        Kind::Adjust(_) => None,
+    }
+}
+
+fn fx_extent(e: &Effects) -> f64 {
+    let mut x: f64 = 2.0;
+    if e.drop_shadow.on {
+        x = x.max(e.drop_shadow.blur * 2.5 + e.drop_shadow.dx.abs().max(e.drop_shadow.dy.abs()));
+    }
+    if e.outer_glow.on {
+        x = x.max(e.outer_glow.blur * 2.5);
+    }
+    if let Some((_, w)) = e.outline {
+        x = x.max(w + 2.0);
+    }
+    if e.gaussian_blur > 0.0 {
+        x = x.max(e.gaussian_blur * 2.5);
+    }
+    x
+}
+
+/// Draws one node (and what it holds) onto `target`.
+pub fn render_node(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Option<&Mask>) {
+    if !n.visible {
+        return;
+    }
+    if ctx.outline {
+        draw_outline(ctx, n, target, xf, clip);
+        return;
+    }
+    if let Kind::Adjust(adj) = &n.kind {
+        let mut cover: Option<Vec<u8>> = clip.map(|m| m.data().to_vec());
+        if let Some(md) = &n.mask {
+            if md.enabled {
+                let lm = mask_coverage(md, target.width(), target.height(), xf);
+                cover = Some(match cover {
+                    Some(c) => c.iter().zip(&lm).map(|(a, b)| ((*a as u32 * *b as u32) / 255) as u8).collect(),
+                    None => lm,
+                });
+            }
+        }
+        crate::filters::apply_adj(target, adj, n.opacity, cover.as_deref());
+        return;
+    }
+    if !needs_isolation(n) {
+        draw_content(ctx, n, target, xf, clip);
+        return;
+    }
+    // An isolated layer the size of what the node covers on screen.
+    let Some(b) = n.page_bounds() else { return };
+    let ext = fx_extent(&n.effects) * avg_scale(xf);
+    let dev = xf.transform_rect_bbox(b).inflate(ext + 2.0, ext + 2.0);
+    let dev = dev.intersect(Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64));
+    if dev.width() < 1.0 || dev.height() < 1.0 {
+        return;
+    }
+    let (x0, y0) = (dev.x0.floor() as i32, dev.y0.floor() as i32);
+    let (w, h) = ((dev.x1.ceil() as i32 - x0).max(1) as u32, (dev.y1.ceil() as i32 - y0).max(1) as u32);
+    let Some(mut layer) = Pixmap::new(w, h) else { return };
+    let lxf = Affine::translate((-(x0 as f64), -(y0 as f64))) * xf;
+    draw_content(ctx, n, &mut layer, lxf, None);
+    if let Some(md) = &n.mask {
+        if md.enabled {
+            let cov = mask_coverage(md, w, h, lxf);
+            if let Some(m) = Mask::from_vec(cov, tiny_skia::IntSize::from_wh(w, h).unwrap()) {
+                layer.apply_mask(&m);
+            }
+        }
+    }
+    if let (Some(f), Some((bx, own))) = (&n.vfx.fade, node_frame(n)) {
+        crate::vfx::apply_fade(&mut layer, f, bx, lxf * own);
+    }
+    if n.effects.any() {
+        apply_effects(&n.effects, &mut layer, avg_scale(xf));
+    }
+    let paint = PixmapPaint { opacity: n.opacity.clamp(0.0, 1.0), blend_mode: n.blend.skia(), quality: tiny_skia::FilterQuality::Nearest };
+    target.draw_pixmap(x0, y0, layer.as_ref(), &paint, Transform::identity(), clip);
+}
+
+/// Coverage of a layer mask over a target of the given size.
+fn mask_coverage(md: &crate::model::MaskData, w: u32, h: u32, xf: Affine) -> Vec<u8> {
+    let mut pm = Pixmap::new(w, h).unwrap();
+    pm.draw_pixmap(0, 0, md.raster.0.as_ref().as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, skia_xf(xf * md.xf.a()), None);
+    // The mask raster keeps its value in red; where it isn't drawn it hides nothing outside.
+    pm.pixels().iter().map(|p| p.red()).collect()
+}
+
+fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Option<&Mask>) {
+    match &n.kind {
+        Kind::Group => {
+            for c in &n.children {
+                render_node(ctx, c, target, xf, clip);
+            }
+        }
+        Kind::Shape(s) => {
+            let raw = s.geom.to_bez();
+            let lb = s.local_bounds();
+            // Envelope and perspective bend the outline; the box the fill spreads over follows.
+            let local = if n.vfx.warps() { n.vfx.warp_path(&raw, lb) } else { raw };
+            let bbox = if n.vfx.warps() { n.vfx.warped_box(lb) } else { lb };
+            let Some(path) = to_skia_path(&local) else { return };
+            let a = xf * s.xf.a();
+            let t = skia_xf(a);
+            if let Some(e) = &n.vfx.extrude {
+                crate::vfx::draw_extrusion(target, &local, e, a, clip);
+            }
+            if let Geom::Table(tb) = &s.geom {
+                crate::tables::draw(ctx, target, tb, a, clip);
+                return;
+            }
+            crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);
+            if !n.children.is_empty() {
+                // Content placed in the frame, clipped to its shape.
+                let mut sub = Pixmap::new(target.width(), target.height()).unwrap();
+                for c in &n.children {
+                    render_node(ctx, c, &mut sub, xf, None);
+                }
+                let mut m = Mask::new(target.width(), target.height()).unwrap();
+                m.fill_path(&path, FillRule::EvenOdd, true, t);
+                sub.apply_mask(&m);
+                target.draw_pixmap(0, 0, sub.as_ref(), &PixmapPaint::default(), Transform::identity(), clip);
+            }
+            if s.stroke.visible() {
+                let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
+                crate::strokes::draw(target, &local, &s.stroke, bbox, a, clip, closed);
+            }
+        }
+        Kind::Text(tdata) => {
+            let fx = xf * tdata.xf.a();
+            let t = skia_xf(fx);
+            let rect = Rect::new(0.0, 0.0, tdata.w, tdata.h);
+            let frame_path = kurbo::Shape::to_path(&rect, 0.1);
+            let frame_path = if n.vfx.warps() { n.vfx.warp_path(&frame_path, rect) } else { frame_path };
+            let rpath = to_skia_path(&frame_path).unwrap();
+            crate::paints::fill_path(target, &rpath, &frame_path, &tdata.fill, rect, fx, clip);
+            if n.vfx.warps() {
+                if let Some(fl) = ctx.layouts.get(&tdata.story).and_then(|l| l.frame(n.id)) {
+                    crate::vfx::draw_warped_glyphs(target, fl, &n.vfx, rect, fx, clip);
+                }
+                if tdata.stroke.visible() {
+                    crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, true);
+                }
+                return;
+            }
+            let numbered = ctx.page_number.get().and_then(|num| {
+                let s = ctx.doc.story(tdata.story)?;
+                s.paras.iter().any(|p| p.text.contains('#')).then(|| crate::text::layout_story(ctx.doc, ctx.fonts, &numbered_story(s, num)))
+            });
+            let fl = match &numbered {
+                Some(l) => l.frame(n.id),
+                None => ctx.layouts.get(&tdata.story).and_then(|l| l.frame(n.id)),
+            };
+            if let Some(fl) = fl {
+                draw_glyphs(target, fl, fx, clip);
+            }
+            if tdata.stroke.visible() {
+                crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, true);
+            }
+            let _ = t;
+        }
+        Kind::Pixel(p) => {
+            let a = xf * p.xf.a();
+            let scale = avg_scale(a);
+            let quality = if ctx.draft || scale >= 2.0 { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear };
+            target.draw_pixmap(0, 0, p.raster.0.as_ref().as_ref(), &PixmapPaint { quality, ..Default::default() }, skia_xf(a), clip);
+            for c in &n.children {
+                render_node(ctx, c, target, xf, clip);
+            }
+        }
+        Kind::Adjust(_) => {}
+    }
+}
+
+/// The Outline view of a node: hairlines for shapes and glyphs, frames with a cross for pictures.
+fn draw_outline(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Option<&Mask>) {
+    let mut ink = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    ink.set_color(tiny_skia::Color::from_rgba8(0x22, 0x22, 0x26, 255));
+    let mut faint = ink.clone();
+    faint.set_color(tiny_skia::Color::from_rgba8(0x9A, 0x9A, 0xA2, 255));
+    let hair = tiny_skia::Stroke { width: 0.0, ..Default::default() };
+    let rect_path = |w: f64, h: f64| to_skia_path(&kurbo::Shape::to_path(&Rect::new(0.0, 0.0, w, h), 0.1));
+    match &n.kind {
+        Kind::Group => {
+            for c in &n.children {
+                render_node(ctx, c, target, xf, clip);
+            }
+        }
+        Kind::Shape(s) => {
+            if let Some(path) = to_skia_path(&s.geom.to_bez()) {
+                target.stroke_path(&path, &ink, &hair, skia_xf(xf * s.xf.a()), clip);
+            }
+            for c in &n.children {
+                render_node(ctx, c, target, xf, clip);
+            }
+        }
+        Kind::Text(t) => {
+            let fx = xf * t.xf.a();
+            if let Some(p) = rect_path(t.w, t.h) {
+                target.stroke_path(&p, &faint, &hair, skia_xf(fx), clip);
+            }
+            if let Some(fl) = ctx.layouts.get(&t.story).and_then(|l| l.frame(n.id)) {
+                for g in &fl.glyphs {
+                    if let Some(path) = g.font.glyph_path(g.gid) {
+                        target.stroke_path(&path, &ink, &hair, skia_xf(crate::text::glyph_affine(fx, g)), clip);
+                    }
+                }
+            }
+        }
+        Kind::Pixel(p) => {
+            let a = xf * p.xf.a();
+            let (w, h) = (p.raster.0.width() as f64, p.raster.0.height() as f64);
+            if let Some(r) = rect_path(w, h) {
+                target.stroke_path(&r, &ink, &hair, skia_xf(a), clip);
+            }
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(0.0, 0.0);
+            pb.line_to(w as f32, h as f32);
+            pb.move_to(w as f32, 0.0);
+            pb.line_to(0.0, h as f32);
+            if let Some(x) = pb.finish() {
+                target.stroke_path(&x, &faint, &hair, skia_xf(a), clip);
+            }
+            for c in &n.children {
+                render_node(ctx, c, target, xf, clip);
+            }
+        }
+        Kind::Adjust(_) => {}
+    }
+}
+
+pub fn draw_glyphs(target: &mut Pixmap, fl: &crate::text::FrameLayout, fx: Affine, clip: Option<&Mask>) {
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    for g in &fl.glyphs {
+        let Some(path) = g.font.glyph_path(g.gid) else { continue };
+        paint.set_color(skia_color(g.color));
+        let a = crate::text::glyph_affine(fx, g);
+        target.fill_path(&path, &paint, FillRule::Winding, skia_xf(a), clip);
+    }
+    for d in &fl.decos {
+        let r = Rect::new(d.x0, d.y - d.thick / 2.0, d.x1, d.y + d.thick / 2.0);
+        if let Some(p) = to_skia_path(&kurbo::Shape::to_path(&r, 0.1)) {
+            paint.set_color(skia_color(d.color));
+            target.fill_path(&p, &paint, FillRule::Winding, skia_xf(fx), clip);
+        }
+    }
+}
+
+/// An alpha-only copy of a layer, tinted with `c` at `opacity`.
+fn tinted_alpha(layer: &Pixmap, c: Rgba, opacity: f32) -> Pixmap {
+    let mut out = Pixmap::new(layer.width(), layer.height()).unwrap();
+    for (o, p) in out.pixels_mut().iter_mut().zip(layer.pixels()) {
+        let a = p.alpha() as f32 / 255.0 * opacity * c.a;
+        *o = crate::raster::premul([c.r, c.g, c.b, a]);
+    }
+    out
+}
+
+fn apply_effects(e: &Effects, layer: &mut Pixmap, scale: f64) {
+    let (w, h) = (layer.width(), layer.height());
+    if e.gaussian_blur > 0.0 {
+        crate::filters::gaussian_blur(layer, (e.gaussian_blur * scale) as f32);
+    }
+    if let Some(c) = e.color_overlay {
+        for p in layer.pixels_mut() {
+            let a = p.alpha() as f32 / 255.0;
+            *p = crate::raster::premul([c.r, c.g, c.b, a]);
+        }
+    }
+    let mut under = Pixmap::new(w, h).unwrap();
+    let mut has_under = false;
+    if e.drop_shadow.on {
+        let s = &e.drop_shadow;
+        let mut sh = tinted_alpha(layer, s.color, s.opacity);
+        crate::filters::gaussian_blur(&mut sh, (s.blur * scale) as f32);
+        under.draw_pixmap((s.dx * scale).round() as i32, (s.dy * scale).round() as i32, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        has_under = true;
+    }
+    if e.outer_glow.on {
+        let s = &e.outer_glow;
+        let mut gl = tinted_alpha(layer, s.color, 1.0);
+        crate::filters::gaussian_blur(&mut gl, (s.blur * scale) as f32);
+        // Strengthen the glow's core.
+        for p in gl.pixels_mut() {
+            let a = (p.alpha() as f32 / 255.0 * 1.8).min(1.0) * s.opacity;
+            *p = crate::raster::premul([s.color.r, s.color.g, s.color.b, a]);
+        }
+        under.draw_pixmap(0, 0, gl.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        has_under = true;
+    }
+    if let Some((c, width)) = e.outline {
+        let mut ol = tinted_alpha(layer, c, 1.0);
+        let r = (width * scale).max(1.0) as f32;
+        crate::filters::gaussian_blur(&mut ol, r * 0.9);
+        for p in ol.pixels_mut() {
+            let a = if p.alpha() > 8 { 1.0 } else { p.alpha() as f32 / 8.0 };
+            *p = crate::raster::premul([c.r, c.g, c.b, a * c.a]);
+        }
+        under.draw_pixmap(0, 0, ol.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        has_under = true;
+    }
+    if e.inner_shadow.on {
+        let s = &e.inner_shadow;
+        // Inverse alpha, offset and blurred, kept inside the shape.
+        let mut inv = Pixmap::new(w, h).unwrap();
+        for (o, p) in inv.pixels_mut().iter_mut().zip(layer.pixels()) {
+            *o = crate::raster::premul([s.color.r, s.color.g, s.color.b, 1.0 - p.alpha() as f32 / 255.0]);
+        }
+        let mut shifted = Pixmap::new(w, h).unwrap();
+        shifted.fill(skia_color(s.color));
+        shifted.draw_pixmap((s.dx * scale).round() as i32, (s.dy * scale).round() as i32, inv.as_ref(), &PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() }, Transform::identity(), None);
+        crate::filters::gaussian_blur(&mut shifted, (s.blur * scale) as f32);
+        let mask_data: Vec<u8> = layer.pixels().iter().map(|p| p.alpha()).collect();
+        if let Some(m) = Mask::from_vec(mask_data, tiny_skia::IntSize::from_wh(w, h).unwrap()) {
+            shifted.apply_mask(&m);
+            layer.draw_pixmap(0, 0, shifted.as_ref(), &PixmapPaint { opacity: s.opacity, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+    if has_under {
+        under.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        *layer = under;
+    }
+}
+
+/// A page drawn at `scale` pixels per point (thumbnails, export).
+pub fn render_page_image(ctx: &Ctx, page: &Page, scale: f64, transparent: bool) -> Option<Pixmap> {
+    let (w, h) = (((page.w * scale).round() as u32).max(1), ((page.h * scale).round() as u32).max(1));
+    let mut pm = Pixmap::new(w, h)?;
+    if transparent && page.bg.is_none() {
+        let mut p2 = page.clone();
+        p2.bg = Some(Rgba::CLEAR);
+        render_page(ctx, &p2, &mut pm, Affine::scale(scale), true);
+    } else {
+        render_page(ctx, page, &mut pm, Affine::scale(scale), true);
+    }
+    Some(pm)
+}
+
+/// The composite of the page at the document's pixel resolution (eyedropper, magic wand,
+/// histogram, "copy merged").
+pub fn composite_at(ctx: &Ctx, page: &Page, px_per_pt: f64) -> Option<Pixmap> {
+    let (w, h) = (((page.w * px_per_pt).round() as u32).max(1), ((page.h * px_per_pt).round() as u32).max(1));
+    let mut pm = Pixmap::new(w, h)?;
+    let mut p2 = page.clone();
+    if p2.bg.is_none() {
+        p2.bg = Some(Rgba::CLEAR);
+    }
+    render_page(ctx, &p2, &mut pm, Affine::scale(px_per_pt), true);
+    Some(pm)
+}

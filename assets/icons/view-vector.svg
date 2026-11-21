@@ -1,0 +1,18 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <!-- PressCraft: Vector view — a smooth circle with its four nodes (curves at any zoom). -->
+  <circle cx="12" cy="12" r="7.5" />
+  <rect x="10.5" y="3" width="3" height="3" fill="currentColor" />
+  <rect x="18" y="10.5" width="3" height="3" fill="currentColor" />
+  <rect x="10.5" y="18" width="3" height="3" fill="currentColor" />
+  <rect x="3" y="10.5" width="3" height="3" fill="currentColor" />
+</svg>

@@ -1,0 +1,384 @@
+//! Files: PressCraft documents — a PDF any viewer opens that carries the editable document (a zip
+//! holding document.json) as an attachment; older .presscraft files are that zip alone — opening
+//! and placing pictures (PNG, JPEG) and SVG drawings, file pickers, and pictures on the clipboard.
+//! Exports (and writing the PDF) are in `export.rs`.
+
+use crate::model::*;
+use kurbo::Affine;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub use crate::export::{export, package};
+
+/// The editable document as a zip (mimetype first, then document.json).
+pub fn document_bytes(doc: &Document) -> Result<Vec<u8>, String> {
+    let json = serde_json::to_vec(doc).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("mimetype", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).map_err(|e| e.to_string())?;
+    zip.write_all(b"application/x-presscraft").map_err(|e| e.to_string())?;
+    zip.start_file("document.json", opts).map_err(|e| e.to_string())?;
+    zip.write_all(&json).map_err(|e| e.to_string())?;
+    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+pub fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut f = zip.by_name("document.json").map_err(|e| e.to_string())?;
+    let mut s = Vec::new();
+    f.read_to_end(&mut s).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&s).map_err(|e| format!("documento dañado: {e}"))
+}
+
+/// An older PressCraft document (.presscraft, the zip alone).
+pub fn load_document(path: &Path) -> Result<Document, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    document_from_bytes(&bytes)
+}
+
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from >= hay.len() {
+        return None;
+    }
+    hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+}
+
+/// The editable document a PressCraft PDF carries: the attachment marked with
+/// `PDF_DATA_KEY`, or, if another program rewrote the file, the PressCraft zip found inside it.
+pub fn pdf_document_bytes(pdf: &[u8]) -> Option<Vec<u8>> {
+    if let Some(m) = find(pdf, crate::export::PDF_DATA_KEY.as_bytes(), 0) {
+        let start = pdf[..m].windows(2).rposition(|w| w == b"<<").unwrap_or(m);
+        let kw = find(pdf, b"stream", m)?;
+        let dict = std::str::from_utf8(&pdf[start..kw]).ok()?;
+        let len: usize = dict.split("/Length").nth(1)?.split_whitespace().next()?.trim_end_matches(">>").parse().ok()?;
+        let mut s = kw + "stream".len();
+        if pdf.get(s) == Some(&b'\r') {
+            s += 1;
+        }
+        if pdf.get(s) == Some(&b'\n') {
+            s += 1;
+        }
+        if let Some(d) = pdf.get(s..s + len) {
+            if d.starts_with(b"PK\x03\x04") {
+                return Some(d.to_vec());
+            }
+        }
+    }
+    // The zip itself: its first file is "mimetype" holding application/x-presscraft.
+    let mut from = 0;
+    while let Some(z) = find(pdf, b"PK\x03\x04", from) {
+        if pdf.get(z + 30..z + 38) == Some(b"mimetype") && find(&pdf[z..(z + 120).min(pdf.len())], b"application/x-presscraft", 0).is_some() {
+            let eocd = find(pdf, b"PK\x05\x06", z)?;
+            let comment = pdf.get(eocd + 20..eocd + 22).map(|c| u16::from_le_bytes([c[0], c[1]]) as usize).unwrap_or(0);
+            return pdf.get(z..eocd + 22 + comment).map(|d| d.to_vec());
+        }
+        from = z + 4;
+    }
+    None
+}
+
+/// A PDF saved by PressCraft, opened again for editing.
+pub fn load_pdf_document(path: &Path) -> Result<Document, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    match pdf_document_bytes(&bytes) {
+        Some(d) => document_from_bytes(&d),
+        None => Err("este PDF no lleva los datos de edición de PressCraft (solo se abren para editar los PDF que guarda PressCraft)".into()),
+    }
+}
+
+/// Straight RGBA → premultiplied pixmap.
+pub fn pixmap_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<tiny_skia::Pixmap> {
+    let mut pm = tiny_skia::Pixmap::new(w, h)?;
+    for (i, px) in pm.pixels_mut().iter_mut().enumerate() {
+        let c = &rgba[i * 4..i * 4 + 4];
+        let a = c[3] as u32;
+        let m = |v: u8| ((v as u32 * a + 127) / 255) as u8;
+        *px = tiny_skia::PremultipliedColorU8::from_rgba(m(c[0]), m(c[1]), m(c[2]), c[3]).unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+    }
+    Some(pm)
+}
+
+pub fn load_image(path: &Path) -> Result<tiny_skia::Pixmap, String> {
+    let img = image::open(path).map_err(|e| e.to_string())?.to_rgba8();
+    let (w, h) = img.dimensions();
+    pixmap_from_rgba(w, h, img.as_raw()).ok_or_else(|| "imagen vacía".to_string())
+}
+
+/// A photo document holding one picture.
+pub fn doc_from_pixmap(pm: tiny_skia::Pixmap, title: &str) -> Document {
+    let (w, h) = (pm.width() as f64, pm.height() as f64);
+    let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
+        title: title.into(),
+        kind: DocKind::Pixel,
+        w,
+        h,
+        pages: 1,
+        facing: false,
+        margins: 0.0,
+        columns: 1,
+        gutter: 0.0,
+        bleed: 0.0,
+        dpi: 72.0,
+        unit: Unit::Px,
+        color: ColorMode::Rgb,
+        transparent: true,
+    });
+    let id = doc.new_id();
+    let node = Node::new(id, "Fondo", Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::default(), source: None }));
+    if let Some(l) = doc.pages[0].layers.first_mut() {
+        l.children.push(node);
+    }
+    doc
+}
+
+pub fn open_any(path: &Path) -> Result<Document, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Documento".into());
+    match ext.as_str() {
+        "pdf" => load_pdf_document(path),
+        "presscraft" => load_document(path),
+        "svg" => {
+            let (nodes, w, h) = import_svg(path)?;
+            let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
+                title: stem,
+                kind: DocKind::Vector,
+                w: w.max(1.0),
+                h: h.max(1.0),
+                pages: 1,
+                facing: false,
+                margins: 0.0,
+                columns: 1,
+                gutter: 0.0,
+                bleed: 0.0,
+                dpi: 72.0,
+                unit: Unit::Px,
+                color: ColorMode::Rgb,
+                transparent: false,
+            });
+            let mut next = doc.next_id + 1;
+            if let Some(l) = doc.pages[0].layers.first_mut() {
+                for mut n in nodes {
+                    n.reassign_ids(&mut next);
+                    l.children.push(n);
+                }
+            }
+            doc.next_id = next;
+            Ok(doc)
+        }
+        _ => Ok(doc_from_pixmap(load_image(path)?, &stem)),
+    }
+}
+
+fn usvg_color(p: &resvg::usvg::Paint, opacity: f32, bbox: kurbo::Rect, xf: Affine) -> Paint {
+    use resvg::usvg::Paint as P;
+    let col = |c: resvg::usvg::Color, a: f32| Rgba { r: c.red as f32 / 255.0, g: c.green as f32 / 255.0, b: c.blue as f32 / 255.0, a };
+    let unit = |x: f32, y: f32, t: resvg::usvg::Transform| {
+        let p = xf * kurbo::Point::new((t.sx * x + t.kx * y + t.tx) as f64, (t.ky * x + t.sy * y + t.ty) as f64);
+        [(p.x - bbox.x0) / bbox.width().max(1e-6), (p.y - bbox.y0) / bbox.height().max(1e-6)]
+    };
+    match p {
+        P::Color(c) => Paint::Solid(col(*c, opacity)),
+        P::LinearGradient(g) => {
+            let stops = g.stops().iter().map(|s| (s.offset().get(), col(s.color(), s.opacity().get() * opacity))).collect();
+            Paint::Linear(Gradient { stops, start: unit(g.x1(), g.y1(), g.transform()), end: unit(g.x2(), g.y2(), g.transform()) })
+        }
+        P::RadialGradient(g) => {
+            let stops = g.stops().iter().map(|s| (s.offset().get(), col(s.color(), s.opacity().get() * opacity))).collect();
+            let r = g.r().get();
+            Paint::Radial(Gradient { stops, start: unit(g.cx(), g.cy(), g.transform()), end: unit(g.cx() + r, g.cy(), g.transform()) })
+        }
+        P::Pattern(_) => Paint::Solid(Rgba::rgb(128, 128, 128).with_a(opacity)),
+    }
+}
+
+fn walk_svg(g: &resvg::usvg::Group, out: &mut Vec<Node>, next: &mut u64) {
+    for n in g.children() {
+        match n {
+            resvg::usvg::Node::Group(sub) => {
+                let mut kids = vec![];
+                walk_svg(sub, &mut kids, next);
+                if kids.is_empty() {
+                    continue;
+                }
+                *next += 1;
+                let mut gn = Node::new(*next, if sub.id().is_empty() { "Grupo" } else { sub.id() }, Kind::Group);
+                gn.opacity = sub.opacity().get();
+                gn.children = kids;
+                out.push(gn);
+            }
+            resvg::usvg::Node::Path(p) => {
+                let t = p.abs_transform();
+                let xf = Affine::new([t.sx as f64, t.ky as f64, t.kx as f64, t.sy as f64, t.tx as f64, t.ty as f64]);
+                let mut b = kurbo::BezPath::new();
+                for seg in p.data().segments() {
+                    use resvg::tiny_skia::PathSegment as S;
+                    let q = |pt: resvg::tiny_skia::Point| kurbo::Point::new(pt.x as f64, pt.y as f64);
+                    match seg {
+                        S::MoveTo(a) => b.move_to(q(a)),
+                        S::LineTo(a) => b.line_to(q(a)),
+                        S::QuadTo(c, a) => b.quad_to(q(c), q(a)),
+                        S::CubicTo(c1, c2, a) => b.curve_to(q(c1), q(c2), q(a)),
+                        S::Close => b.close_path(),
+                    }
+                }
+                let local_bbox = kurbo::Shape::bounding_box(&b);
+                b.apply_affine(xf);
+                let bbox = kurbo::Shape::bounding_box(&b);
+                let _ = local_bbox;
+                let fill = p.fill().map(|f| usvg_color(f.paint(), f.opacity().get(), bbox, xf)).unwrap_or(Paint::None);
+                let stroke = match p.stroke() {
+                    Some(s) => {
+                        let scale = xf.determinant().abs().sqrt();
+                        StrokeStyle {
+                            paint: usvg_color(s.paint(), s.opacity().get(), bbox, xf),
+                            width: s.width().get() as f64 * scale,
+                            cap: match s.linecap() {
+                                resvg::usvg::LineCap::Butt => Cap::Butt,
+                                resvg::usvg::LineCap::Round => Cap::Round,
+                                resvg::usvg::LineCap::Square => Cap::Square,
+                            },
+                            join: match s.linejoin() {
+                                resvg::usvg::LineJoin::Round => Join::Round,
+                                resvg::usvg::LineJoin::Bevel => Join::Bevel,
+                                _ => Join::Miter,
+                            },
+                            miter: s.miterlimit().get() as f64,
+                            dash: s.dasharray().map(|d| d.iter().map(|v| *v as f64 / (s.width().get() as f64).max(0.01)).collect()).unwrap_or_default(),
+                            ..Default::default()
+                        }
+                    }
+                    None => StrokeStyle::default(),
+                };
+                *next += 1;
+                let name = if p.id().is_empty() { "Curva" } else { p.id() };
+                out.push(Node::new(*next, name, Kind::Shape(ShapeData { geom: Geom::Path(VPath::from_bez(&b)), fill, stroke, xf: Xf::default(), frame: false })));
+            }
+            resvg::usvg::Node::Image(img) => {
+                // Raster pictures inside the SVG come in as pixel layers.
+                if let resvg::usvg::ImageKind::PNG(data) | resvg::usvg::ImageKind::JPEG(data) = img.kind() {
+                    if let Ok(i) = image::load_from_memory(data) {
+                        let i = i.to_rgba8();
+                        let (w, h) = i.dimensions();
+                        if let Some(pm) = pixmap_from_rgba(w, h, i.as_raw()) {
+                            let t = img.abs_transform();
+                            let size = img.size();
+                            let xf = Affine::new([t.sx as f64, t.ky as f64, t.kx as f64, t.sy as f64, t.tx as f64, t.ty as f64]) * Affine::scale_non_uniform(size.width() as f64 / w as f64, size.height() as f64 / h as f64);
+                            *next += 1;
+                            out.push(Node::new(*next, "Imagen", Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(xf), source: None })));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An SVG drawing as editable shapes; returns them with the drawing's size.
+pub fn import_svg(path: &Path) -> Result<(Vec<Node>, f64, f64), String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(&data, &opt).map_err(|e| e.to_string())?;
+    let mut out = vec![];
+    let mut next = 1_000_000u64;
+    walk_svg(tree.root(), &mut out, &mut next);
+    let s = tree.size();
+    Ok((out, s.width() as f64, s.height() as f64))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pickers and the clipboard
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_open() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .set_title("Abrir")
+        .add_filter("Documentos e imágenes", &["pdf", "presscraft", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
+        .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
+        .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
+        .add_filter("SVG", &["svg"])
+        .pick_files()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_place() -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title("Colocar").add_filter("Imágenes y SVG", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"]).pick_file()
+}
+
+/// Where to save a document (PressCraft's PDF).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_save_document(name: &str) -> Option<PathBuf> {
+    let mut p = rfd::FileDialog::new().set_title("Guardar").set_file_name(format!("{name}.pdf")).add_filter("PDF de PressCraft (editable)", &["pdf"]).save_file()?;
+    if !p.extension().map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false) {
+        p.set_extension("pdf");
+    }
+    Some(p)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_save(name: &str, ext: &str) -> Option<PathBuf> {
+    let label = match ext {
+        "presscraft" => "Documento de PressCraft",
+        "pdf" => "PDF",
+        "png" => "PNG",
+        "jpg" => "JPEG",
+        "svg" => "SVG",
+        _ => "Archivo",
+    };
+    rfd::FileDialog::new().set_title(if ext == "presscraft" { "Guardar" } else { "Exportar" }).set_file_name(format!("{name}.{ext}")).add_filter(label, &[ext]).save_file()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title("Empaquetar en…").pick_folder()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn clipboard_image() -> Option<tiny_skia::Pixmap> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    let img = cb.get_image().ok()?;
+    pixmap_from_rgba(img.width as u32, img.height as u32, &img.bytes)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn set_clipboard_image(pm: &tiny_skia::Pixmap) {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let rgba = pm.clone().take_demultiplied();
+        let _ = cb.set_image(arboard::ImageData { width: pm.width() as usize, height: pm.height() as usize, bytes: std::borrow::Cow::Owned(rgba) });
+    }
+}
+
+// Android, iOS and iPadOS: documents come from the app's own folder (the system's file pickers
+// and image clipboard need their platform glue, which comes with the mobile packages).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile {
+    use std::path::PathBuf;
+
+    /// The app's documents folder.
+    pub fn documents() -> PathBuf {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")).unwrap_or_else(std::env::temp_dir)
+    }
+    pub fn pick_open() -> Option<Vec<PathBuf>> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(documents()).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().map(|e| e == "pdf" || e == "presscraft").unwrap_or(false)).collect();
+        files.sort();
+        files.pop().map(|p| vec![p])
+    }
+    pub fn pick_place() -> Option<PathBuf> {
+        None
+    }
+    pub fn pick_save_document(name: &str) -> Option<PathBuf> {
+        Some(documents().join(format!("{name}.pdf")))
+    }
+    pub fn pick_save(name: &str, ext: &str) -> Option<PathBuf> {
+        Some(documents().join(format!("{name}.{ext}")))
+    }
+    pub fn pick_folder() -> Option<PathBuf> {
+        Some(documents())
+    }
+    pub fn clipboard_image() -> Option<tiny_skia::Pixmap> {
+        None
+    }
+    pub fn set_clipboard_image(_pm: &tiny_skia::Pixmap) {}
+}
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub use mobile::*;

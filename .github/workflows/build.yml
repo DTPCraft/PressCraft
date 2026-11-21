@@ -1,0 +1,60 @@
+name: Compilar
+
+on:
+  push:
+  pull_request:
+  # The "Run workflow" button in the Actions tab.
+  workflow_dispatch:
+
+jobs:
+  escritorio:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS Apple Silicon, os: macos-14, target: aarch64-apple-darwin, selftest: true }
+          - { name: macOS Intel, os: macos-14, target: x86_64-apple-darwin, selftest: false }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, selftest: false }
+          - { name: Windows ARM, os: windows-latest, target: aarch64-pc-windows-msvc, selftest: false }
+          - { name: Linux x64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, selftest: false }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, selftest: false }
+          - { name: iPhone y iPad, os: macos-14, target: aarch64-apple-ios, selftest: false }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Bibliotecas de Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - name: Compilar
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Comprobaciones
+        if: matrix.selftest
+        run: cargo run --release --target ${{ matrix.target }} -- --selftest
+      - uses: actions/upload-artifact@v4
+        if: matrix.target != 'aarch64-apple-ios'
+        with:
+          name: PressCraft-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/PressCraft
+            target/${{ matrix.target }}/release/PressCraft.exe
+
+  android:
+    name: Android (ARM64 y x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+      - name: cargo-apk
+        run: cargo install cargo-apk
+      - name: Compilar el APK
+        run: cargo apk build -p presscraft-mobile --release --target aarch64-linux-android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PressCraft-android
+          path: target/release/apk/*.apk

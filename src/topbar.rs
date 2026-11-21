@@ -1,0 +1,545 @@
+//! The slim top bar, Pixelmator Pro's way (inside the title bar on macOS), with every group of
+//! controls in a capsule the way Affinity groups its personas and views. From the left: the
+//! drawer (shows or hides Layers and fits the page to the room left) with its chevron listing
+//! what can be shown or hidden; the modes (Draw, Form, Pixel, and those to come); the zoom
+//! slider with its chevron of zoom choices; and the document's name. From the right: the Insert
+//! and Image menus, print and export; and the views (vector or pixels) as icons. Dragging its
+//! empty space moves the window. Below it, when two or more documents are open, their tabs in
+//! Pixelmator's style. Also the info bar, the small overlay the canvas keeps in place of a
+//! status bar.
+
+use crate::app::{App, Persona, ViewMode};
+use crate::menus::{a, ck, sub, Action, MItem, S};
+use crate::model::{Paint, Rgba, ShapeKind};
+use crate::theme::{capsule_divider, capsule_knob, capsule_track, chevron, Dir, Pal};
+use crate::tools::Tool;
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Vec2};
+
+pub const TOP_H: f32 = 32.0;
+/// The tab bar under the top bar (two or more documents).
+pub const TABS_H: f32 = 30.0;
+/// A capsule's height.
+const CH: f32 = 26.0;
+/// The zoom slider's range: 2 % to 500 % (the keys and menus go further, to 6400 %).
+const ZMIN: f64 = 0.02;
+const ZMAX: f64 = 5.0;
+
+/// What the Insert menu adds (Pixelmator Pro's Insert Layer): a ready-made object in the middle
+/// of the view, selected.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InsertKind {
+    /// What this drawing tool would draw (text frame, rectangle, ellipse, polygon, star, line,
+    /// table, any of the shapes).
+    Tool(Tool),
+    /// A rectangle with rounded corners.
+    RoundedRect,
+}
+
+/// Room for the window buttons when the bar sits in the title bar (macOS).
+pub fn leading_inset() -> f32 {
+    if cfg!(target_os = "macos") {
+        78.0
+    } else {
+        8.0
+    }
+}
+
+/// A button inside a capsule: an icon (and the system's small chevron when it opens a menu),
+/// with a capsule-shaped highlight while hovered or while its menu is open.
+fn cap_button(ui: &mut egui::Ui, pal: &Pal, r: Rect, id: &str, icon: &str, tip: &str, menu: bool) -> egui::Response {
+    let resp = ui.interact(r, ui.id().with(("cap", id)), Sense::click());
+    let open = menu && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let radius = CornerRadius::same((r.height() / 2.0) as u8);
+    if open {
+        ui.painter().rect_filled(r, radius, pal.sel);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r, radius, pal.hover);
+    }
+    let c = if open || resp.hovered() { pal.ink } else { pal.muted };
+    if menu {
+        crate::icons::paint(ui, icon, Rect::from_center_size(r.center() - Vec2::new(4.0, 0.0), Vec2::splat(15.0)), c);
+        chevron(ui.painter(), egui::pos2(r.right() - 8.0, r.center().y + 0.5), 6.0, Dir::Down, c);
+    } else {
+        crate::icons::paint(ui, icon, Rect::from_center_size(r.center(), Vec2::splat(15.0)), c);
+    }
+    if open || tip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tip)
+    }
+}
+
+/// What the drawer's chevron lists: the bars and panels, and what the canvas shows.
+fn view_items(app: &App) -> Vec<MItem> {
+    let st = &app.settings;
+    vec![
+        ck("Barra de herramientas", Action::ToggleToolsBar, Some("Ctrl+Cmd+T"), st.tools_bar),
+        ck("Capas", Action::ToggleTools, Some("Ctrl+Cmd+S"), st.left_open),
+        ck("Opciones y paneles", Action::ToggleStudio, Some("Ctrl+Cmd+O"), st.right_open),
+        ck("Opciones de herramientas", Action::ToggleToolOptions, None, st.tool_options),
+        S(),
+        ck("Reglas", Action::ToggleRulers, Some("Cmd+R"), st.rulers),
+        ck("Guías, márgenes y columnas", Action::ToggleGuides, Some("Cmd+;"), st.guides),
+        ck("Cuadrícula", Action::ToggleGrid, Some("Cmd+'"), st.grid),
+        ck("Bordes de marco", Action::ToggleFrameEdges, Some("Ctrl+Cmd+H"), st.frame_edges),
+        ck("Ajustar a guías y objetos", Action::ToggleSnap, Some("Shift+Cmd+;"), st.snap),
+        S(),
+        ck("Vista de contorno", Action::ToggleViewMode(ViewMode::Outline), Some("Cmd+Y"), app.view_mode == ViewMode::Outline),
+        ck("Barra de información", Action::ToggleInfoBar, None, st.info_bar),
+        ck("Información emergente", Action::ToggleTooltips, None, st.tooltips),
+        S(),
+        a("Pantalla completa", Action::Fullscreen, Some("Ctrl+Cmd+F")),
+    ]
+}
+
+/// The zoom chevron's choices, with their keys.
+fn zoom_items(zoom: f64) -> Vec<MItem> {
+    vec![
+        MItem::Act { label: format!("Zoom actual: {:.0} %", zoom * 100.0), act: Action::FitPage, key: None, checked: None, enabled: false },
+        S(),
+        a("Acercar", Action::ZoomIn, Some("Cmd+=")),
+        a("Alejar", Action::ZoomOut, Some("Cmd+-")),
+        S(),
+        a("Encajar página en la ventana", Action::FitPage, Some("Cmd+0")),
+        a("Encajar pliego en la ventana", Action::FitSpread, Some("Alt+Cmd+0")),
+        S(),
+        a("50 %", Action::ZoomTo(50), None),
+        a("Tamaño real (100 %)", Action::ActualSize, Some("Cmd+1")),
+        a("200 %", Action::ZoomTo(200), Some("Cmd+2")),
+        a("400 %", Action::ZoomTo(400), None),
+    ]
+}
+
+/// The Insert menu: text, shapes, tables, layers and pictures.
+fn insert_items() -> Vec<MItem> {
+    let t = |t: Tool| Action::Insert(InsertKind::Tool(t));
+    let shapes = |flow: bool| ShapeKind::ALL.iter().filter(|k| k.is_flow() == flow).map(|k| a(k.name(), t(Tool::Shape(*k)), None)).collect::<Vec<_>>();
+    vec![
+        a("Texto", t(Tool::FrameText), None),
+        sub(
+            "Figura",
+            vec![
+                a("Rectángulo", t(Tool::Rect), None),
+                a("Rectángulo redondeado", Action::Insert(InsertKind::RoundedRect), None),
+                a("Elipse", t(Tool::Ellipse), None),
+                a("Polígono", t(Tool::Polygon), None),
+                a("Estrella", t(Tool::Star), None),
+                a("Línea", t(Tool::Line), None),
+                S(),
+                sub("Más figuras", shapes(false)),
+                sub("Diagrama de flujo", shapes(true)),
+            ],
+        ),
+        a("Tabla", t(Tool::Table), None),
+        S(),
+        a("Capa vacía", Action::NewLayer, None),
+        a("Capa de píxeles", Action::NewPixelLayer, None),
+        a("Imagen…", Action::Place, Some("Shift+Cmd+P")),
+    ]
+}
+
+/// The Image menu (Pixelmator Pro's image actions): size, canvas, rotate and flip.
+fn image_items() -> Vec<MItem> {
+    vec![
+        a("Tamaño de imagen…", Action::ImageSize, Some("Alt+Cmd+I")),
+        a("Tamaño del lienzo…", Action::CanvasSize, Some("Alt+Cmd+C")),
+        a("Configuración del documento…", Action::DocSetup, Some("Alt+Cmd+P")),
+        S(),
+        sub("Rotar", vec![a("90° a la izquierda", Action::RotateCanvas(-90), None), a("90° a la derecha", Action::RotateCanvas(90), None), a("180°", Action::RotateCanvas(180), None)]),
+        a("Voltear horizontalmente", Action::FlipCanvas(true), None),
+        a("Voltear verticalmente", Action::FlipCanvas(false), None),
+        S(),
+        a("Recortar a la selección", Action::CropToSelection, None),
+        a("Acoplar", Action::Flatten, None),
+    ]
+}
+
+/// The zoom slider (2 % to 500 %, on a logarithmic scale like Pixelmator's); returns the zoom
+/// asked for while it is dragged or clicked.
+fn zoom_slider(ui: &mut egui::Ui, pal: &Pal, r: Rect, zoom: f64) -> Option<f64> {
+    let resp = ui.interact(r, ui.id().with("zoom-slider"), Sense::click_and_drag());
+    let (l, w, cy) = (r.left() + 7.0, r.width() - 14.0, r.center().y);
+    let t = ((zoom / ZMIN).ln() / (ZMAX / ZMIN).ln()).clamp(0.0, 1.0) as f32;
+    let track = if pal.dark { Color32::from_white_alpha(40) } else { Color32::from_black_alpha(34) };
+    ui.painter().rect_filled(Rect::from_min_max(egui::pos2(l, cy - 1.5), egui::pos2(l + w, cy + 1.5)), CornerRadius::same(2), track);
+    ui.painter().rect_filled(Rect::from_min_max(egui::pos2(l, cy - 1.5), egui::pos2(l + w * t, cy + 1.5)), CornerRadius::same(2), pal.muted);
+    let k = egui::pos2(l + w * t, cy);
+    ui.painter().add(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(80) }.as_shape(Rect::from_center_size(k, Vec2::splat(12.0)), CornerRadius::same(6)));
+    ui.painter().circle(k, 6.5, Color32::WHITE, Stroke::new(0.5, Color32::from_black_alpha(40)));
+    let mut out = None;
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let t = ((p.x - l) / w).clamp(0.0, 1.0) as f64;
+            out = Some(ZMIN * (ZMAX / ZMIN).powf(t));
+        }
+    }
+    if !resp.dragged() {
+        resp.on_hover_text(format!("Zoom: {:.0} % (el deslizador llega al 500 %; los atajos y el menú, más allá)", zoom * 100.0));
+    }
+    out
+}
+
+/// `text` cut with an ellipsis to fit `max` points in `font`.
+fn fit_text(ui: &egui::Ui, text: &str, font: &FontId, max: f32) -> String {
+    let wide = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    if wide(text) <= max {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let s: String = chars.iter().collect::<String>() + "…";
+        if wide(&s) <= max {
+            return s;
+        }
+    }
+    String::new()
+}
+
+impl App {
+    pub fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        let full = ui.max_rect();
+        // The bar's empty space moves the window (double-click zooms it), as a title bar does.
+        let bg = ui.interact(full, ui.id().with("topbar-drag"), Sense::click_and_drag());
+        if bg.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if bg.double_clicked() {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        }
+        let mut act: Option<Action> = None;
+        let cy = full.center().y;
+        let capsule = |x: f32, w: f32| Rect::from_min_size(egui::pos2(x, cy - CH / 2.0), Vec2::new(w, CH));
+        let inner = |r: Rect| r.shrink(2.0);
+        let mut x = full.left() + leading_inset();
+
+        // The drawer and its chevron.
+        let drawer = capsule(x, 60.0);
+        capsule_track(ui.painter(), drawer, &pal);
+        let split = drawer.left() + 33.0;
+        let dr = inner(Rect::from_min_max(drawer.min, egui::pos2(split, drawer.bottom())));
+        if cap_button(ui, &pal, dr, "drawer", "panel-left", "Mostrar u ocultar las capas (⌃⌘S); la página se encaja en la ventana", false).clicked() {
+            act = Some(Action::ToggleTools);
+        }
+        capsule_divider(ui.painter(), split, drawer, &pal);
+        let vr = inner(Rect::from_min_max(egui::pos2(split, drawer.top()), drawer.max));
+        let vresp = ui.interact(vr, ui.id().with("view-chevron"), Sense::click());
+        let vopen = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&vresp));
+        if vopen || vresp.hovered() {
+            ui.painter().rect_filled(vr, CornerRadius::same((vr.height() / 2.0) as u8), if vopen { pal.sel } else { pal.hover });
+        }
+        chevron(ui.painter(), vr.center() + Vec2::new(0.0, 0.5), 8.0, Dir::Down, if vopen || vresp.hovered() { pal.ink } else { pal.muted });
+        let vresp = if vopen { vresp } else { vresp.on_hover_text("Mostrar u ocultar: barra de herramientas, capas, opciones, reglas, guías, cuadrícula…") };
+        // Scripted checks (PRESSCRAFT_TEST): open this list, the zoom list, print, a second
+        // document.
+        let test = std::env::var("PRESSCRAFT_TEST").ok();
+        match (test.as_deref(), self.frame_no) {
+            (Some("view"), 215) => egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&vresp)),
+            (Some("print"), 200) => act = Some(Action::Print),
+            (Some("tabs"), 150) => act = Some(Action::Sample),
+            _ => {}
+        }
+        let items = view_items(self);
+        egui::Popup::menu(&vresp).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
+        x = drawer.right() + 10.0;
+
+        // The modes.
+        let modes = self.settings.visible_modes();
+        let seg = 78.0;
+        let track = capsule(x, seg * modes.len() as f32 + 4.0);
+        capsule_track(ui.painter(), track, &pal);
+        let mut pick = None;
+        for (i, m) in modes.iter().enumerate() {
+            let r = Rect::from_min_size(egui::pos2(track.left() + 2.0 + seg * i as f32, track.top() + 2.0), Vec2::new(seg, CH - 4.0));
+            let key = Persona::ALL.iter().position(|p| p == m).unwrap_or(0) + 1;
+            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).on_hover_text(format!("{} (⌃{key})\n{}", m.name(), m.description()));
+            let on = self.persona == *m;
+            if on {
+                capsule_knob(ui.painter(), r, &pal, true);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), pal.hover);
+            }
+            let c = if on { Color32::WHITE } else if resp.hovered() { pal.ink } else { pal.muted };
+            crate::icons::paint(ui, m.icon(), Rect::from_center_size(egui::pos2(r.left() + 17.0, r.center().y), Vec2::splat(13.0)), c);
+            ui.painter().text(egui::pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, m.name(), crate::theme::semibold(12.0), c);
+            if resp.clicked() {
+                pick = Some(*m);
+            }
+        }
+        if let Some(m) = pick {
+            self.set_persona(m);
+        }
+        // The modes manager (the modes to come), after the modes as Affinity puts its own.
+        let bar = Rect::from_min_size(egui::pos2(track.right() + 3.0, cy - (CH - 4.0) / 2.0), Vec2::new(14.0, CH - 4.0));
+        let bresp = ui.interact(bar, ui.id().with("modes-bar"), Sense::click()).on_hover_text("Modos: elige cuáles aparecen (y los que vienen)");
+        let bon = self.modes_open || bresp.hovered();
+        if bon {
+            ui.painter().rect_filled(bar, CornerRadius::same(5), pal.hover);
+        }
+        for k in 0..3 {
+            ui.painter().circle_filled(egui::pos2(bar.center().x, cy - 5.0 + 5.0 * k as f32), 1.4, if bon { pal.ink } else { pal.muted });
+        }
+        if bresp.clicked() {
+            self.modes_open = !self.modes_open;
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("modes-bar-rect"), bar));
+        x = bar.right() + 10.0;
+
+        // The zoom slider and its chevron.
+        if let Some(zoom) = self.tab().map(|t| t.zoom) {
+            let zc = capsule(x, 180.0);
+            capsule_track(ui.painter(), zc, &pal);
+            let minus = inner(Rect::from_min_size(zc.min, Vec2::new(24.0, CH)));
+            let slider = Rect::from_min_max(egui::pos2(minus.right(), zc.top()), egui::pos2(zc.right() - 58.0, zc.bottom()));
+            let plus = inner(Rect::from_min_max(egui::pos2(slider.right(), zc.top()), egui::pos2(zc.right() - 32.0, zc.bottom())));
+            for (r, out, tip) in [(minus, true, "Alejar (⌘−)"), (plus, false, "Acercar (⌘+)")] {
+                let resp = ui.interact(r, ui.id().with(("zoom-step", out)), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), pal.hover);
+                }
+                let c = if resp.hovered() { pal.ink } else { pal.muted };
+                let p = r.center();
+                ui.painter().line_segment([p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)], Stroke::new(1.4, c));
+                if !out {
+                    ui.painter().line_segment([p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)], Stroke::new(1.4, c));
+                }
+                if resp.on_hover_text(tip).clicked() {
+                    act = Some(if out { Action::ZoomOut } else { Action::ZoomIn });
+                }
+            }
+            if let Some(z) = zoom_slider(ui, &pal, slider, zoom) {
+                if let Some(t) = self.tab_mut() {
+                    crate::canvas::set_zoom_center(t, z);
+                }
+            }
+            let split = zc.right() - 30.0;
+            capsule_divider(ui.painter(), split, zc, &pal);
+            let zr = inner(Rect::from_min_max(egui::pos2(split, zc.top()), zc.max));
+            let zresp = ui.interact(zr, ui.id().with("zoom-chevron"), Sense::click());
+            let zopen = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&zresp));
+            if zopen || zresp.hovered() {
+                ui.painter().rect_filled(zr, CornerRadius::same((zr.height() / 2.0) as u8), if zopen { pal.sel } else { pal.hover });
+            }
+            chevron(ui.painter(), zr.center() + Vec2::new(0.0, 0.5), 8.0, Dir::Down, if zopen || zresp.hovered() { pal.ink } else { pal.muted });
+            let zresp = if zopen { zresp } else { zresp.on_hover_text("Opciones de zoom y sus atajos") };
+            if test.as_deref() == Some("zoom") && self.frame_no == 215 {
+                egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&zresp));
+            }
+            let items = zoom_items(zoom);
+            egui::Popup::menu(&zresp).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
+            x = zc.right() + 12.0;
+        }
+
+        // From the right: actions, then the views.
+        let mut rx = full.right() - 8.0;
+        if self.tab().is_some() {
+            let ac = capsule(rx - 140.0, 140.0);
+            capsule_track(ui.painter(), ac, &pal);
+            let mut bx = ac.left() + 2.0;
+            let mut slot = |w: f32| {
+                let r = Rect::from_min_size(egui::pos2(bx, ac.top() + 2.0), Vec2::new(w, CH - 4.0));
+                bx += w;
+                r
+            };
+            let (ri, rm, rp, re) = (slot(38.0), slot(38.0), slot(30.0), slot(30.0));
+            let insert = cap_button(ui, &pal, ri, "insert", "plus", "Insertar: texto, figuras, tablas, capas e imágenes", true);
+            // PRESSCRAFT_TEST=insert: adds a star from this menu and leaves the menu open.
+            if std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("insert") {
+                if self.frame_no == 200 {
+                    act = Some(Action::Insert(InsertKind::Tool(Tool::Star)));
+                } else if self.frame_no == 215 {
+                    egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&insert));
+                }
+            }
+            let items = insert_items();
+            egui::Popup::menu(&insert).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
+            let image = cap_button(ui, &pal, rm, "image", "image", "Imagen: tamaño, lienzo, rotar y voltear", true);
+            let items = image_items();
+            egui::Popup::menu(&image).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
+            if cap_button(ui, &pal, rp, "print", "printer", "Imprimir (⌘P)", false).clicked() {
+                act = Some(Action::Print);
+            }
+            if cap_button(ui, &pal, re, "export", "share", "Exportar (⌥⇧⌘W)", false).clicked() {
+                act = Some(Action::Export);
+            }
+            rx = ac.left() - 10.0;
+            // The views, as icons; their names are in the pop-up help.
+            let vc = capsule(rx - 68.0, 68.0);
+            capsule_track(ui.painter(), vc, &pal);
+            for (i, (m, icon, tip)) in [
+                (ViewMode::Vector, "view-vector", "Vista Vector: curvas y texto nítidos a cualquier zoom"),
+                (ViewMode::Pixel, "view-pixel", "Vista Píxeles: los píxeles que tendrá la exportación (⌥⌘Y)"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let r = Rect::from_min_size(egui::pos2(vc.left() + 2.0 + 32.0 * i as f32, vc.top() + 2.0), Vec2::new(32.0, CH - 4.0));
+                let resp = ui.interact(r, ui.id().with(("vm", i)), Sense::click()).on_hover_text(*tip);
+                let on = self.view_mode == *m || (*m == ViewMode::Pixel && self.view_mode == ViewMode::Retina);
+                if on {
+                    capsule_knob(ui.painter(), r, &pal, false);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), pal.hover);
+                }
+                crate::icons::paint(ui, icon, Rect::from_center_size(r.center(), Vec2::splat(16.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
+                if resp.clicked() && !on {
+                    act = Some(Action::SetViewMode(*m));
+                }
+            }
+            rx = vc.left() - 12.0;
+        }
+
+        // The document's name, Pixelmator's way.
+        if let Some(t) = self.tab() {
+            let font = crate::theme::semibold(13.0);
+            let name = format!("{}{}", t.title(), if t.dirty { " — editado" } else { "" });
+            let room = rx - x - 8.0;
+            if room > 40.0 {
+                let shown = fit_text(ui, &name, &font, room);
+                ui.painter().text(egui::pos2(x, cy), Align2::LEFT_CENTER, shown, font, pal.ink);
+            }
+        }
+        if let Some(a) = act {
+            self.action(a, &ctx);
+        }
+    }
+
+    /// The tabs of the open documents, Pixelmator's way: shown only with two or more documents,
+    /// as equal tabs across the window in a capsule, the chosen one raised, its close button on
+    /// the left while the pointer is over it, and "+" for a new document.
+    pub fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let full = ui.max_rect();
+        let cy = full.center().y;
+        let plus = Rect::from_center_size(egui::pos2(full.right() - 20.0, cy), Vec2::splat(22.0));
+        let track = Rect::from_min_max(egui::pos2(full.left() + 8.0, full.top() + 3.0), egui::pos2(plus.left() - 8.0, full.bottom() - 3.0));
+        capsule_track(ui.painter(), track, &pal);
+        let n = self.docs.len().max(1);
+        let w = (track.width() - 4.0) / n as f32;
+        let mut close = None;
+        let mut activate = None;
+        let font = FontId::proportional(12.0);
+        for i in 0..self.docs.len() {
+            let r = Rect::from_min_size(egui::pos2(track.left() + 2.0 + w * i as f32, track.top() + 2.0), Vec2::new(w, track.height() - 4.0));
+            let resp = ui.interact(r, ui.id().with(("doctab", i)), Sense::click());
+            let on = i == self.active;
+            if on {
+                capsule_knob(ui.painter(), r, &pal, false);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), pal.hover);
+            }
+            let t = &self.docs[i];
+            let label = format!("{}{}", t.title(), if t.dirty { " •" } else { "" });
+            let shown = fit_text(ui, &label, &font, (r.width() - 56.0).max(20.0));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, font.clone(), if on { pal.ink } else { pal.muted });
+            let xr = Rect::from_center_size(egui::pos2(r.left() + 14.0, r.center().y), Vec2::splat(16.0));
+            let xresp = ui.interact(xr, ui.id().with(("doctab-x", i)), Sense::click());
+            if resp.hovered() || xresp.hovered() {
+                if xresp.hovered() {
+                    ui.painter().circle_filled(xr.center(), 8.0, pal.sel);
+                }
+                crate::icons::paint(ui, "x", xr.shrink(4.0), if xresp.hovered() { pal.ink } else { pal.muted });
+            }
+            if xresp.on_hover_text("Cerrar (⌘W)").clicked() {
+                close = Some(i);
+            } else if resp.clicked() {
+                activate = Some(i);
+            }
+        }
+        let presp = ui.interact(plus, ui.id().with("doctab-plus"), Sense::click());
+        if presp.hovered() {
+            ui.painter().circle_filled(plus.center(), 11.0, pal.hover);
+        }
+        crate::icons::paint(ui, "plus", plus.shrink(5.0), if presp.hovered() { pal.ink } else { pal.muted });
+        if presp.on_hover_text("Nuevo documento (⌘N)").clicked() {
+            self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
+        }
+        if let Some(i) = activate {
+            self.finish_pen();
+            self.active = i;
+        }
+        if let Some(i) = close {
+            self.close_doc(i);
+        }
+    }
+
+    /// Adds what the Insert menu asks for in the middle of the view (of the page when the canvas
+    /// isn't laid out yet), sized to about a fifth of what is visible, and selects it; text starts
+    /// being typed at once.
+    pub(crate) fn insert_object(&mut self, kind: InsertKind) {
+        let Some(tab) = self.docs.get(self.active) else { return };
+        let view = self.canvas_rect;
+        let (page, c, side) = if view.is_positive() {
+            let (page, c) = self.page_point(tab, view.center());
+            (page, c, (view.width().min(view.height()) as f64 / tab.zoom.max(0.01) * 0.22).clamp(24.0, 480.0))
+        } else {
+            let page = tab.page.min(tab.pages().len().saturating_sub(1));
+            let Some(p) = tab.pages().get(page) else { return };
+            (page, kurbo::Point::new(p.w / 2.0, p.h / 2.0), (p.w.min(p.h) * 0.25).max(24.0))
+        };
+        let (tool, radius) = match kind {
+            InsertKind::Tool(t) => (t, 0.0),
+            InsertKind::RoundedRect => (Tool::Rect, side * 0.16),
+        };
+        let (w, h) = match tool {
+            Tool::FrameText => (side * 1.8, side * 0.45),
+            Tool::Table => (side * 1.8, side * 0.9),
+            Tool::Line => (side * 1.4, 0.0),
+            _ => (side, side),
+        };
+        let r = kurbo::Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
+        let mut opts = self.shape_opts;
+        if tool == Tool::Rect {
+            opts.radius = radius;
+        }
+        // An object with neither fill nor outline would be invisible: give it a soft grey.
+        let stroke = self.stroke.clone();
+        let fill = if self.fill.is_none() && !stroke.visible() { Paint::Solid(Rgba::rgb(0x8E, 0x8E, 0x93)) } else { self.fill.clone() };
+        let tab = &mut self.docs[self.active];
+        tab.snapshot(crate::tools::info(tool).name);
+        let id = tab.doc.new_id();
+        let n = crate::tools::new_shape_node(id, tool, r, &fill, &stroke, &opts, &mut tab.doc);
+        tab.insert(page, n);
+        if tool == Tool::FrameText {
+            self.set_tool(Tool::FrameText);
+            self.begin_text_edit(id, None, false);
+        } else if !matches!(self.tool(), Tool::Move | Tool::Node) {
+            self.set_tool(Tool::Move);
+        }
+    }
+
+    /// The info bar: the canvas's own overlay in place of a status bar (page and zoom at the
+    /// bottom left, the pointer position), and notices.
+    pub fn canvas_hud(&self, ui: &egui::Ui) {
+        let pal = self.pal;
+        let view = self.canvas_rect;
+        if !view.is_positive() {
+            return;
+        }
+        let Some(tab) = self.tab() else { return };
+        let p = ui.painter();
+        if self.settings.info_bar {
+            let k = tab.doc.unit.pts(tab.doc.dpi);
+            let mut text = if tab.masters_view { "Maestras".to_string() } else { format!("Página {} de {}", tab.page + 1, tab.pages().len()) };
+            text.push_str(&format!("  ·  {:.0} %", tab.zoom * 100.0));
+            if let Some((_, p)) = self.cursor_pt {
+                text.push_str(&format!("  ·  X {:.1}  Y {:.1} {}", p.x / k, p.y / k, tab.doc.unit.short()));
+            }
+            let g = p.layout_no_wrap(text, FontId::proportional(11.0), pal.muted);
+            let r = Rect::from_min_size(egui::pos2(view.left() + 10.0, view.bottom() - 28.0), g.size() + Vec2::new(16.0, 8.0));
+            p.rect_filled(r, CornerRadius::same(7), if pal.dark { Color32::from_rgba_unmultiplied(30, 30, 31, 220) } else { Color32::from_rgba_unmultiplied(250, 250, 252, 230) });
+            p.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+            p.galley(r.min + Vec2::new(8.0, 4.0), g, pal.muted);
+        }
+        if let Some((n, _)) = &self.notice {
+            let g = p.layout_no_wrap(n.clone(), FontId::proportional(12.0), pal.ink);
+            let r = Rect::from_center_size(egui::pos2(view.center().x, view.bottom() - 34.0), g.size() + Vec2::new(24.0, 12.0));
+            p.rect_filled(r, CornerRadius::same(9), pal.card);
+            p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, pal.warn), egui::StrokeKind::Inside);
+            p.galley(r.min + Vec2::new(12.0, 6.0), g, pal.ink);
+        }
+    }
+}

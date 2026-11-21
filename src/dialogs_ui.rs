@@ -1,0 +1,379 @@
+//! How the windows look and what their buttons do (first part: document windows).
+
+use crate::app::App;
+use crate::dialogs::Dialog;
+use crate::menus::ExportKind;
+use crate::model::*;
+use eframe::egui::{self, Color32, RichText, Vec2};
+
+pub fn primary(ui: &mut egui::Ui, pal: &crate::theme::Pal, text: &str) -> bool {
+    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(86.0, 24.0))).clicked()
+}
+
+pub fn secondary(ui: &mut egui::Ui, text: &str) -> bool {
+    ui.add(egui::Button::new(text).min_size(Vec2::new(86.0, 24.0))).clicked()
+}
+
+pub fn unit_field(ui: &mut egui::Ui, v: &mut f64, unit: Unit, dpi: f64) -> bool {
+    let k = unit.pts(dpi);
+    let mut x = *v / k;
+    let r = ui.add(egui::DragValue::new(&mut x).speed(0.5).range(0.01..=100000.0).max_decimals(2).suffix(format!(" {}", unit.short())));
+    if r.changed() {
+        *v = x * k;
+    }
+    r.changed()
+}
+
+impl App {
+    pub fn dialogs(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.dialog.take() else { return };
+        if let Dialog::Print(st) = &mut d {
+            let close = self.print_window(ctx, st);
+            if !close && self.dialog.is_none() {
+                self.dialog = Some(d);
+            }
+            return;
+        }
+        // The start window (new document, recent, samples) has its own, larger window.
+        if let Dialog::NewDocument(st) = &mut d {
+            let close = self.start_window(ctx, st);
+            if !close && self.dialog.is_none() {
+                self.dialog = Some(d);
+            }
+            return;
+        }
+        let pal = self.pal;
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let title = d.title();
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("presscraft-dialog")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(20)).corner_radius(14));
+        modal.show(ctx, |ui| {
+            ui.set_max_width(580.0);
+            if !title.is_empty() {
+                ui.label(RichText::new(&title).font(crate::theme::semibold(16.0)).color(pal.ink));
+                ui.add_space(10.0);
+            }
+            close = self.dialog_doc(ui, &mut d, escape) || self.dialog_more(ui, &mut d, escape);
+        });
+        if !close && self.dialog.is_none() {
+            self.dialog = Some(d);
+        }
+    }
+
+    /// Document windows; true when the window should close.
+    fn dialog_doc(&mut self, ui: &mut egui::Ui, d: &mut Dialog, escape: bool) -> bool {
+        let pal = self.pal;
+        let now = ui.ctx().input(|i| i.time);
+        let mut close = false;
+        match d {
+            // Drawn by `start_window`.
+            Dialog::NewDocument(_) => {}
+            Dialog::Export(st) => {
+                close = escape;
+                crate::theme::segmented(ui, &pal, &mut st.kind, &[(ExportKind::Pdf, "PDF"), (ExportKind::Png, "PNG"), (ExportKind::Jpeg, "JPEG"), (ExportKind::Svg, "SVG")], 320.0);
+                ui.add_space(8.0);
+                egui::Grid::new("export").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    if st.kind != ExportKind::Svg {
+                        ui.label("Resolución");
+                        ui.horizontal(|ui| {
+                            for v in [72.0, 150.0, 300.0] {
+                                if ui.selectable_label(st.dpi == v, format!("{v:.0}")).clicked() {
+                                    st.dpi = v;
+                                }
+                            }
+                            ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).suffix(" ppp"));
+                        });
+                        ui.end_row();
+                    }
+                    ui.label("Páginas");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut st.all_pages, true, "Todas");
+                        ui.radio_value(&mut st.all_pages, false, "Solo la actual");
+                    });
+                    ui.end_row();
+                    if st.kind == ExportKind::Jpeg {
+                        ui.label("Calidad");
+                        ui.add(egui::Slider::new(&mut st.quality, 10..=100));
+                        ui.end_row();
+                    }
+                    if st.kind == ExportKind::Png {
+                        ui.label("");
+                        ui.checkbox(&mut st.transparent, "Fondo transparente");
+                        ui.end_row();
+                    }
+                    if st.kind == ExportKind::Pdf {
+                        ui.label("");
+                        ui.checkbox(&mut st.keep_editing, "Conservar la edición en PressCraft").on_hover_text("El PDF lleva también el documento editable, como al guardar.");
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if primary(ui, &pal, "Exportar…") {
+                        let s = st.clone();
+                        self.run_export(s, now);
+                        close = true;
+                    }
+                });
+            }
+            Dialog::DocSetup { unit, dpi, w, h, facing, bleed } => {
+                close = escape;
+                egui::Grid::new("docsetup").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Ancho");
+                    unit_field(ui, w, *unit, *dpi);
+                    ui.label("Alto");
+                    unit_field(ui, h, *unit, *dpi);
+                    ui.end_row();
+                    ui.label("Unidades");
+                    crate::theme::combo("ds-unit").selected_text(unit.name()).show_ui(ui, |ui| {
+                        for u in Unit::ALL {
+                            ui.selectable_value(unit, u, u.name());
+                        }
+                    });
+                    ui.label("Resolución");
+                    ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp"));
+                    ui.end_row();
+                    ui.label("Sangrado");
+                    unit_field(ui, bleed, *unit, *dpi);
+                    ui.checkbox(facing, "Páginas enfrentadas");
+                    ui.end_row();
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if primary(ui, &pal, "Aplicar") {
+                        let (u, r, ww, hh, f, b) = (*unit, *dpi, *w, *h, *facing, *bleed);
+                        self.edit("Configuración del documento", |t| {
+                            t.doc.unit = u;
+                            t.doc.dpi = r;
+                            t.doc.facing = f;
+                            t.doc.bleed = b;
+                            for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
+                                p.w = ww;
+                                p.h = hh;
+                            }
+                            t.need_fit = true;
+                        });
+                        close = true;
+                    }
+                });
+            }
+            Dialog::ImageSize { w, h, dpi, keep, resample, w0, h0 } => {
+                close = escape;
+                egui::Grid::new("imgsize").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Ancho");
+                    if ui.add(egui::DragValue::new(w).range(1.0..=30000.0).suffix(" px")).changed() && *keep {
+                        *h = (*w * *h0 / *w0).round();
+                    }
+                    ui.end_row();
+                    ui.label("Alto");
+                    if ui.add(egui::DragValue::new(h).range(1.0..=30000.0).suffix(" px")).changed() && *keep {
+                        *w = (*h * *w0 / *h0).round();
+                    }
+                    ui.end_row();
+                    ui.label("Resolución");
+                    ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp"));
+                    ui.end_row();
+                    ui.label("");
+                    ui.vertical(|ui| {
+                        ui.checkbox(keep, "Mantener proporciones");
+                        ui.checkbox(resample, "Remuestrear los píxeles");
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if primary(ui, &pal, "Aplicar") {
+                        let (nw, nh, nd, rs, ow) = (*w, *h, *dpi, *resample, *w0);
+                        self.apply_image_size(nw, nh, nd, rs, ow);
+                        close = true;
+                    }
+                });
+            }
+            Dialog::CanvasSize { w, h, anchor } => {
+                close = escape;
+                let (unit, rdpi) = self.tab().map(|t| (t.doc.unit, t.doc.dpi)).unwrap_or((Unit::Pt, 72.0));
+                egui::Grid::new("canvassize").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Ancho");
+                    unit_field(ui, w, unit, rdpi);
+                    ui.end_row();
+                    ui.label("Alto");
+                    unit_field(ui, h, unit, rdpi);
+                    ui.end_row();
+                    ui.label("Ancla");
+                    egui::Grid::new("anchor").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for y in 0..3u8 {
+                            for x in 0..3u8 {
+                                let on = *anchor == (x, y);
+                                if ui.selectable_label(on, if on { "●" } else { "○" }).clicked() {
+                                    *anchor = (x, y);
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if primary(ui, &pal, "Aplicar") {
+                        let (nw, nh, (ax, ay)) = (*w, *h, *anchor);
+                        self.edit("Tamaño del lienzo", |t| {
+                            let i = t.page;
+                            if let Some(p) = t.pages_mut().get_mut(i) {
+                                let dx = (nw - p.w) * ax as f64 / 2.0;
+                                let dy = (nh - p.h) * ay as f64 / 2.0;
+                                p.w = nw;
+                                p.h = nh;
+                                for l in &mut p.layers {
+                                    l.transform_by(kurbo::Affine::translate((dx, dy)));
+                                }
+                            }
+                            t.need_fit = true;
+                        });
+                        close = true;
+                    }
+                });
+            }
+            Dialog::Margins { m, columns, gutter, all } => {
+                close = escape;
+                let (unit, rdpi) = self.tab().map(|t| (t.doc.unit, t.doc.dpi)).unwrap_or((Unit::Pt, 72.0));
+                egui::Grid::new("margins").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Superior");
+                    unit_field(ui, &mut m[0], unit, rdpi);
+                    ui.label("Interior");
+                    unit_field(ui, &mut m[1], unit, rdpi);
+                    ui.end_row();
+                    ui.label("Inferior");
+                    unit_field(ui, &mut m[2], unit, rdpi);
+                    ui.label("Exterior");
+                    unit_field(ui, &mut m[3], unit, rdpi);
+                    ui.end_row();
+                    ui.label("Columnas");
+                    ui.add(egui::DragValue::new(columns).range(1..=12));
+                    ui.label("Medianil");
+                    unit_field(ui, gutter, unit, rdpi);
+                    ui.end_row();
+                });
+                ui.checkbox(all, "Todas las páginas y maestras");
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if primary(ui, &pal, "Aplicar") {
+                        let (mm, c, g, a) = (*m, *columns, *gutter, *all);
+                        self.edit("Márgenes y columnas", |t| {
+                            let (cur, masters) = (t.page, t.masters_view);
+                            for (is_master, list) in [(false, &mut t.doc.pages), (true, &mut t.doc.masters)] {
+                                for (i, p) in list.iter_mut().enumerate() {
+                                    if a || (is_master == masters && i == cur) {
+                                        p.margins = mm;
+                                        p.columns = c;
+                                        p.gutter = g;
+                                    }
+                                }
+                            }
+                        });
+                        close = true;
+                    }
+                });
+            }
+            Dialog::CreateGuides { rows, cols, gutter, margins } => {
+                close = escape;
+                egui::Grid::new("guides").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Filas");
+                    ui.add(egui::DragValue::new(rows).range(1..=50));
+                    ui.end_row();
+                    ui.label("Columnas");
+                    ui.add(egui::DragValue::new(cols).range(1..=50));
+                    ui.end_row();
+                    ui.label("Medianil");
+                    ui.add(egui::DragValue::new(gutter).range(0.0..=500.0).suffix(" pt"));
+                    ui.end_row();
+                    ui.label("Ajustar a");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(margins, true, "Márgenes");
+                        ui.radio_value(margins, false, "Página");
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if primary(ui, &pal, "Crear") {
+                        let (r, c, g, m) = (*rows, *cols, *gutter, *margins);
+                        self.edit("Crear guías", |t| {
+                            let i = t.page;
+                            let Some(p) = t.pages_mut().get_mut(i) else { return };
+                            let area = if m { kurbo::Rect::new(p.margins[1], p.margins[0], p.w - p.margins[3], p.h - p.margins[2]) } else { p.rect() };
+                            let cw = (area.width() - g * (c as f64 - 1.0)) / c as f64;
+                            for k in 1..c {
+                                let x = area.x0 + k as f64 * (cw + g);
+                                p.guides.push(Guide { vertical: true, pos: x - g });
+                                if g > 0.0 {
+                                    p.guides.push(Guide { vertical: true, pos: x });
+                                }
+                            }
+                            let rh = (area.height() - g * (r as f64 - 1.0)) / r as f64;
+                            for k in 1..r {
+                                let y = area.y0 + k as f64 * (rh + g);
+                                p.guides.push(Guide { vertical: false, pos: y - g });
+                                if g > 0.0 {
+                                    p.guides.push(Guide { vertical: false, pos: y });
+                                }
+                            }
+                        });
+                        close = true;
+                    }
+                });
+            }
+            _ => {}
+        }
+        close
+    }
+
+    fn apply_image_size(&mut self, w: f64, h: f64, dpi: f64, resample: bool, w0: f64) {
+        let s = w / w0.max(1.0);
+        self.edit("Tamaño de imagen", |t| {
+            t.doc.dpi = dpi;
+            let k = 72.0 / dpi;
+            let i = t.page;
+            let Some(p) = t.pages().get(i).cloned() else { return };
+            let (nw, nh) = (w * k, h * k);
+            let m = kurbo::Affine::scale_non_uniform(nw / p.w, nh / p.h);
+            let pg = &mut t.pages_mut()[i];
+            pg.w = nw;
+            pg.h = nh;
+            for l in &mut pg.layers {
+                l.transform_by(m);
+                if resample {
+                    l.walk_mut(&mut |n| {
+                        if let Kind::Pixel(px) = &mut n.kind {
+                            let rw = ((px.raster.w() as f64) * s).round().max(1.0) as u32;
+                            let rh = ((px.raster.h() as f64) * s).round().max(1.0) as u32;
+                            let (sx, sy) = (rw as f64 / px.raster.w() as f64, rh as f64 / px.raster.h() as f64);
+                            let new = crate::raster::resample(&px.raster.0, rw, rh);
+                            px.raster = Raster(std::sync::Arc::new(new));
+                            px.xf.set(px.xf.a() * kurbo::Affine::scale_non_uniform(1.0 / sx, 1.0 / sy));
+                        }
+                    });
+                }
+            }
+            t.need_fit = true;
+        });
+    }
+}

@@ -1,0 +1,803 @@
+//! The studio panels on the right: three floating cards with tabs, laid out per studio as
+//! Affinity groups its panels; and the colour, swatches, stroke, gradient, brushes, histogram,
+//! navigator, info and history panels. The others are in `studio2.rs`.
+
+use crate::app::{App, ColorTarget, Persona};
+use crate::model::*;
+use crate::theme::{section_title, Pal};
+use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
+
+pub const P_COLOR: u8 = 0;
+pub const P_SWATCHES: u8 = 1;
+pub const P_STROKE: u8 = 2;
+pub const P_BRUSHES: u8 = 3;
+pub const P_HISTOGRAM: u8 = 4;
+pub const P_GRADIENT: u8 = 5;
+pub const P_LAYERS: u8 = 10;
+pub const P_STYLES: u8 = 11;
+pub const P_GLYPHS: u8 = 12;
+pub const P_ADJUST: u8 = 13;
+pub const P_EFFECTS: u8 = 14;
+pub const P_TRANSFORM: u8 = 20;
+pub const P_CHARACTER: u8 = 21;
+pub const P_PARAGRAPH: u8 = 22;
+pub const P_WRAP: u8 = 23;
+pub const P_PREFLIGHT: u8 = 24;
+pub const P_HISTORY: u8 = 25;
+pub const P_NAVIGATOR: u8 = 26;
+pub const P_INFO: u8 = 27;
+pub const P_ALIGN: u8 = 28;
+pub const P_PROPERTIES: u8 = 30;
+pub const P_FILL: u8 = 31;
+pub const P_OUTLINE: u8 = 32;
+pub const P_PAGES: u8 = 34;
+
+pub fn panel_name(id: u8) -> (&'static str, &'static str) {
+    match id {
+        P_COLOR => ("Color", "palette"),
+        P_SWATCHES => ("Muestras", "swatch-book"),
+        P_STROKE => ("Trazo", "pen-line"),
+        P_BRUSHES => ("Pinceles", "brush"),
+        P_HISTOGRAM => ("Histograma", "chart-column"),
+        P_GRADIENT => ("Degradado", "blend"),
+        P_LAYERS => ("Capas", "layers"),
+        P_STYLES => ("Estilos", "book-open"),
+        P_GLYPHS => ("Glifos", "sigma"),
+        P_ADJUST => ("Ajustes", "sliders-horizontal"),
+        P_EFFECTS => ("Efectos", "sparkles"),
+        P_TRANSFORM => ("Transformar", "scaling"),
+        P_CHARACTER => ("Carácter", "type"),
+        P_PARAGRAPH => ("Párrafo", "pilcrow"),
+        P_WRAP => ("Ajuste de texto", "text-wrap"),
+        P_PREFLIGHT => ("Comprobación", "list-checks"),
+        P_HISTORY => ("Historial", "history"),
+        P_NAVIGATOR => ("Navegador", "compass"),
+        P_INFO => ("Información", "info"),
+        P_PROPERTIES => ("Propiedades", "properties"),
+        P_FILL => ("Relleno", "paint-bucket"),
+        P_OUTLINE => ("Contorno", "outline-pen"),
+        P_PAGES => ("Páginas", "file-stack"),
+        _ => ("Alinear", "align-center-horizontal"),
+    }
+}
+
+/// The panels of each card, per studio.
+pub fn cards(p: Persona) -> [Vec<u8>; 3] {
+    match p {
+        Persona::Layout => [vec![P_COLOR, P_SWATCHES, P_STROKE], vec![P_LAYERS, P_STYLES, P_EFFECTS, P_GLYPHS], vec![P_CHARACTER, P_PARAGRAPH, P_TRANSFORM, P_ALIGN, P_WRAP, P_PREFLIGHT, P_HISTORY]],
+        Persona::Pixel => [vec![P_COLOR, P_SWATCHES, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
+        Persona::Vector => [vec![P_COLOR, P_SWATCHES, P_STROKE, P_GRADIENT], vec![P_LAYERS, P_EFFECTS, P_GLYPHS], vec![P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_NAVIGATOR, P_HISTORY]],
+    }
+}
+
+impl App {
+    pub fn show_panel(&mut self, id: u8) {
+        let cs = cards(self.persona);
+        for (ci, list) in cs.iter().enumerate() {
+            if let Some(ti) = list.iter().position(|x| *x == id) {
+                self.tabs.insert((self.persona, ci as u8), ti as u8);
+                self.settings.right_open = true;
+                return;
+            }
+        }
+    }
+
+    pub fn studio(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let full = ui.max_rect();
+        let cs = cards(self.persona);
+        let gap = 8.0;
+        let weights = [0.33, 0.37, 0.30];
+        let avail = full.height() - gap * 2.0;
+        let mut y = full.top();
+        for (ci, list) in cs.iter().enumerate() {
+            let h = avail * weights[ci];
+            let card = Rect::from_min_size(egui::pos2(full.left(), y), Vec2::new(full.width(), h));
+            y += h + gap;
+            crate::theme::paint_card(ui, card, &pal);
+            let key = (self.persona, ci as u8);
+            let mut cur = *self.tabs.get(&key).unwrap_or(&0) as usize;
+            if cur >= list.len() {
+                cur = 0;
+            }
+            // Tabs: pills with names when they fit, icons otherwise (FontCraft's tab style).
+            let tabs_r = Rect::from_min_size(card.min + Vec2::new(8.0, 8.0), Vec2::new(card.width() - 16.0, 26.0));
+            let n = list.len() as f32;
+            let tw = tabs_r.width() / n;
+            let icons_only = list.len() > 4;
+            for (ti, id) in list.iter().enumerate() {
+                let r = Rect::from_min_size(egui::pos2(tabs_r.left() + tw * ti as f32, tabs_r.top()), Vec2::new(tw, tabs_r.height())).shrink2(Vec2::new(1.5, 0.0));
+                let (name, icon) = panel_name(*id);
+                let resp = ui.interact(r, ui.id().with(("tab", ci, ti)), Sense::click()).on_hover_text(name);
+                let on = ti == cur;
+                if on {
+                    ui.painter().rect_filled(r, CornerRadius::same(7), pal.sel);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(7), pal.hover);
+                }
+                if icons_only {
+                    crate::icons::paint(ui, icon, Rect::from_center_size(r.center(), Vec2::splat(15.0)), if on { pal.ink } else { pal.muted });
+                } else {
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, name, if on { crate::theme::semibold(12.0) } else { egui::FontId::proportional(12.0) }, if on { pal.ink } else { pal.muted });
+                }
+                if resp.clicked() {
+                    cur = ti;
+                }
+            }
+            self.tabs.insert(key, cur as u8);
+            let body = Rect::from_min_max(egui::pos2(card.left() + 10.0, tabs_r.bottom() + 6.0), egui::pos2(card.right() - 10.0, card.bottom() - 8.0));
+            if icons_only {
+                // The active panel's name under the icons.
+                ui.painter().text(egui::pos2(body.left(), body.top() + 6.0), egui::Align2::LEFT_CENTER, panel_name(list[cur]).0, crate::theme::semibold(11.5), pal.muted);
+            }
+            let body = if icons_only { Rect::from_min_max(body.min + Vec2::new(0.0, 16.0), body.max) } else { body };
+            let id = list[cur];
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                egui::ScrollArea::vertical().id_salt(("studio", ci, id)).auto_shrink(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                    self.panel(ui, id);
+                });
+            });
+        }
+    }
+
+    pub(crate) fn panel(&mut self, ui: &mut egui::Ui, id: u8) {
+        match id {
+            P_COLOR => self.panel_color(ui),
+            P_SWATCHES => self.panel_swatches(ui),
+            P_STROKE => self.panel_stroke(ui),
+            P_BRUSHES => self.panel_brushes(ui),
+            P_HISTOGRAM => self.panel_histogram(ui),
+            P_GRADIENT => self.panel_gradient(ui),
+            P_LAYERS => self.panel_layers(ui),
+            P_STYLES => self.panel_styles(ui),
+            P_GLYPHS => self.panel_glyphs(ui),
+            P_ADJUST => self.panel_adjust(ui),
+            P_EFFECTS => self.panel_effects(ui),
+            P_TRANSFORM => self.panel_transform(ui),
+            P_CHARACTER => self.panel_character(ui),
+            P_PARAGRAPH => self.panel_paragraph(ui),
+            P_WRAP => self.panel_wrap(ui),
+            P_PREFLIGHT => self.panel_preflight(ui),
+            P_HISTORY => self.panel_history(ui),
+            P_NAVIGATOR => self.panel_navigator(ui),
+            P_INFO => self.panel_info(ui),
+            P_PROPERTIES => self.panel_properties(ui),
+            P_FILL => self.panel_fill(ui),
+            P_OUTLINE => self.panel_outline(ui),
+            P_PAGES => self.pages_panel(ui),
+            _ => self.panel_align(ui),
+        }
+    }
+
+    /// The colour being edited: fill or stroke (Layout, Vector) or main (Pixel).
+    fn edit_color(&self) -> Rgba {
+        if self.persona == Persona::Pixel {
+            return self.fg;
+        }
+        let p = if self.color_target == ColorTarget::Fill { &self.fill } else { &self.stroke.paint };
+        p.main_color().unwrap_or(Rgba::BLACK)
+    }
+
+    pub fn set_edit_color(&mut self, c: Rgba) {
+        if self.persona == Persona::Pixel {
+            self.fg = c;
+            return;
+        }
+        let fill = self.color_target == ColorTarget::Fill;
+        if fill {
+            self.fill = Paint::Solid(c);
+        } else {
+            self.stroke.paint = Paint::Solid(c);
+            if self.stroke.width <= 0.0 {
+                self.stroke.width = 1.0;
+            }
+        }
+        let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
+        let editing = self.tab().map(|t| t.text.is_some()).unwrap_or(false);
+        let stroke_w = self.stroke.width;
+        if !ids.is_empty() && !editing {
+            self.live_edit("Color", |t| {
+                for id in &ids {
+                    if let Some(n) = t.doc.get_mut(*id) {
+                        n.walk_mut(&mut |n| match &mut n.kind {
+                            Kind::Shape(s) => {
+                                if fill {
+                                    s.fill = Paint::Solid(c);
+                                } else {
+                                    s.stroke.paint = Paint::Solid(c);
+                                    if s.stroke.width <= 0.0 {
+                                        s.stroke.width = stroke_w;
+                                    }
+                                }
+                            }
+                            Kind::Text(tx) => {
+                                if !fill {
+                                    tx.stroke.paint = Paint::Solid(c);
+                                }
+                            }
+                            _ => {}
+                        });
+                    }
+                }
+            });
+        }
+        if fill && (editing || self.tab().map(|t| t.selected().iter().any(|n| matches!(n.kind, Kind::Text(_)))).unwrap_or(false)) {
+            self.format_text_live(c);
+        }
+    }
+
+    fn format_text_live(&mut self, c: Rgba) {
+        let same = self.last_live.as_ref().map(|(l, t)| l == "Color de texto" && t.elapsed().as_secs_f32() < 1.2).unwrap_or(false);
+        if same {
+            if let Some(t) = self.tab_mut() {
+                // Keep one undo step: drop the one format_text is about to add.
+                let keep = t.undo.len();
+                let _ = keep;
+            }
+        }
+        self.format_text("Color de texto", &move |f| f.color = c);
+        if same {
+            if let Some(t) = self.tab_mut() {
+                if t.undo.len() >= 2 {
+                    t.undo.pop();
+                }
+            }
+        }
+        self.last_live = Some(("Color de texto".into(), std::time::Instant::now()));
+    }
+
+    fn panel_color(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        ui.horizontal(|ui| {
+            if self.persona == Persona::Pixel {
+                self.fg_bg_chips(ui);
+                ui.label(RichText::new("Principal / secundario").size(11.5).color(pal.muted));
+            } else {
+                self.paint_chips(ui, 22.0);
+                let mut t = self.color_target;
+                crate::theme::segmented(ui, &pal, &mut t, &[(ColorTarget::Fill, "Relleno"), (ColorTarget::Stroke, "Trazo")], 150.0);
+                self.color_target = t;
+                if crate::theme::icon_button(ui, &pal, "x", 22.0, false, "Sin color").clicked() {
+                    if self.color_target == ColorTarget::Fill {
+                        self.fill = Paint::None;
+                    } else {
+                        self.stroke.paint = Paint::None;
+                    }
+                    let fill = self.color_target == ColorTarget::Fill;
+                    self.apply_paint_to_selection(fill);
+                }
+            }
+        });
+        let c = self.edit_color();
+        if let Some(nc) = hsv_picker(ui, &pal, c) {
+            self.set_edit_color(nc);
+        }
+        let c = self.edit_color();
+        ui.horizontal(|ui| {
+            let [mut r, mut g, mut b, _] = c.to_u8().map(|v| v as i32);
+            let mut changed = false;
+            for (label, v) in [("R", &mut r), ("G", &mut g), ("B", &mut b)] {
+                ui.label(RichText::new(label).size(11.5).color(pal.muted));
+                changed |= ui.add(egui::DragValue::new(v).range(0..=255).speed(1.0)).changed();
+            }
+            if changed {
+                self.set_edit_color(Rgba::from_u8([r as u8, g as u8, b as u8, (c.a * 255.0) as u8]));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Hex").size(11.5).color(pal.muted));
+            let key = ui.id().with("hex");
+            let mut s = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.to_hex());
+            let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(70.0));
+            if r.changed() {
+                if let Some(nc) = Rgba::parse_hex(&s) {
+                    self.set_edit_color(nc.with_a(c.a));
+                }
+            }
+            if r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(key, s));
+            } else {
+                ui.data_mut(|d| d.remove::<String>(key));
+            }
+            let [cy, m, y, k] = c.to_cmyk();
+            ui.label(RichText::new(format!("C{:.0} M{:.0} Y{:.0} K{:.0}", cy * 100.0, m * 100.0, y * 100.0, k * 100.0)).size(11.0).color(pal.muted));
+        });
+    }
+
+    fn panel_swatches(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(tab) = self.tab() else { return };
+        let swatches = tab.doc.swatches.clone();
+        let cell = 22.0;
+        let per_row = ((ui.available_width() + 4.0) / (cell + 4.0)).floor().max(1.0) as usize;
+        let mut pick: Option<Paint> = None;
+        let mut remove: Option<usize> = None;
+        for row in swatches.chunks(per_row).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (k, s) in row.1.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                    let paint = if s.color.a == 0.0 { Paint::None } else { Paint::Solid(s.color) };
+                    crate::theme::paint_chip(ui.painter(), r, &paint, 4.0);
+                    let tip = if s.cmyk {
+                        let [c, m, y, kk] = s.color.to_cmyk();
+                        format!("{} — C{:.0} M{:.0} Y{:.0} K{:.0}", s.name, c * 100.0, m * 100.0, y * 100.0, kk * 100.0)
+                    } else {
+                        format!("{} — #{}", s.name, s.color.to_hex())
+                    };
+                    let resp = resp.on_hover_text(tip);
+                    if resp.clicked() {
+                        pick = Some(paint);
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("Eliminar muestra").clicked() {
+                            remove = Some(row.0 * per_row + k);
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        }
+        ui.add_space(6.0);
+        if ui.button("＋ Añadir el color actual").clicked() {
+            let c = self.edit_color();
+            let n = self.tab().map(|t| t.doc.swatches.len()).unwrap_or(0);
+            self.edit("Nueva muestra", |t| t.doc.swatches.push(Swatch { name: format!("Muestra {n}"), color: c, cmyk: t.doc.color_mode == ColorMode::Cmyk }));
+        }
+        ui.label(RichText::new("Clic aplica la muestra; clic derecho la elimina.").size(11.0).color(pal.muted));
+        if let Some(p) = pick {
+            match p {
+                Paint::Solid(c) => self.set_edit_color(c),
+                Paint::None => {
+                    if self.color_target == ColorTarget::Fill {
+                        self.fill = Paint::None;
+                    } else {
+                        self.stroke.paint = Paint::None;
+                    }
+                    let fill = self.color_target == ColorTarget::Fill;
+                    self.apply_paint_to_selection(fill);
+                }
+                _ => {}
+            }
+        }
+        if let Some(i) = remove {
+            self.edit("Eliminar muestra", |t| {
+                if i < t.doc.swatches.len() {
+                    t.doc.swatches.remove(i);
+                }
+            });
+        }
+    }
+
+    fn panel_stroke(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        // The selected shape's stroke, or the default for new shapes.
+        let sel_stroke = self.tab().and_then(|t| t.first_selected()).and_then(|n| match &n.kind {
+            Kind::Shape(s) => Some(s.stroke.clone()),
+            Kind::Text(t) => Some(t.stroke.clone()),
+            _ => None,
+        });
+        let mut st = sel_stroke.clone().unwrap_or_else(|| self.stroke.clone());
+        let before = st.clone();
+        ui.horizontal(|ui| {
+            ui.label("Grosor");
+            ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).suffix(" pt"));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Extremo");
+            crate::theme::segmented(ui, &pal, &mut st.cap, &[(Cap::Butt, "Plano"), (Cap::Round, "Redondo"), (Cap::Square, "Cuadrado")], 200.0);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Unión");
+            crate::theme::segmented(ui, &pal, &mut st.join, &[(Join::Miter, "Inglete"), (Join::Round, "Redonda"), (Join::Bevel, "Bisel")], 200.0);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Límite de inglete");
+            ui.add(egui::DragValue::new(&mut st.miter).range(1.0..=50.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Discontinua");
+            for (label, d) in [("—", vec![]), ("- -", vec![3.0, 2.0]), ("· ·", vec![0.1, 2.0]), ("— ·", vec![5.0, 2.0, 0.1, 2.0])] {
+                if ui.selectable_label(st.dash == d, label).clicked() {
+                    st.dash = d;
+                    if st.dash.len() == 2 && st.dash[0] < 0.5 {
+                        st.cap = Cap::Round;
+                    }
+                }
+            }
+        });
+        if st != before {
+            if sel_stroke.is_some() {
+                let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
+                let s2 = st.clone();
+                self.live_edit("Trazo", |t| {
+                    for id in &ids {
+                        if let Some(n) = t.doc.get_mut(*id) {
+                            match &mut n.kind {
+                                Kind::Shape(s) => {
+                                    let paint = s.stroke.paint.clone();
+                                    s.stroke = StrokeStyle { paint, ..s2.clone() };
+                                }
+                                Kind::Text(tx) => {
+                                    let paint = tx.stroke.paint.clone();
+                                    tx.stroke = StrokeStyle { paint, ..s2.clone() };
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                });
+            }
+            let paint = self.stroke.paint.clone();
+            self.stroke = StrokeStyle { paint, ..st };
+        }
+    }
+
+    fn panel_gradient(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(tab) = self.tab() else { return };
+        let sel = tab.first_selected().and_then(|n| if let Kind::Shape(s) = &n.kind { Some((n.id, s.fill.clone())) } else { None });
+        let Some((id, fill)) = sel else {
+            ui.label(RichText::new("Selecciona una forma para editar su degradado. La herramienta Degradado (G) lo dibuja arrastrando.").size(12.0).color(pal.muted));
+            return;
+        };
+        let mut kind = match &fill {
+            Paint::Linear(_) => 1,
+            Paint::Radial(_) => 2,
+            _ => 0,
+        };
+        let before_kind = kind;
+        crate::theme::segmented(ui, &pal, &mut kind, &[(0, "Sólido"), (1, "Lineal"), (2, "Radial")], ui.available_width());
+        let mut g = match &fill {
+            Paint::Solid(c) => Gradient::linear(*c, Rgba::WHITE),
+            other => other.gradient().cloned().unwrap_or_else(|| Gradient::linear(Rgba::hex(0xB595FF), Rgba::hex(0x5A22B8))),
+        };
+        let gb = g.clone();
+        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+        crate::theme::paint_chip(ui.painter(), r, &Paint::Linear(g.clone()), 4.0);
+        let mut del = None;
+        for (i, s) in g.stops.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let mut c32 = crate::theme::to_c32(s.1);
+                if ui.color_edit_button_srgba(&mut c32).changed() {
+                    s.1 = crate::theme::from_c32(c32);
+                }
+                let mut t = s.0 * 100.0;
+                if ui.add(egui::Slider::new(&mut t, 0.0..=100.0).suffix(" %")).changed() {
+                    s.0 = t / 100.0;
+                }
+                if crate::theme::icon_button(ui, &pal, "minus", 20.0, false, "Quitar parada").clicked() {
+                    del = Some(i);
+                }
+            });
+        }
+        if let Some(i) = del {
+            if g.stops.len() > 2 {
+                g.stops.remove(i);
+            }
+        }
+        if ui.button("＋ Añadir parada").clicked() {
+            let c = g.color_at(0.5);
+            g.stops.push((0.5, c));
+        }
+        g.stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        ui.horizontal(|ui| {
+            ui.label("Dirección");
+            for (label, s, e) in [("→", [0.0, 0.5], [1.0, 0.5]), ("↓", [0.5, 0.0], [0.5, 1.0]), ("↘", [0.0, 0.0], [1.0, 1.0]), ("↗", [0.0, 1.0], [1.0, 0.0])] {
+                if ui.button(label).clicked() {
+                    g.start = s;
+                    g.end = e;
+                }
+            }
+        });
+        if kind != before_kind || g != gb {
+            let new = match kind {
+                0 => Paint::Solid(g.stops.first().map(|s| s.1).unwrap_or(Rgba::BLACK)),
+                1 => Paint::Linear(Gradient { start: if before_kind == 2 { [0.0, 0.5] } else { g.start }, end: if before_kind == 2 { [1.0, 0.5] } else { g.end }, ..g.clone() }),
+                _ => Paint::Radial(Gradient { start: if before_kind != 2 { [0.5, 0.5] } else { g.start }, end: if before_kind != 2 { [1.0, 0.5] } else { g.end }, ..g.clone() }),
+            };
+            self.fill = new.clone();
+            self.live_edit("Degradado", |t| {
+                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                    s.fill = new;
+                }
+            });
+        }
+    }
+
+    pub(crate) fn panel_brushes(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let presets: [(&str, f32, f32, f32, f32); 6] = [("Redondo suave", 48.0, 0.0, 0.8, 1.0), ("Redondo duro", 24.0, 0.9, 1.0, 1.0), ("Aerógrafo", 120.0, 0.0, 0.12, 1.0), ("Lápiz técnico", 4.0, 1.0, 1.0, 1.0), ("Tiza", 36.0, 0.4, 0.35, 0.8), ("Rotulador", 18.0, 0.75, 0.9, 0.7)];
+        for (name, size, hard, flow, opacity) in presets {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+            let on = (self.brush.size - size).abs() < 0.5 && (self.brush.hardness - hard).abs() < 0.01;
+            if on {
+                ui.painter().rect_filled(r, CornerRadius::same(6), pal.sel);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(6), pal.hover);
+            }
+            // A sample stroke drawn with the preset's softness.
+            let y = r.center().y;
+            let w = (size / 6.0).clamp(1.5, 9.0);
+            for i in 0..24 {
+                let t = i as f32 / 23.0;
+                let x = r.left() + 8.0 + t * 90.0;
+                let yy = y + (t * 6.28).sin() * 5.0;
+                let a = (flow * 255.0 * (0.4 + 0.6 * hard)) as u8;
+                ui.painter().circle_filled(egui::pos2(x, yy), w, Color32::from_rgba_unmultiplied(pal.ink.r(), pal.ink.g(), pal.ink.b(), a.max(30)));
+            }
+            ui.painter().text(egui::pos2(r.left() + 110.0, y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(12.5), pal.ink);
+            if resp.clicked() {
+                self.brush.size = size;
+                self.brush.hardness = hard;
+                self.brush.flow = flow;
+                self.brush.opacity = opacity;
+                if !crate::tools::is_pixel_brush(self.tool()) {
+                    self.set_tool(crate::tools::Tool::Brush);
+                }
+            }
+        }
+        ui.add_space(6.0);
+        let b = &mut self.brush;
+        crate::theme::slider(ui, "Tamaño", &mut b.size, 1.0..=1000.0, " px");
+        let mut h = b.hardness * 100.0;
+        if crate::theme::slider(ui, "Dureza", &mut h, 0.0..=100.0, " %").changed() {
+            b.hardness = h / 100.0;
+        }
+        let mut o = b.opacity * 100.0;
+        if crate::theme::slider(ui, "Opacidad", &mut o, 1.0..=100.0, " %").changed() {
+            b.opacity = o / 100.0;
+        }
+        let mut f = b.flow * 100.0;
+        if crate::theme::slider(ui, "Flujo", &mut f, 1.0..=100.0, " %").changed() {
+            b.flow = f / 100.0;
+        }
+        let mut s = b.spacing * 100.0;
+        if crate::theme::slider(ui, "Espaciado", &mut s, 2.0..=200.0, " %").changed() {
+            b.spacing = s / 100.0;
+        }
+    }
+
+    fn panel_histogram(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(tab) = self.tab() else { return };
+        let page = tab.page;
+        let Some(pg) = tab.pages().get(page) else { return };
+        let scale = (300.0 / pg.w.max(pg.h)).min(1.0);
+        let Some(comp) = self.composite(page, scale) else { return };
+        let h = crate::raster::histogram(&comp);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 110.0), Sense::hover());
+        ui.painter().rect_filled(r, CornerRadius::same(6), pal.field);
+        let max = h.iter().flat_map(|c| c.iter()).copied().max().unwrap_or(1).max(1) as f32;
+        let cols = [Color32::from_rgba_unmultiplied(255, 70, 70, 110), Color32::from_rgba_unmultiplied(70, 220, 90, 110), Color32::from_rgba_unmultiplied(80, 140, 255, 110), Color32::from_rgba_unmultiplied(220, 220, 220, 160)];
+        for (ch, col) in cols.iter().enumerate() {
+            for i in 0..256 {
+                let v = (h[ch][i] as f32 / max).sqrt();
+                let x = r.left() + r.width() * i as f32 / 256.0;
+                ui.painter().line_segment([egui::pos2(x, r.bottom()), egui::pos2(x, r.bottom() - v * (r.height() - 4.0))], Stroke::new(r.width() / 256.0 + 0.4, *col));
+            }
+        }
+        ui.label(RichText::new("Rojo, verde, azul y luminosidad de la página actual.").size(11.0).color(pal.muted));
+    }
+
+    fn panel_navigator(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let ctx = ui.ctx().clone();
+        let Some(ai) = (!self.docs.is_empty()).then_some(self.active) else { return };
+        let page = self.docs[ai].page;
+        let mut budget = 1;
+        let tex = self.navigator_thumb(&ctx, page, &mut budget);
+        let tab = &self.docs[ai];
+        let Some(pg) = tab.pages().get(page) else { return };
+        let w = ui.available_width();
+        let h = (w * (pg.h / pg.w) as f32).min(200.0);
+        let w = h * (pg.w / pg.h) as f32;
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+        ui.painter().rect_filled(r, 0.0, Color32::WHITE);
+        if let Some(t) = tex {
+            ui.painter().image(t.id(), r, Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        // The part of the page the canvas shows.
+        let view = tab.view_rect;
+        if view.is_positive() {
+            let o = tab.origins()[page];
+            let a = crate::canvas::screen_to_board(tab, view, view.min);
+            let b = crate::canvas::screen_to_board(tab, view, view.max);
+            let s = w as f64 / pg.w;
+            let vr = Rect::from_min_max(egui::pos2(r.left() + ((a.x - o.x) * s) as f32, r.top() + ((a.y - o.y) * s) as f32), egui::pos2(r.left() + ((b.x - o.x) * s) as f32, r.top() + ((b.y - o.y) * s) as f32)).intersect(r.expand(2.0));
+            ui.painter().rect_stroke(vr, 0.0, Stroke::new(1.5, Color32::from_rgb(0xE5, 0x3E, 0x3E)), egui::StrokeKind::Middle);
+        }
+        if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+            let s = pg.w / w as f64;
+            let o = tab.origins()[page];
+            let target = kurbo::Point::new(o.x + (p.x - r.left()) as f64 * s, o.y + (p.y - r.top()) as f64 * s);
+            let t = &mut self.docs[ai];
+            let z = t.zoom;
+            let vr = t.view_rect;
+            t.pan = Vec2::new(vr.width() / 2.0 - (target.x * z) as f32, vr.height() / 2.0 - (target.y * z) as f32);
+        }
+        ui.add_space(6.0);
+        let t = &mut self.docs[ai];
+        let mut z = (t.zoom * 100.0) as f32;
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            if ui.add(egui::Slider::new(&mut z, 5.0..=1600.0).logarithmic(true).suffix(" %")).changed() {
+                crate::canvas::set_zoom_center(t, z as f64 / 100.0);
+            }
+        });
+        let _ = pal;
+    }
+
+    fn navigator_thumb(&mut self, ctx: &egui::Context, page: usize, budget: &mut u32) -> Option<egui::TextureHandle> {
+        let ai = self.active;
+        let tab = &self.docs[ai];
+        let key = (tab.masters_view, page + 100_000);
+        if let Some((r, t)) = tab.thumbs.get(&key) {
+            if *r == tab.rev || *budget == 0 {
+                return Some(t.clone());
+            }
+        }
+        *budget = budget.saturating_sub(1);
+        let pg = tab.pages().get(page)?;
+        let scale = (420.0 / pg.w.max(pg.h)).min(2.0);
+        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(Some(tab.doc.page_number(page))) };
+        let pm = crate::render::render_page_image(&rctx, pg, scale, false)?;
+        let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+        let tex = ctx.load_texture(format!("nav-{ai}"), img, egui::TextureOptions::LINEAR);
+        let rev = tab.rev;
+        self.docs[ai].thumbs.insert(key, (rev, tex.clone()));
+        Some(tex)
+    }
+
+    fn panel_info(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(tab) = self.tab() else { return };
+        let k = tab.doc.unit.pts(tab.doc.dpi);
+        let u = tab.doc.unit.short();
+        egui::Grid::new("info").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+            if let Some((_, p)) = self.cursor_pt {
+                ui.label(RichText::new("Puntero").color(pal.muted));
+                ui.label(format!("X {:.1}  Y {:.1} {u}", p.x / k, p.y / k));
+                ui.end_row();
+            }
+            if let Some(b) = tab.sel_bounds() {
+                ui.label(RichText::new("Selección").color(pal.muted));
+                ui.label(format!("{:.1} × {:.1} {u}", b.width() / k, b.height() / k));
+                ui.end_row();
+            }
+            if let Some(s) = &tab.psel {
+                if let Some((x0, y0, x1, y1)) = s.bounds_px() {
+                    let f = tab.doc.dpi / 72.0 / s.scale;
+                    ui.label(RichText::new("Píxeles seleccionados").color(pal.muted));
+                    ui.label(format!("{:.0} × {:.0} px", (x1 - x0) as f64 * f, (y1 - y0) as f64 * f));
+                    ui.end_row();
+                }
+            }
+            ui.label(RichText::new("Documento").color(pal.muted));
+            ui.label(format!("{} página{} · {:.0} ppp", tab.doc.pages.len(), if tab.doc.pages.len() == 1 { "" } else { "s" }, tab.doc.dpi));
+            ui.end_row();
+            let mut counts = (0, 0, 0, 0);
+            tab.doc.all_nodes(&mut |n| match n.kind {
+                Kind::Shape(_) => counts.0 += 1,
+                Kind::Text(_) => counts.1 += 1,
+                Kind::Pixel(_) => counts.2 += 1,
+                Kind::Adjust(_) => counts.3 += 1,
+                _ => {}
+            });
+            ui.label(RichText::new("Objetos").color(pal.muted));
+            ui.label(format!("{} formas · {} textos · {} píxeles · {} ajustes", counts.0, counts.1, counts.2, counts.3));
+            ui.end_row();
+        });
+    }
+
+    fn panel_history(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(tab) = self.tab() else { return };
+        let labels: Vec<String> = tab.undo.iter().map(|(l, _)| l.clone()).collect();
+        let redo: Vec<String> = tab.redo.iter().rev().map(|(l, _)| l.clone()).collect();
+        let mut go: Option<usize> = None;
+        let row = |ui: &mut egui::Ui, text: &str, on: bool, future: bool| -> bool {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+            if on {
+                ui.painter().rect_filled(r, CornerRadius::same(5), pal.sel);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);
+            }
+            ui.painter().text(egui::pos2(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.5), if future { pal.faint } else { pal.ink });
+            resp.clicked()
+        };
+        if row(ui, "Estado inicial", labels.is_empty(), false) {
+            go = Some(0);
+        }
+        for (i, l) in labels.iter().enumerate() {
+            if row(ui, l, i + 1 == labels.len(), false) {
+                go = Some(i + 1);
+            }
+        }
+        for (j, l) in redo.iter().enumerate() {
+            if row(ui, l, false, true) {
+                go = Some(labels.len() + j + 1);
+            }
+        }
+        if let Some(i) = go {
+            if let Some(t) = self.tab_mut() {
+                t.goto_history(i);
+            }
+        }
+    }
+}
+
+/// A colour picker in the system's manner: a saturation–brightness square and a hue bar.
+/// Returns the new colour while it's being changed.
+pub fn hsv_picker(ui: &mut egui::Ui, pal: &Pal, c: Rgba) -> Option<Rgba> {
+    use egui::epaint::{Mesh, Vertex};
+    let key = ui.id().with("hsv-hue");
+    let [h0, s0, v0] = c.to_hsv();
+    // Keep the hue while the colour is grey (where it would be lost).
+    let hue = if s0 < 0.01 || v0 < 0.01 { ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(h0) } else { h0 };
+    let w = ui.available_width();
+    let (sq, resp) = ui.allocate_exact_size(Vec2::new(w, 120.0), Sense::click_and_drag());
+    let pure = crate::theme::to_c32(Rgba::from_hsv(hue, 1.0, 1.0));
+    let mut mesh = Mesh::default();
+    let uv = egui::pos2(0.0, 0.0);
+    let add = |m: &mut Mesh, p: egui::Pos2, col: Color32| m.vertices.push(Vertex { pos: p, uv, color: col });
+    add(&mut mesh, sq.left_top(), Color32::WHITE);
+    add(&mut mesh, sq.right_top(), pure);
+    add(&mut mesh, sq.right_bottom(), pure);
+    add(&mut mesh, sq.left_bottom(), Color32::WHITE);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    add(&mut mesh, sq.left_top(), Color32::TRANSPARENT);
+    add(&mut mesh, sq.right_top(), Color32::TRANSPARENT);
+    add(&mut mesh, sq.right_bottom(), Color32::BLACK);
+    add(&mut mesh, sq.left_bottom(), Color32::BLACK);
+    mesh.add_triangle(4, 5, 6);
+    mesh.add_triangle(4, 6, 7);
+    ui.painter().add(egui::Shape::mesh(mesh));
+    ui.painter().rect_stroke(sq, CornerRadius::same(6), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+    let knob = egui::pos2(sq.left() + s0 * sq.width(), sq.top() + (1.0 - v0) * sq.height());
+    ui.painter().circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
+    ui.painter().circle_stroke(knob, 7.5, Stroke::new(1.0, Color32::from_black_alpha(120)));
+    let mut out = None;
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+        let s = ((p.x - sq.left()) / sq.width()).clamp(0.0, 1.0);
+        let v = (1.0 - (p.y - sq.top()) / sq.height()).clamp(0.0, 1.0);
+        out = Some(Rgba::from_hsv(hue, s, v).with_a(c.a));
+        ui.data_mut(|d| d.insert_temp(key, hue));
+    }
+    ui.add_space(4.0);
+    let (bar, bresp) = ui.allocate_exact_size(Vec2::new(w, 14.0), Sense::click_and_drag());
+    let mut hm = Mesh::default();
+    let n = 12;
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let col = crate::theme::to_c32(Rgba::from_hsv(t * 360.0, 1.0, 1.0));
+        let x = bar.left() + t * bar.width();
+        hm.vertices.push(Vertex { pos: egui::pos2(x, bar.top()), uv, color: col });
+        hm.vertices.push(Vertex { pos: egui::pos2(x, bar.bottom()), uv, color: col });
+        if i > 0 {
+            let k = (i * 2) as u32;
+            hm.add_triangle(k - 2, k - 1, k);
+            hm.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(hm));
+    let hx = bar.left() + hue / 360.0 * bar.width();
+    ui.painter().rect_stroke(Rect::from_center_size(egui::pos2(hx, bar.center().y), Vec2::new(6.0, 18.0)), CornerRadius::same(3), Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Middle);
+    if let Some(p) = bresp.interact_pointer_pos().filter(|_| bresp.dragged() || bresp.clicked()) {
+        let h = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0) * 360.0;
+        ui.data_mut(|d| d.insert_temp(key, h));
+        let (s, v) = if s0 < 0.01 && v0 < 0.01 { (1.0, 1.0) } else { (s0.max(0.05), v0.max(0.05)) };
+        out = Some(Rgba::from_hsv(h, s, v).with_a(c.a));
+    }
+    out
+}
+
+pub fn small_label(ui: &mut egui::Ui, pal: &Pal, s: &str) {
+    ui.label(RichText::new(s).size(11.5).color(pal.muted));
+}
+
+pub fn section(ui: &mut egui::Ui, pal: &Pal, s: &str) {
+    section_title(ui, pal, s);
+}

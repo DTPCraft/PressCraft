@@ -1,0 +1,405 @@
+//! Exports: PNG and JPEG pictures of pages, multi-page PDF (each page as a high-resolution
+//! picture), SVG (vector shapes, text as outlines, embedded pictures), and Package (the document
+//! with its pictures, fonts and a report in one folder).
+
+use crate::app::DocTab;
+use crate::dialogs::ExportState;
+use crate::menus::ExportKind;
+use crate::model::*;
+use crate::text::FontDb;
+use kurbo::Affine;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+fn ctx<'a>(tab: &'a DocTab, fonts: &'a FontDb) -> crate::render::Ctx<'a> {
+    crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) }
+}
+
+fn page_image(tab: &DocTab, fonts: &FontDb, i: usize, dpi: f64, transparent: bool) -> Option<tiny_skia::Pixmap> {
+    let c = ctx(tab, fonts);
+    c.page_number.set(Some(tab.doc.page_number(i)));
+    crate::render::render_page_image(&c, &tab.doc.pages[i], dpi / 72.0, transparent)
+}
+
+fn rgb_over_white(pm: &tiny_skia::Pixmap) -> Vec<u8> {
+    let mut out = Vec::with_capacity((pm.width() * pm.height() * 3) as usize);
+    for p in pm.pixels() {
+        let a = p.alpha() as u32;
+        let w = 255 - a;
+        out.push((p.red() as u32 + w) as u8);
+        out.push((p.green() as u32 + w) as u8);
+        out.push((p.blue() as u32 + w) as u8);
+    }
+    out
+}
+
+pub(crate) fn jpeg(pm: &tiny_skia::Pixmap, quality: u8) -> Result<Vec<u8>, String> {
+    let rgb = rgb_over_white(pm);
+    let mut buf = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality).encode(&rgb, pm.width(), pm.height(), image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
+fn numbered(path: &Path, i: usize, many: bool) -> PathBuf {
+    if !many {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = path.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    path.with_file_name(format!("{stem}-{}.{ext}", i + 1))
+}
+
+/// Exports; returns how many files were written.
+pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Result<usize, String> {
+    let pages: Vec<usize> = if st.all_pages { (0..tab.doc.pages.len()).collect() } else { vec![st.page.min(tab.doc.pages.len().saturating_sub(1))] };
+    let many = pages.len() > 1;
+    match st.kind {
+        ExportKind::Png | ExportKind::Jpeg => {
+            for (k, &i) in pages.iter().enumerate() {
+                let pm = page_image(tab, fonts, i, st.dpi, st.transparent && st.kind == ExportKind::Png).ok_or("página vacía")?;
+                let out = numbered(path, k, many);
+                if st.kind == ExportKind::Png {
+                    let png = pm.encode_png().map_err(|e| e.to_string())?;
+                    std::fs::write(&out, png).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::write(&out, jpeg(&pm, st.quality)?).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(pages.len())
+        }
+        ExportKind::Pdf => {
+            let mut imgs = vec![];
+            for &i in &pages {
+                let pm = page_image(tab, fonts, i, st.dpi, false).ok_or("página vacía")?;
+                let p = &tab.doc.pages[i];
+                imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 92)?));
+            }
+            let data = if st.keep_editing { Some(crate::fileio::document_bytes(&tab.doc)?) } else { None };
+            std::fs::write(path, pdf(&tab.doc.title, &imgs, data.as_deref())).map_err(|e| e.to_string())?;
+            Ok(1)
+        }
+        ExportKind::Svg => {
+            for (k, &i) in pages.iter().enumerate() {
+                let s = svg_page(tab, i);
+                std::fs::write(numbered(path, k, many), s).map_err(|e| e.to_string())?;
+            }
+            Ok(pages.len())
+        }
+    }
+}
+
+/// The resolution of the page pictures inside a PressCraft PDF: a Pixel document's own pixels,
+/// 150 ppp for the others, never more than 4000 pixels on the long side.
+fn preview_dpi(doc: &Document, p: &Page) -> f64 {
+    let want = if doc.kind == DocKind::Pixel { doc.dpi } else { 150.0 };
+    let long = p.w.max(p.h).max(1.0);
+    want.min(4000.0 * 72.0 / long).max(18.0)
+}
+
+/// Saves a document in PressCraft's own format: a PDF any viewer opens (each page as a picture)
+/// that carries the whole editable document as an attachment PressCraft reads back.
+pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), String> {
+    let data = crate::fileio::document_bytes(&tab.doc)?;
+    let mut imgs = vec![];
+    for (i, p) in tab.doc.pages.iter().enumerate() {
+        let pm = page_image(tab, fonts, i, preview_dpi(&tab.doc, p), false).ok_or("página vacía")?;
+        imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 88)?));
+    }
+    let bytes = pdf(&tab.doc.title, &imgs, Some(&data));
+    let tmp = path.with_extension("pdf-tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// The key that marks the editable document inside a PressCraft PDF.
+pub const PDF_DATA_KEY: &str = "/PressCraftDocument true";
+
+/// A PDF whose pages are JPEG pictures (width and height in points, pixel size, JPEG data),
+/// optionally carrying PressCraft's editable document as an embedded file.
+pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Option<&[u8]>) -> Vec<u8> {
+    let mut out: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets: Vec<usize> = vec![];
+    let n = pages.len();
+    // Objects: 1 catalog, 2 pages, 3 info, then per page: page, contents, image; then the
+    // attachment's file specification and its data.
+    let page_obj = |k: usize| 4 + k * 3;
+    let (spec, file) = (4 + n * 3, 5 + n * 3);
+    let obj = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]| {
+        offsets.push(out.len());
+        out.extend_from_slice(body);
+    };
+    let catalog = match data {
+        Some(_) => format!("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(Documento PressCraft.presscraft) {spec} 0 R] >> >> /AF [{spec} 0 R] /PressCraft << /Version 1 /Document {file} 0 R >> >>\nendobj\n"),
+        None => "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+    };
+    obj(&mut out, &mut offsets, catalog.as_bytes());
+    let kids: Vec<String> = (0..n).map(|k| format!("{} 0 R", page_obj(k))).collect();
+    obj(&mut out, &mut offsets, format!("2 0 obj\n<< /Type /Pages /Kids [{}] /Count {} >>\nendobj\n", kids.join(" "), n).as_bytes());
+    let safe: String = title.chars().map(|c| if c == '(' || c == ')' || c == '\\' || !c.is_ascii() { ' ' } else { c }).collect();
+    obj(&mut out, &mut offsets, format!("3 0 obj\n<< /Producer (PressCraft) /Creator (PressCraft) /Title ({safe}) >>\nendobj\n").as_bytes());
+    for (k, (w, h, pw, ph, data)) in pages.iter().enumerate() {
+        let (po, co, io) = (page_obj(k), page_obj(k) + 1, page_obj(k) + 2);
+        obj(&mut out, &mut offsets, format!("{po} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] /Resources << /XObject << /Im0 {io} 0 R >> >> /Contents {co} 0 R >>\nendobj\n").as_bytes());
+        let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q\n");
+        obj(&mut out, &mut offsets, format!("{co} 0 obj\n<< /Length {} >>\nstream\n{content}endstream\nendobj\n", content.len()).as_bytes());
+        let mut img = format!("{io} 0 obj\n<< /Type /XObject /Subtype /Image /Width {pw} /Height {ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", data.len()).into_bytes();
+        img.extend_from_slice(data);
+        img.extend_from_slice(b"\nendstream\nendobj\n");
+        obj(&mut out, &mut offsets, &img);
+    }
+    if let Some(d) = data {
+        obj(&mut out, &mut offsets, format!("{spec} 0 obj\n<< /Type /Filespec /F (Documento PressCraft.presscraft) /UF (Documento PressCraft.presscraft) /Desc (Documento editable de PressCraft) /AFRelationship /Source /EF << /F {file} 0 R >> >>\nendobj\n").as_bytes());
+        let mut body = format!("{file} 0 obj\n<< /Type /EmbeddedFile /Subtype /application#2Fx-presscraft {PDF_DATA_KEY} /Params << /Size {} >> /Length {} >>\nstream\n", d.len(), d.len()).into_bytes();
+        body.extend_from_slice(d);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        obj(&mut out, &mut offsets, &body);
+    }
+    let xref = out.len();
+    let total = offsets.len() + 1;
+    let _ = write!(out, "xref\n0 {total}\n0000000000 65535 f \n");
+    for o in &offsets {
+        let _ = write!(out, "{o:010} 00000 n \n");
+    }
+    let _ = write!(out, "trailer\n<< /Size {total} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    out
+}
+
+fn svg_color(c: Rgba) -> (String, f32) {
+    (format!("#{}", c.to_hex()), c.a)
+}
+
+fn bez_d(b: &kurbo::BezPath) -> String {
+    b.to_svg()
+}
+
+fn affine_attr(a: Affine) -> String {
+    let c = a.as_coeffs();
+    format!("matrix({:.4} {:.4} {:.4} {:.4} {:.4} {:.4})", c[0], c[1], c[2], c[3], c[4], c[5])
+}
+
+fn paint_attr(p: &Paint, bbox: kurbo::Rect, defs: &mut String, next: &mut usize, attr: &str) -> String {
+    match p {
+        Paint::None => format!("{attr}=\"none\""),
+        Paint::Solid(c) => {
+            let (h, a) = svg_color(*c);
+            format!("{attr}=\"{h}\" {attr}-opacity=\"{a:.3}\"")
+        }
+        Paint::Linear(g) | Paint::Radial(g) => {
+            *next += 1;
+            let id = format!("g{next}");
+            let map = |q: [f64; 2]| (bbox.x0 + q[0] * bbox.width(), bbox.y0 + q[1] * bbox.height());
+            let (s, e) = (map(g.start), map(g.end));
+            let stops: String = g.stops.iter().map(|(t, c)| format!("<stop offset=\"{t:.3}\" stop-color=\"#{}\" stop-opacity=\"{:.3}\"/>", c.to_hex(), c.a)).collect();
+            if matches!(p, Paint::Linear(_)) {
+                defs.push_str(&format!("<linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\">{stops}</linearGradient>", s.0, s.1, e.0, e.1));
+            } else {
+                let r = ((e.0 - s.0).powi(2) + (e.1 - s.1).powi(2)).sqrt();
+                defs.push_str(&format!("<radialGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" cx=\"{:.3}\" cy=\"{:.3}\" r=\"{r:.3}\">{stops}</radialGradient>", s.0, s.1));
+            }
+            format!("{attr}=\"url(#{id})\"")
+        }
+        // Conical, square and shaped gradients, meshes, patterns and textures: SVG has no such
+        // paints, so the fill goes in as a picture over the object's box.
+        other => {
+            use base64::Engine;
+            *next += 1;
+            let id = format!("p{next}");
+            let k = (1200.0 / bbox.width().max(bbox.height()).max(1.0)).min(3.0);
+            let (w, h) = (((bbox.width() * k).ceil() as u32).max(1), ((bbox.height() * k).ceil() as u32).max(1));
+            let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return format!("{attr}=\"none\"") };
+            let rect = kurbo::Shape::to_path(&bbox, 0.1);
+            if let Some(sp) = crate::render::to_skia_path(&rect) {
+                crate::paints::fill_path(&mut pm, &sp, &rect, other, bbox, kurbo::Affine::scale(k) * kurbo::Affine::translate((-bbox.x0, -bbox.y0)), None);
+            }
+            let png = pm.encode_png().unwrap_or_default();
+            defs.push_str(&format!(
+                "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\"><image x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/></pattern>",
+                bbox.x0,
+                bbox.y0,
+                bbox.width(),
+                bbox.height(),
+                bbox.x0,
+                bbox.y0,
+                bbox.width(),
+                bbox.height(),
+                base64::engine::general_purpose::STANDARD.encode(png)
+            ));
+            format!("{attr}=\"url(#{id})\"")
+        }
+    }
+}
+
+fn stroke_attrs(s: &StrokeStyle, bbox: kurbo::Rect, defs: &mut String, next: &mut usize) -> String {
+    if !s.visible() {
+        return "stroke=\"none\"".into();
+    }
+    let mut a = paint_attr(&s.paint, bbox, defs, next, "stroke");
+    a.push_str(&format!(" stroke-width=\"{:.3}\"", s.width));
+    a.push_str(match s.cap {
+        Cap::Butt => "",
+        Cap::Round => " stroke-linecap=\"round\"",
+        Cap::Square => " stroke-linecap=\"square\"",
+    });
+    a.push_str(match s.join {
+        Join::Miter => "",
+        Join::Round => " stroke-linejoin=\"round\"",
+        Join::Bevel => " stroke-linejoin=\"bevel\"",
+    });
+    if s.dash.len() >= 2 {
+        let d: Vec<String> = s.dash.iter().map(|v| format!("{:.2}", v * s.width)).collect();
+        a.push_str(&format!(" stroke-dasharray=\"{}\"", d.join(" ")));
+    }
+    a
+}
+
+fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &mut usize) {
+    if !n.visible {
+        return;
+    }
+    let mut style = String::new();
+    if n.opacity < 0.999 {
+        style.push_str(&format!(" opacity=\"{:.3}\"", n.opacity));
+    }
+    if n.blend != Blend::Normal {
+        let css = format!("{:?}", n.blend).to_lowercase();
+        style.push_str(&format!(" style=\"mix-blend-mode:{}\"", match n.blend {
+            Blend::ColorDodge => "color-dodge".to_string(),
+            Blend::ColorBurn => "color-burn".to_string(),
+            Blend::HardLight => "hard-light".to_string(),
+            Blend::SoftLight => "soft-light".to_string(),
+            Blend::Add => "plus-lighter".to_string(),
+            _ => css,
+        }));
+    }
+    match &n.kind {
+        Kind::Group => {
+            out.push_str(&format!("<g id=\"{}\"{style}>", xml(&n.name)));
+            for c in &n.children {
+                svg_node(tab, c, out, defs, next);
+            }
+            out.push_str("</g>");
+        }
+        Kind::Shape(s) => {
+            let bbox = s.local_bounds();
+            let fill = paint_attr(&s.fill, bbox, defs, next, "fill");
+            let stroke = stroke_attrs(&s.stroke, bbox, defs, next);
+            let d = bez_d(&s.geom.to_bez());
+            if n.children.is_empty() {
+                out.push_str(&format!("<path transform=\"{}\" d=\"{d}\" {fill} {stroke} fill-rule=\"evenodd\"{style}/>", affine_attr(s.xf.a())));
+            } else {
+                *next += 1;
+                let cid = format!("c{next}");
+                defs.push_str(&format!("<clipPath id=\"{cid}\"><path transform=\"{}\" d=\"{d}\"/></clipPath>", affine_attr(s.xf.a())));
+                out.push_str(&format!("<g{style}><path transform=\"{}\" d=\"{d}\" {fill} stroke=\"none\"/><g clip-path=\"url(#{cid})\">", affine_attr(s.xf.a())));
+                for c in &n.children {
+                    svg_node(tab, c, out, defs, next);
+                }
+                out.push_str(&format!("</g><path transform=\"{}\" d=\"{d}\" fill=\"none\" {stroke}/></g>", affine_attr(s.xf.a())));
+            }
+        }
+        Kind::Text(t) => {
+            let Some(fl) = tab.layouts.get(&t.story).and_then(|l| l.frame(n.id)) else { return };
+            out.push_str(&format!("<g id=\"{}\"{style}>", xml(&n.name)));
+            for g in &fl.glyphs {
+                let Some(p) = g.font.glyph_path(g.gid) else { continue };
+                let mut b = kurbo::BezPath::new();
+                for seg in p.segments() {
+                    use tiny_skia::PathSegment as P;
+                    let q = |p: tiny_skia::Point| kurbo::Point::new(p.x as f64, p.y as f64);
+                    match seg {
+                        P::MoveTo(a) => b.move_to(q(a)),
+                        P::LineTo(a) => b.line_to(q(a)),
+                        P::QuadTo(c, a) => b.quad_to(q(c), q(a)),
+                        P::CubicTo(c1, c2, a) => b.curve_to(q(c1), q(c2), q(a)),
+                        P::Close => b.close_path(),
+                    }
+                }
+                let (h, a) = svg_color(g.color);
+                out.push_str(&format!("<path transform=\"{}\" d=\"{}\" fill=\"{h}\" fill-opacity=\"{a:.3}\"/>", affine_attr(crate::text::glyph_affine(t.xf.a(), g)), bez_d(&b)));
+            }
+            out.push_str("</g>");
+        }
+        Kind::Pixel(p) => {
+            use base64::Engine;
+            if let Ok(png) = p.raster.0.encode_png() {
+                out.push_str(&format!("<image transform=\"{}\" width=\"{}\" height=\"{}\" href=\"data:image/png;base64,{}\"{style}/>", affine_attr(p.xf.a()), p.raster.w(), p.raster.h(), base64::engine::general_purpose::STANDARD.encode(png)));
+            }
+        }
+        Kind::Adjust(_) => {}
+    }
+}
+
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A page as SVG.
+pub fn svg_page(tab: &DocTab, i: usize) -> String {
+    let p = &tab.doc.pages[i];
+    let mut body = String::new();
+    let mut defs = String::new();
+    let mut next = 0usize;
+    if let Some(bg) = p.bg {
+        let (h, a) = svg_color(bg);
+        body.push_str(&format!("<rect width=\"{:.3}\" height=\"{:.3}\" fill=\"{h}\" fill-opacity=\"{a:.3}\"/>", p.w, p.h));
+    }
+    if let Some(m) = p.master.and_then(|m| tab.doc.masters.get(m)) {
+        for n in &m.layers {
+            svg_node(tab, n, &mut body, &mut defs, &mut next);
+        }
+    }
+    for n in &p.layers {
+        svg_node(tab, n, &mut body, &mut defs, &mut next);
+    }
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.3}pt\" height=\"{h:.3}pt\" viewBox=\"0 0 {w:.3} {h:.3}\"><title>{t}</title><defs>{defs}</defs>{body}</svg>\n", w = p.w, h = p.h, t = xml(&tab.doc.title))
+}
+
+/// Package: a folder with the document, a PDF, its pictures, its fonts and a report.
+pub fn package(tab: &DocTab, fonts: &FontDb, dir: &Path) -> Result<PathBuf, String> {
+    let name = tab.title();
+    let folder = dir.join(format!("{name} — paquete"));
+    std::fs::create_dir_all(folder.join("Imágenes")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(folder.join("Fuentes")).map_err(|e| e.to_string())?;
+    save_native(tab, fonts, &folder.join(format!("{name}.pdf")))?;
+    let mut st = ExportState::new(tab);
+    st.kind = ExportKind::Pdf;
+    st.keep_editing = false;
+    export(tab, fonts, &st, &folder.join(format!("{name} — impresión.pdf")))?;
+    let mut report = format!("Paquete de «{name}» preparado por PressCraft\n\nPáginas: {}\n\nImágenes:\n", tab.doc.pages.len());
+    let mut k = 0;
+    tab.doc.all_nodes(&mut |n| {
+        if let Kind::Pixel(p) = &n.kind {
+            k += 1;
+            let file = format!("{k:03} {}.png", n.name.replace('/', "-"));
+            if let Ok(png) = p.raster.0.encode_png() {
+                let _ = std::fs::write(folder.join("Imágenes").join(&file), png);
+            }
+            let ppi = 72.0 / p.xf.a().determinant().abs().sqrt();
+            report.push_str(&format!("  {file}: {} × {} px, {:.0} ppp efectivos{}\n", p.raster.w(), p.raster.h(), ppi, p.source.as_ref().map(|s| format!(", origen {s}")).unwrap_or_default()));
+        }
+    });
+    report.push_str("\nFuentes:\n");
+    let mut used: Vec<(String, String)> = vec![];
+    for s in &tab.doc.stories {
+        for p in &s.paras {
+            for r in &p.runs {
+                let key = (r.fmt.family.clone(), r.fmt.style.clone());
+                if !used.contains(&key) {
+                    used.push(key);
+                }
+            }
+        }
+    }
+    for (fam, sty) in &used {
+        let face = fonts.families.get(fam).and_then(|v| v.iter().find(|f| &f.style == sty).or(v.first()).cloned());
+        match face {
+            Some(f) => {
+                let copied = f.path.file_name().map(|n| std::fs::copy(&f.path, folder.join("Fuentes").join(n)).is_ok()).unwrap_or(false);
+                report.push_str(&format!("  {fam} {sty} — {}{}\n", f.path.display(), if copied { "" } else { " (no se pudo copiar)" }));
+            }
+            None => report.push_str(&format!("  {fam} {sty} — FALTA en este equipo\n")),
+        }
+    }
+    std::fs::write(folder.join("Informe.txt"), report).map_err(|e| e.to_string())?;
+    Ok(folder)
+}

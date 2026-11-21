@@ -1,0 +1,1225 @@
+//! The application: open documents (tabs), the three studios, current tool and colours, undo
+//! history, the window layout (toolbar, context toolbar, tools, canvas, studio panels, status
+//! bar) and the --screenshot picture.
+
+use crate::model::*;
+use crate::raster::Selection;
+use crate::text::{FontDb, StoryLayout};
+use crate::theme::Pal;
+use crate::tools::{Drag, Tool};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Stroke, Vec2};
+use kurbo::Affine;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// The studios (modes). They always appear in this order; modes added later go after them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize, Hash)]
+pub enum Persona {
+    Vector,
+    Layout,
+    /// Called "Photo" in settings saved before the rename.
+    #[serde(alias = "Photo")]
+    Pixel,
+}
+
+impl Persona {
+    pub const ALL: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
+    pub fn name(self) -> &'static str {
+        match self {
+            Persona::Vector => "Draw",
+            Persona::Layout => "Form",
+            Persona::Pixel => "Pixel",
+        }
+    }
+    /// The studio's own icon (no tool uses it), also on the tabs of its documents.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Persona::Vector => "studio-vector",
+            Persona::Layout => "studio-layout",
+            Persona::Pixel => "studio-pixel",
+        }
+    }
+    pub fn idx(self) -> usize {
+        match self {
+            Persona::Vector => 0,
+            Persona::Layout => 1,
+            Persona::Pixel => 2,
+        }
+    }
+    pub fn description(self) -> &'static str {
+        match self {
+            Persona::Vector => "Ilustración, logotipos e iconos: pluma, formas, operaciones booleanas y degradados.",
+            Persona::Layout => "Publicaciones de varias páginas: marcos de texto enlazados, páginas maestras, estilos y columnas.",
+            Persona::Pixel => "Fotografía y pintura: capas de píxeles, pinceles, selecciones, ajustes y filtros.",
+        }
+    }
+    pub fn for_kind(k: DocKind) -> Persona {
+        match k {
+            DocKind::Vector => Persona::Vector,
+            DocKind::Layout => Persona::Layout,
+            DocKind::Pixel => Persona::Pixel,
+        }
+    }
+    pub fn doc_kind(self) -> DocKind {
+        match self {
+            Persona::Vector => DocKind::Vector,
+            Persona::Layout => DocKind::Layout,
+            Persona::Pixel => DocKind::Pixel,
+        }
+    }
+}
+
+/// The modes being prepared (shown in Modos, after Pixel): name, icon, what it will do and the
+/// programs it studies.
+pub const UPCOMING_MODES: [(&str, &str, &str); 3] = [
+    ("Trace", "mode-trace", "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables. Referencias: VectorAI 2 y Vectorize 2."),
+    ("Graph", "mode-graph", "Gráficos de datos desde una tabla: barras, líneas, áreas, sectores y dispersión. Referencias: Numbers, Excel, LibreOffice y Datawrapper."),
+    ("Chart", "mode-chart", "Mapas mentales, diagramas de flujo y organigramas con conectores que siguen a las formas. Referencias: OmniGraffle y Lucidchart."),
+];
+
+/// How the canvas shows the document (Affinity's view modes): vectors drawn at screen resolution,
+/// the document's own pixels (or twice as many, for Retina screens), or outlines only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode {
+    Vector,
+    Pixel,
+    Retina,
+    Outline,
+}
+
+impl ViewMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewMode::Vector => "Vector",
+            ViewMode::Pixel => "Píxeles",
+            ViewMode::Retina => "Píxeles (Retina)",
+            ViewMode::Outline => "Contorno",
+        }
+    }
+}
+
+/// The flyout of a tools-column button: which studio's button, and where it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Flyout {
+    pub persona: Persona,
+    pub group: usize,
+    pub anchor: Rect,
+    /// Opens to the left of its button (the Tools sidebar is on the right).
+    pub left: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEdit {
+    pub node: u64,
+    pub story: u64,
+    pub caret: (usize, usize),
+    pub anchor: (usize, usize),
+}
+
+impl TextEdit {
+    pub fn range(&self) -> ((usize, usize), (usize, usize)) {
+        if self.caret <= self.anchor {
+            (self.caret, self.anchor)
+        } else {
+            (self.anchor, self.caret)
+        }
+    }
+    pub fn has_sel(&self) -> bool {
+        self.caret != self.anchor
+    }
+}
+
+#[derive(Default)]
+pub struct CanvasCache {
+    pub tex: Option<egui::TextureHandle>,
+    pub key: Option<(u64, [u64; 6])>,
+}
+
+pub struct DocTab {
+    pub doc: Document,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    pub undo: Vec<(String, Document)>,
+    pub redo: Vec<(String, Document)>,
+    pub rev: u64,
+    pub layouts: HashMap<u64, StoryLayout>,
+    pub layout_rev: u64,
+    pub zoom: f64,
+    pub pan: Vec2,
+    pub need_fit: bool,
+    pub sel: Vec<u64>,
+    pub page: usize,
+    pub masters_view: bool,
+    pub layer: Option<u64>,
+    pub text: Option<TextEdit>,
+    pub psel: Option<Selection>,
+    pub pen: Option<u64>,
+    pub typing_snap: bool,
+    pub canvas: CanvasCache,
+    pub thumbs: HashMap<(bool, usize), (u64, egui::TextureHandle)>,
+    pub saved_rev: u64,
+    pub view_rect: Rect,
+    /// After fitting the page (or spread) to the view: whether it was the spread, and the zoom
+    /// and scroll it left. While they are unchanged, the page is fitted again when the view
+    /// changes size (full screen, a panel shown or hidden).
+    pub fit_state: Option<(bool, f64, Vec2)>,
+    /// The view's rectangle in the last frame, to notice when it changes.
+    pub last_view: Rect,
+}
+
+impl DocTab {
+    pub fn new(doc: Document, path: Option<PathBuf>) -> DocTab {
+        DocTab {
+            doc,
+            path,
+            dirty: false,
+            undo: vec![],
+            redo: vec![],
+            rev: 1,
+            layouts: HashMap::new(),
+            layout_rev: 0,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            need_fit: true,
+            sel: vec![],
+            page: 0,
+            masters_view: false,
+            layer: None,
+            text: None,
+            psel: None,
+            pen: None,
+            typing_snap: false,
+            canvas: CanvasCache::default(),
+            thumbs: HashMap::new(),
+            saved_rev: 1,
+            view_rect: Rect::NOTHING,
+            fit_state: None,
+            last_view: Rect::NOTHING,
+        }
+    }
+    /// Remembers the document before a change (one undo step) and marks it changed.
+    pub fn snapshot(&mut self, label: &str) {
+        self.undo.push((label.to_string(), self.doc.clone()));
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty = true;
+        self.touch();
+    }
+    pub fn touch(&mut self) {
+        self.rev += 1;
+    }
+    pub fn undo(&mut self) -> bool {
+        if let Some((label, d)) = self.undo.pop() {
+            let cur = std::mem::replace(&mut self.doc, d);
+            self.redo.push((label, cur));
+            self.after_history();
+            true
+        } else {
+            false
+        }
+    }
+    pub fn redo(&mut self) -> bool {
+        if let Some((label, d)) = self.redo.pop() {
+            let cur = std::mem::replace(&mut self.doc, d);
+            self.undo.push((label, cur));
+            self.after_history();
+            true
+        } else {
+            false
+        }
+    }
+    /// Jumps to history step `i` (0 = the oldest kept).
+    pub fn goto_history(&mut self, i: usize) {
+        while self.undo.len() > i {
+            if !self.undo() {
+                break;
+            }
+        }
+        while self.undo.len() < i {
+            if !self.redo() {
+                break;
+            }
+        }
+    }
+    fn after_history(&mut self) {
+        self.sel.retain(|id| self.doc.find(*id).is_some());
+        self.text = None;
+        self.pen = None;
+        self.dirty = true;
+        self.page = self.page.min(self.pages().len().saturating_sub(1));
+        self.touch();
+    }
+    pub fn pages(&self) -> &Vec<Page> {
+        if self.masters_view {
+            &self.doc.masters
+        } else {
+            &self.doc.pages
+        }
+    }
+    pub fn pages_mut(&mut self) -> &mut Vec<Page> {
+        if self.masters_view {
+            &mut self.doc.masters
+        } else {
+            &mut self.doc.pages
+        }
+    }
+    pub fn origins(&self) -> Vec<kurbo::Point> {
+        if self.masters_view {
+            let mut y = 0.0;
+            self.doc
+                .masters
+                .iter()
+                .map(|p| {
+                    let o = kurbo::Point::new(0.0, y);
+                    y += p.h + 48.0;
+                    o
+                })
+                .collect()
+        } else {
+            self.doc.page_origins()
+        }
+    }
+    pub fn board_bounds(&self) -> kurbo::Rect {
+        let o = self.origins();
+        let mut r: Option<kurbo::Rect> = None;
+        for (i, p) in self.pages().iter().enumerate() {
+            let pr = kurbo::Rect::new(o[i].x, o[i].y, o[i].x + p.w, o[i].y + p.h);
+            r = Some(r.map(|x| x.union(pr)).unwrap_or(pr));
+        }
+        r.unwrap_or(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0))
+    }
+    /// Recomposes the text whenever the document changed.
+    pub fn relayout(&mut self, fonts: &FontDb) {
+        if self.layout_rev == self.rev {
+            return;
+        }
+        self.layouts.clear();
+        for s in &self.doc.stories {
+            let l = crate::text::layout_story(&self.doc, fonts, s);
+            self.layouts.insert(s.id, l);
+        }
+        // Artistic text takes the size of what it holds.
+        let mut sizes = vec![];
+        for (sid, l) in &self.layouts {
+            for f in &l.frames {
+                sizes.push((*sid, f.node, f.natural));
+            }
+        }
+        for (_, node, (w, h)) in sizes {
+            if let Some(n) = self.doc.get_mut(node) {
+                if let Kind::Text(t) = &mut n.kind {
+                    if t.kind == TextKind::Artistic {
+                        t.w = w.max(4.0);
+                        t.h = h.max(4.0);
+                    }
+                }
+            }
+        }
+        self.layout_rev = self.rev;
+    }
+    pub fn title(&self) -> String {
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.doc.title.clone());
+        name
+    }
+    /// The nodes selected, in document order.
+    pub fn selected(&self) -> Vec<&Node> {
+        self.sel.iter().filter_map(|id| self.doc.get(*id)).collect()
+    }
+    pub fn first_selected(&self) -> Option<&Node> {
+        self.sel.first().and_then(|id| self.doc.get(*id))
+    }
+    pub fn sel_bounds(&self) -> Option<kurbo::Rect> {
+        let mut r: Option<kurbo::Rect> = None;
+        for n in self.selected() {
+            if let Some(b) = n.page_bounds() {
+                r = Some(r.map(|x| x.union(b)).unwrap_or(b));
+            }
+        }
+        r
+    }
+    /// The page the selection is on.
+    pub fn sel_page(&self) -> Option<usize> {
+        let id = self.sel.first()?;
+        let p = self.doc.find(*id)?;
+        (p.master == self.masters_view).then_some(p.page)
+    }
+    pub fn page_of(&self, id: u64) -> Option<usize> {
+        let p = self.doc.find(id)?;
+        (p.master == self.masters_view).then_some(p.page)
+    }
+    /// The active pixel layer (the selected one), if any.
+    pub fn active_pixel(&self) -> Option<u64> {
+        let n = self.first_selected()?;
+        matches!(n.kind, Kind::Pixel(_)).then_some(n.id)
+    }
+    /// Where new objects go on page `page`: the chosen layer, else the first top-level layer.
+    pub fn target_layer(&mut self, page: usize) -> u64 {
+        let master = self.masters_view;
+        if let Some(l) = self.layer {
+            if let Some(p) = self.doc.find(l) {
+                if p.page == page && p.master == master && p.idx.len() == 1 {
+                    return l;
+                }
+            }
+        }
+        // A selected object's top-level layer.
+        if let Some(id) = self.sel.first() {
+            if let Some(p) = self.doc.find(*id) {
+                if p.page == page && p.master == master {
+                    let top = self.doc.page_list(master)[page].layers[p.idx[0]].id;
+                    if self.doc.page_list(master)[page].layers[p.idx[0]].is_group() {
+                        return top;
+                    }
+                }
+            }
+        }
+        let has = self.doc.page_list(master).get(page).map(|p| p.layers.iter().any(|l| l.is_group())).unwrap_or(false);
+        if !has {
+            let id = self.doc.new_id();
+            let pl = &mut self.doc.page_list_mut(master)[page];
+            pl.layers.push(Node::new(id, "Capa 1", Kind::Group));
+            return id;
+        }
+        self.doc.page_list(master)[page].layers.iter().rev().find(|l| l.is_group()).map(|l| l.id).unwrap()
+    }
+    /// Adds a node to page `page` (above the selection when it shares the layer) and selects it.
+    pub fn insert(&mut self, page: usize, node: Node) -> u64 {
+        let id = node.id;
+        let layer = self.target_layer(page);
+        // Above the selected object if it is a direct child of the layer.
+        let mut pos = None;
+        if let (Some(sid), Some(lp)) = (self.sel.first().copied(), self.doc.find(layer)) {
+            if let Some(sp) = self.doc.find(sid) {
+                if sp.master == lp.master && sp.page == lp.page && sp.idx.len() == 2 && sp.idx[0] == lp.idx[0] {
+                    pos = Some(sp.idx[1] + 1);
+                }
+            }
+        }
+        if let Some(l) = self.doc.get_mut(layer) {
+            let at = pos.unwrap_or(l.children.len()).min(l.children.len());
+            l.children.insert(at, node);
+        }
+        self.sel = vec![id];
+        self.touch();
+        id
+    }
+}
+
+/// What PressCraft remembers between runs.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// None: follow the system.
+    pub dark: Option<bool>,
+    pub recent: Vec<PathBuf>,
+    pub rulers: bool,
+    pub guides: bool,
+    pub grid: bool,
+    pub frame_edges: bool,
+    pub snap: bool,
+    pub grid_size: f64,
+    pub left_open: bool,
+    pub right_open: bool,
+    pub persona: Persona,
+    pub undo_levels: usize,
+    /// The studios shown in the toolbar (the modes bar turns them on and off).
+    pub modes: Vec<Persona>,
+    /// Show the start window (new document, recent, samples) when PressCraft opens.
+    pub show_start: bool,
+    /// Palettes kept open in the Tools sidebar.
+    pub dock: Vec<u8>,
+    /// The options of the tool in use under the tool grid (Visualización ▸ Opciones de
+    /// herramientas).
+    pub tool_options: bool,
+    /// The page, zoom and pointer overlay at the canvas's bottom left (Visualización ▸ Barra de
+    /// información).
+    pub info_bar: bool,
+    /// The tools bar on the left.
+    pub tools_bar: bool,
+    /// Pop-up help over buttons and tools: on when PressCraft is first installed, until the
+    /// person turns it off.
+    pub tooltips: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            dark: None,
+            recent: vec![],
+            rulers: true,
+            guides: true,
+            grid: false,
+            frame_edges: true,
+            snap: true,
+            grid_size: 12.0,
+            left_open: true,
+            right_open: true,
+            persona: Persona::Vector,
+            undo_levels: 100,
+            modes: Persona::ALL.to_vec(),
+            show_start: true,
+            dock: vec![],
+            tool_options: true,
+            info_bar: true,
+            tools_bar: true,
+            tooltips: true,
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> Option<PathBuf> {
+        let base = if cfg!(target_os = "macos") {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/PressCraft"))
+        } else if cfg!(windows) {
+            std::env::var_os("APPDATA").map(|h| PathBuf::from(h).join("PressCraft"))
+        } else {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/presscraft"))
+        };
+        base.map(|b| b.join("settings.json"))
+    }
+    pub fn load() -> Settings {
+        Settings::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub fn save(&self) {
+        if let Some(p) = Settings::path() {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            if let Ok(b) = serde_json::to_vec_pretty(self) {
+                let _ = std::fs::write(p, b);
+            }
+        }
+    }
+    pub fn add_recent(&mut self, p: &std::path::Path) {
+        self.recent.retain(|x| x != p);
+        self.recent.insert(0, p.to_path_buf());
+        self.recent.truncate(12);
+        self.save();
+    }
+    /// The studios shown, always in the fixed order (at least one).
+    pub fn visible_modes(&self) -> Vec<Persona> {
+        let v: Vec<Persona> = Persona::ALL.iter().copied().filter(|p| self.modes.contains(p)).collect();
+        if v.is_empty() {
+            Persona::ALL.to_vec()
+        } else {
+            v
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorTarget {
+    Fill,
+    Stroke,
+}
+
+pub struct App {
+    pub pal: Pal,
+    pub settings: Settings,
+    pub docs: Vec<DocTab>,
+    pub active: usize,
+    pub persona: Persona,
+    pub tools: [Tool; 3],
+    pub fill: Paint,
+    pub stroke: StrokeStyle,
+    pub color_target: ColorTarget,
+    pub fg: Rgba,
+    pub bg: Rgba,
+    pub brush: crate::tools::BrushSettings,
+    pub shape_opts: crate::tools::ShapeOpts,
+    pub sel_opts: crate::tools::SelOpts,
+    pub text_fmt: CharFmt,
+    pub fonts: FontDb,
+    pub font_rx: Option<std::sync::mpsc::Receiver<Vec<crate::text::FaceInfo>>>,
+    pub tabs: HashMap<(Persona, u8), u8>,
+    pub drag: Drag,
+    pub stroke_buf: Option<crate::raster::StrokeBuf>,
+    pub clone_src: Option<(u64, f32, f32)>,
+    pub clipboard: Vec<Node>,
+    pub clip_stories: Vec<Story>,
+    pub dialog: Option<crate::dialogs::Dialog>,
+    pub hint: String,
+    pub notice: Option<(String, f64)>,
+    pub screenshot: Option<PathBuf>,
+    pub frame_no: u64,
+    pub shot_started: Option<f64>,
+    pub shot_requested: bool,
+    pub shot_image: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
+    pub hover_id: Option<u64>,
+    pub canvas_rect: Rect,
+    pub space_down: bool,
+    pub pending_events: Vec<egui::Event>,
+    pub last_filter: Option<crate::filters::Filter>,
+    pub composite_cache: Option<(u64, usize, Arc<tiny_skia::Pixmap>)>,
+    pub cursor_pt: Option<(usize, kurbo::Point)>,
+    #[cfg(target_os = "macos")]
+    pub native_menu: Option<crate::menus::NativeMenu>,
+    pub quit_requested: bool,
+    pub glyph_family: String,
+    pub snap_lines: Vec<(bool, f64)>,
+    pub node_sel: Option<(u64, usize, usize)>,
+    pub crop: Option<(usize, kurbo::Rect)>,
+    /// Threading text: the story whose out-port was clicked.
+    pub threading: Option<u64>,
+    /// A guide being dragged out of a ruler: vertical?, position on the page.
+    pub guide_drag: Option<(bool, f64)>,
+    /// The last value dragged in a panel (one undo step per burst).
+    pub last_live: Option<(String, std::time::Instant)>,
+    pub glyph_tex: Option<(egui::TextureHandle, Vec<char>, usize)>,
+    pub font_search: String,
+    /// How the canvas shows the document (Vector, Pixel, Retina, Outline).
+    pub view_mode: ViewMode,
+    /// The tool each tools-column button last used (by group name, shared by the studios).
+    pub group_pick: HashMap<&'static str, Tool>,
+    /// The open tool flyout.
+    pub flyout: Option<Flyout>,
+    /// The modes popover of the toolbar is open.
+    pub modes_open: bool,
+    /// The mesh node being edited: object, column, row.
+    pub mesh_sel: Option<(u64, usize, usize)>,
+    /// The table cell being edited: object, row, column.
+    pub table_cell: Option<(u64, usize, usize)>,
+    /// The palette sprung open from the Tools sidebar, and since when the pointer is off it.
+    pub spring: Option<u8>,
+    pub spring_left: Option<f64>,
+    pub rail_hover: Option<(u8, f64)>,
+    pub rail_rect: Rect,
+    pub dock_focus: Option<u8>,
+    /// The Layers sidebar's tab (Form: 0 layers, 1 pages).
+    pub left_tab: u8,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, screenshot: Option<PathBuf>, open: Vec<PathBuf>) -> App {
+        crate::theme::install_fonts(&cc.egui_ctx);
+        egui_extras_install(&cc.egui_ctx);
+        let settings = Settings::load();
+        let dark = settings.dark.unwrap_or_else(|| cc.egui_ctx.system_theme().map(|t| t == egui::Theme::Dark).unwrap_or(true));
+        let pal = Pal::new(dark);
+        crate::theme::apply_style(&cc.egui_ctx, &pal);
+        // Fonts: a quick set now, every installed face from a background scan.
+        let fonts = FontDb::quick();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx2 = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let faces = crate::text::scan_system();
+            let _ = tx.send(faces);
+            ctx2.request_repaint();
+        });
+        let mut app = App {
+            pal,
+            settings: settings.clone(),
+            docs: vec![],
+            active: 0,
+            persona: if screenshot.is_some() {
+                Persona::Layout
+            } else if settings.visible_modes().contains(&settings.persona) {
+                settings.persona
+            } else {
+                settings.visible_modes()[0]
+            },
+            tools: [Tool::Move, Tool::Move, Tool::Brush],
+            fill: Paint::Solid(Rgba::hex(0x7B5CFF)),
+            stroke: StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0),
+            color_target: ColorTarget::Fill,
+            fg: Rgba::hex(0x5A22B8),
+            bg: Rgba::WHITE,
+            brush: crate::tools::BrushSettings::default(),
+            shape_opts: crate::tools::ShapeOpts::default(),
+            sel_opts: crate::tools::SelOpts::default(),
+            text_fmt: CharFmt { family: "Avenir Next".into(), style: "Regular".into(), size: 24.0, ..Default::default() },
+            fonts,
+            font_rx: Some(rx),
+            tabs: HashMap::new(),
+            drag: Drag::None,
+            stroke_buf: None,
+            clone_src: None,
+            clipboard: vec![],
+            clip_stories: vec![],
+            dialog: None,
+            hint: String::new(),
+            notice: None,
+            screenshot,
+            frame_no: 0,
+            shot_started: None,
+            shot_requested: false,
+            shot_image: Arc::new(Mutex::new(None)),
+            hover_id: None,
+            canvas_rect: Rect::NOTHING,
+            space_down: false,
+            pending_events: vec![],
+            last_filter: None,
+            composite_cache: None,
+            cursor_pt: None,
+            #[cfg(target_os = "macos")]
+            native_menu: None,
+            quit_requested: false,
+            glyph_family: "Georgia".into(),
+            snap_lines: vec![],
+            node_sel: None,
+            crop: None,
+            threading: None,
+            guide_drag: None,
+            last_live: None,
+            glyph_tex: None,
+            font_search: String::new(),
+            view_mode: ViewMode::Vector,
+            group_pick: HashMap::new(),
+            flyout: None,
+            modes_open: false,
+            mesh_sel: None,
+            table_cell: None,
+            spring: None,
+            spring_left: None,
+            rail_hover: None,
+            rail_rect: Rect::NOTHING,
+            dock_focus: None,
+            left_tab: 0,
+        };
+        let mut opened = false;
+        for p in open {
+            if app.open_path(&p) {
+                opened = true;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            app.native_menu = crate::menus::NativeMenu::install(&cc.egui_ctx);
+        }
+        // --studio draw|form|pixel opens the sample in that mode (and, for Pixel, a photo); the
+        // older names vector|layout|photo still work. A scripted test session starts from the
+        // sample too. Otherwise the start window opens.
+        let args: Vec<String> = std::env::args().collect();
+        let studio = args.iter().position(|a| a == "--studio").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase());
+        let scripted = std::env::var("PRESSCRAFT_TEST").is_ok();
+        if !opened {
+            if let Some(s) = &studio {
+                let which = match s.as_str() {
+                    "foto" | "photo" | "pixel" => Persona::Pixel,
+                    "draw" | "vector" => Persona::Vector,
+                    _ => Persona::Layout,
+                };
+                app.open_sample(which);
+                if which == Persona::Pixel {
+                    // The photo sample shows an adjustment layer and a selection too.
+                    let tab = &mut app.docs[app.active];
+                    if let Some(id) = tab.doc.pages[0].layers.first().and_then(|l| l.children.first()).map(|n| n.id) {
+                        tab.sel = vec![id];
+                        let pid = tab.doc.new_id();
+                        let adj = Node::new(pid, "Tono/saturación", Kind::Adjust(Adj::HueSaturation { hue: -12.0, saturation: 25.0, lightness: 0.0, colorize: false }));
+                        tab.insert(0, adj);
+                        tab.sel = vec![id];
+                    }
+                    let page = tab.doc.pages[0].clone();
+                    let mut s = crate::raster::Selection::empty(0, page.w, page.h, 1.0);
+                    let shape = s.rasterize(&kurbo::Shape::to_path(&kurbo::Ellipse::from_rect(kurbo::Rect::new(980.0, 240.0, 1320.0, 560.0)), 0.1));
+                    s.combine(&shape, crate::raster::SelOp::New);
+                    tab.psel = Some(s);
+                }
+            } else if scripted && std::env::var("PRESSCRAFT_TEST").as_deref() != Ok("start") {
+                app.open_sample(Persona::Layout);
+            } else if app.settings.show_start || app.screenshot.is_some() || scripted {
+                app.dialog = Some(crate::dialogs::Dialog::new_document(app.persona));
+            }
+        }
+        app
+    }
+
+    /// Opens one of the samples: the magazine (Layout), its logo page (Vector) or a photo
+    /// painted by PressCraft (Pixel).
+    pub fn open_sample(&mut self, which: Persona) {
+        self.finish_pen();
+        match which {
+            Persona::Pixel => {
+                let doc = crate::fileio::doc_from_pixmap(crate::raster::landscape(1600, 1067, false), "Atardecer");
+                self.docs.push(DocTab::new(doc, None));
+                self.active = self.docs.len() - 1;
+            }
+            Persona::Layout | Persona::Vector => {
+                self.docs.push(DocTab::new(crate::sample::sample_document(), None));
+                self.active = self.docs.len() - 1;
+                if which == Persona::Vector {
+                    let tab = &mut self.docs[self.active];
+                    tab.page = 1;
+                    tab.need_fit = true;
+                    if let Some(g) = tab.doc.pages[1].layers[0].children.iter().find(|n| n.is_group()).map(|n| n.id) {
+                        tab.sel = vec![g];
+                    }
+                }
+            }
+        }
+        if !self.settings.modes.contains(&which) {
+            self.settings.modes.push(which);
+        }
+        self.persona = which;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn has_system_menu(&self) -> bool {
+        self.native_menu.is_some()
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn has_system_menu(&self) -> bool {
+        false
+    }
+
+    pub fn tab(&self) -> Option<&DocTab> {
+        self.docs.get(self.active)
+    }
+    pub fn tab_mut(&mut self) -> Option<&mut DocTab> {
+        self.docs.get_mut(self.active)
+    }
+    pub fn tool(&self) -> Tool {
+        self.tools[self.persona.idx()]
+    }
+    pub fn set_tool(&mut self, t: Tool) {
+        if self.tool() != t {
+            self.finish_pen();
+            if let Some(tab) = self.tab_mut() {
+                if !matches!(t, Tool::ArtText | Tool::FrameText) {
+                    tab.text = None;
+                }
+            }
+        }
+        self.tools[self.persona.idx()] = t;
+        if let Some(g) = crate::tools::group_of(self.persona, t) {
+            self.group_pick.insert(g.name, t);
+        }
+        self.flyout = None;
+    }
+    pub fn set_persona(&mut self, p: Persona) {
+        if self.persona == p {
+            return;
+        }
+        self.finish_pen();
+        self.persona = p;
+        self.flyout = None;
+        self.settings.persona = p;
+        if !self.settings.modes.contains(&p) {
+            self.settings.modes.push(p);
+        }
+        self.settings.save();
+        if let Some(tab) = self.tab_mut() {
+            tab.text = None;
+            tab.touch();
+        }
+    }
+    pub fn notify(&mut self, msg: impl Into<String>, now: f64) {
+        self.notice = Some((msg.into(), now + 4.0));
+    }
+    pub fn apply_theme(&mut self, ctx: &egui::Context) {
+        let dark = self.settings.dark.unwrap_or_else(|| ctx.system_theme().map(|t| t == egui::Theme::Dark).unwrap_or(true));
+        if dark != self.pal.dark {
+            self.pal = Pal::new(dark);
+            crate::theme::apply_style(ctx, &self.pal);
+            for t in &mut self.docs {
+                t.canvas.key = None;
+            }
+        }
+    }
+    /// Edits the document as one undo step.
+    pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut DocTab)) {
+        if let Some(tab) = self.tab_mut() {
+            tab.snapshot(label);
+            f(tab);
+            tab.touch();
+        }
+    }
+    pub fn finish_pen(&mut self) {
+        if let Some(tab) = self.tab_mut() {
+            if let Some(id) = tab.pen.take() {
+                // A path with a single node is dropped.
+                let tiny = matches!(tab.doc.get(id).map(|n| &n.kind), Some(Kind::Shape(ShapeData { geom: Geom::Path(p), .. })) if p.subs.iter().map(|s| s.nodes.len()).sum::<usize>() < 2);
+                if tiny {
+                    tab.doc.remove(id);
+                    tab.sel.clear();
+                }
+                tab.touch();
+            }
+        }
+    }
+    pub fn open_path(&mut self, p: &std::path::Path) -> bool {
+        match crate::fileio::open_any(p) {
+            Ok(doc) => {
+                let persona = Persona::for_kind(doc.kind);
+                // PressCraft PDFs are documents: saving writes them back. Older .presscraft files
+                // are saved as a new PDF (Save asks where).
+                let keep_path = p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false);
+                self.docs.push(DocTab::new(doc, keep_path.then(|| p.to_path_buf())));
+                self.active = self.docs.len() - 1;
+                if !self.settings.modes.contains(&persona) {
+                    self.settings.modes.push(persona);
+                }
+                self.persona = persona;
+                self.settings.add_recent(p);
+                true
+            }
+            Err(e) => {
+                self.notice = Some((format!("No se pudo abrir {}: {e}", p.display()), f64::MAX));
+                false
+            }
+        }
+    }
+}
+
+fn egui_extras_install(_ctx: &egui::Context) {}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        raw.events.append(&mut self.pending_events);
+        // PRESSCRAFT_TEST=1: a scripted session (draw, type, change studio, paint) for checks.
+        if std::env::var("PRESSCRAFT_TEST").is_ok() {
+            crate::selftest::scripted_input(self.frame_no, &mut raw.events);
+        }
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        self.frame_no += 1;
+        let now = ctx.input(|i| i.time);
+        self.screenshot_step(&ctx, now);
+        self.apply_theme(&ctx);
+        if let Some(rx) = &self.font_rx {
+            if let Ok(faces) = rx.try_recv() {
+                let ready = !faces.is_empty();
+                self.fonts.set_faces(faces);
+                self.fonts.ready = ready;
+                self.font_rx = None;
+                for t in &mut self.docs {
+                    t.touch();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        self.poll_native_menu(&ctx);
+        if let Some((_, until)) = &self.notice {
+            if now > *until {
+                self.notice = None;
+            }
+        }
+        let fonts = &self.fonts;
+        if let Some(tab) = self.docs.get_mut(self.active) {
+            tab.relayout(fonts);
+        }
+        let title = match self.tab() {
+            Some(t) => format!("{}{} — PressCraft", t.title(), if t.dirty { " (editado)" } else { "" }),
+            None => "PressCraft".into(),
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        self.handle_shortcuts(&ctx);
+
+        let pal = self.pal;
+        // Systems without a global menu bar get it inside the window.
+        if !self.has_system_menu() {
+            egui::Panel::top("menubar")
+                .exact_size(26.0)
+                .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(Margin::symmetric(8, 0)))
+                .show(root, |ui| self.egui_menu_bar(ui));
+        }
+        // Pop-up help follows the person's choice (on until they turn it off).
+        let delay = if self.settings.tooltips { 0.45 } else { 1.0e9 };
+        if (ctx.global_style().interaction.tooltip_delay - delay).abs() > 1e-3 {
+            ctx.all_styles_mut(|s| s.interaction.tooltip_delay = delay);
+        }
+        // Pixelmator Pro's arrangement, with the tools bar on the left: a slim top bar (in the
+        // title bar on macOS), the documents' tabs when there are two or more, the tools bar,
+        // Layers, the canvas, and on the right the options of the tool in use. Floating cards;
+        // the canvas keeps the rest of the window.
+        let tabs = self.docs.len() > 1;
+        egui::Panel::top("topbar")
+            .exact_size(crate::topbar::TOP_H)
+            .frame(egui::Frame::NONE.fill(pal.panel).stroke(if tabs { Stroke::NONE } else { Stroke::new(1.0, pal.line) }))
+            .show(root, |ui| self.top_bar(ui));
+        if tabs {
+            egui::Panel::top("tabbar")
+                .exact_size(crate::topbar::TABS_H)
+                .frame(egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(1.0, pal.line)))
+                .show(root, |ui| self.tab_bar(ui));
+        }
+        if self.settings.tools_bar {
+            let menubar = if self.has_system_menu() { 0.0 } else { 26.0 };
+            let room = ctx.content_rect().height() - crate::topbar::TOP_H - if tabs { crate::topbar::TABS_H } else { 0.0 } - menubar;
+            let cols = crate::toolstrip::columns(self.persona, room);
+            egui::Panel::left("toolstrip")
+                .exact_size(crate::toolstrip::width(cols))
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(pal.panel))
+                .show(root, |ui| self.tool_strip(ui));
+        }
+        if self.settings.left_open {
+            egui::Panel::left("layers")
+                .exact_size(crate::sidebar::LEFT_W)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(pal.panel))
+                .show(root, |ui| self.layers_sidebar(ui));
+        }
+        if self.settings.right_open {
+            egui::Panel::right("tools")
+                .exact_size(crate::sidebar::RIGHT_W)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(pal.panel))
+                .show(root, |ui| self.options_sidebar(ui));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.pasteboard)).show(root, |ui| {
+            if self.docs.is_empty() {
+                self.start_screen(ui);
+            } else {
+                self.canvas(ui);
+                self.canvas_hud(ui);
+            }
+        });
+        let _ = Margin::ZERO;
+        self.tool_flyout(&ctx);
+        self.modes_popover(&ctx);
+        self.spring_palette(&ctx);
+        self.dialogs(&ctx);
+        if self.quit_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl App {
+    fn screenshot_step(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(path) = self.screenshot.clone() else { return };
+        ctx.request_repaint();
+        let started = *self.shot_started.get_or_insert(now);
+        let fonts_ready = self.font_rx.is_none() || now - started > 8.0;
+        let scripted = std::env::var("PRESSCRAFT_TEST").is_ok();
+        let ready = if scripted { self.frame_no >= 260 } else { (self.frame_no >= 120 || (now - started >= 4.0 && self.frame_no >= 10)) && fonts_ready };
+        if now - started > 60.0 {
+            eprintln!("screenshot: no picture after 60 s");
+            std::process::exit(1);
+        }
+        if ready && !self.shot_requested {
+            self.shot_requested = true;
+            let slot = self.shot_image.clone();
+            let repaint = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                *slot.lock().unwrap() = Some(img);
+                repaint.request_repaint();
+            })));
+        }
+        let shot = self.shot_image.lock().unwrap().take();
+        if let Some(img) = shot {
+            let [w, h] = img.size;
+            let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(e) = buf.save(&path) {
+                    eprintln!("could not save screenshot: {e}");
+                }
+            }
+            std::process::exit(0);
+        }
+    }
+
+    /// The document tabs above the canvas (macOS tab bar style).
+    pub(crate) fn doc_tabs(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let h = 30.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::hover());
+        let n = self.docs.len().max(1);
+        let w = (rect.width() / n as f32).min(260.0);
+        let mut close = None;
+        let mut activate = None;
+        for i in 0..self.docs.len() {
+            let r = Rect::from_min_size(egui::pos2(rect.left() + i as f32 * w, rect.top()), Vec2::new(w - 4.0, h - 4.0));
+            let resp = ui.interact(r, ui.id().with(("doctab", i)), egui::Sense::click());
+            let on = i == self.active;
+            let fill = if on { pal.card } else if resp.hovered() { pal.hover } else { pal.panel };
+            ui.painter().rect_filled(r, CornerRadius::same(8), fill);
+            if on {
+                ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+            }
+            let t = &self.docs[i];
+            let label = format!("{}{}", t.title(), if t.dirty { " •" } else { "" });
+            ui.painter().text(egui::pos2(r.left() + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), if on { pal.ink } else { pal.muted });
+            let icon = Persona::for_kind(t.doc.kind).icon();
+            crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 16.0, r.center().y), Vec2::splat(13.0)), pal.muted);
+            let xr = Rect::from_center_size(egui::pos2(r.right() - 14.0, r.center().y), Vec2::splat(16.0));
+            let xresp = ui.interact(xr, ui.id().with(("doctab-x", i)), egui::Sense::click());
+            if resp.hovered() || on {
+                if xresp.hovered() {
+                    ui.painter().rect_filled(xr, CornerRadius::same(4), pal.sel);
+                }
+                crate::icons::paint(ui, "x", xr.shrink(3.0), pal.muted);
+            }
+            if xresp.clicked() {
+                close = Some(i);
+            } else if resp.clicked() {
+                activate = Some(i);
+            }
+        }
+        // "+" opens the New Document window.
+        let pr = Rect::from_center_size(egui::pos2(rect.left() + self.docs.len() as f32 * w + 14.0, rect.top() + (h - 4.0) / 2.0), Vec2::splat(22.0));
+        if pr.right() < rect.right() {
+            let resp = ui.interact(pr, ui.id().with("doctab-plus"), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(pr, CornerRadius::same(6), pal.hover);
+            }
+            crate::icons::paint(ui, "plus", pr.shrink(4.0), pal.muted);
+            if resp.on_hover_text("Nuevo documento (⌘N)").clicked() {
+                self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
+            }
+        }
+        if let Some(i) = activate {
+            self.finish_pen();
+            self.active = i;
+        }
+        if let Some(i) = close {
+            self.close_doc(i);
+        }
+    }
+
+    pub fn close_doc(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        if self.docs[i].dirty {
+            self.dialog = Some(crate::dialogs::Dialog::ConfirmClose(i));
+            return;
+        }
+        self.docs.remove(i);
+        if self.active >= self.docs.len() {
+            self.active = self.docs.len().saturating_sub(1);
+        }
+    }
+
+    fn start_screen(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(rect, 0.0, pal.pasteboard);
+        let card = Rect::from_center_size(rect.center(), Vec2::new(620.0, 400.0));
+        crate::theme::paint_card(ui, card, &pal);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(28.0)), |ui| {
+            ui.horizontal(|ui| {
+                if let Some(t) = crate::icons::app_icon(ui.ctx(), 128) {
+                    ui.add(egui::Image::new((t.id(), Vec2::splat(64.0))));
+                }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("PressCraft").font(crate::theme::semibold(26.0)).color(pal.ink));
+                    ui.label(egui::RichText::new("Draw, Form y Pixel en una sola app").color(pal.muted));
+                });
+            });
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                let modes = self.settings.visible_modes();
+                let w = ((564.0 - 8.0 * (modes.len() as f32 - 1.0)) / modes.len() as f32).min(178.0);
+                for persona in modes {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 120.0), egui::Sense::click());
+                    let fill = if resp.hovered() { pal.hover } else { pal.panel };
+                    ui.painter().rect_filled(r, CornerRadius::same(10), fill);
+                    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+                    crate::icons::paint(ui, persona.icon(), Rect::from_center_size(egui::pos2(r.center().x, r.top() + 36.0), Vec2::splat(30.0)), pal.accent);
+                    ui.painter().text(egui::pos2(r.center().x, r.top() + 74.0), egui::Align2::CENTER_CENTER, persona.name(), crate::theme::semibold(13.0), pal.ink);
+                    let sub = match persona {
+                        Persona::Vector => "Logotipos, iconos, ilustración",
+                        Persona::Layout => "Revistas, libros, folletos",
+                        Persona::Pixel => "Fotografía y pintura",
+                    };
+                    ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
+                    if resp.on_hover_text(persona.description()).clicked() {
+                        self.set_persona(persona);
+                        self.dialog = Some(crate::dialogs::Dialog::new_document(persona));
+                    }
+                }
+            });
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if crate::dialogs_ui::primary(ui, &pal, "Nuevo documento…") {
+                    self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
+                }
+                if ui.button("Abrir…").clicked() {
+                    self.action(crate::menus::Action::Open, ui.ctx());
+                }
+                if ui.button("Documento de muestra").clicked() {
+                    self.docs.push(DocTab::new(crate::sample::sample_document(), None));
+                    self.active = self.docs.len() - 1;
+                    self.set_persona(Persona::Layout);
+                }
+            });
+            if !self.settings.recent.is_empty() {
+                ui.add_space(10.0);
+                crate::theme::section_title(ui, &pal, "Recientes");
+                let recent = self.settings.recent.clone();
+                for p in recent.iter().take(5) {
+                    if ui.link(p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).clicked() {
+                        self.open_path(p);
+                    }
+                }
+            }
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        ui.horizontal_centered(|ui| {
+            let hint = if self.hint.is_empty() { crate::tools::tool_hint(self.tool()).to_string() } else { self.hint.clone() };
+            ui.label(egui::RichText::new(hint).size(12.0).color(pal.muted));
+            if let Some((n, _)) = &self.notice {
+                ui.label(egui::RichText::new(n).size(12.0).color(pal.warn));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let Some(tab) = self.docs.get_mut(self.active) else { return };
+                let zoom = tab.zoom;
+                ui.menu_button(format!("{:.0} %", zoom * 100.0), |ui| {
+                    for z in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0] {
+                        if ui.button(format!("{:.0} %", z * 100.0)).clicked() {
+                            crate::canvas::set_zoom_center(tab, z);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Encajar en la ventana").clicked() {
+                        tab.need_fit = true;
+                        ui.close();
+                    }
+                });
+                let doc = &tab.doc;
+                let unit = doc.unit;
+                let k = unit.pts(doc.dpi);
+                if let Some(p) = tab.pages().get(tab.page) {
+                    let info = match doc.kind {
+                        DocKind::Pixel => format!("{} × {} px · {:.0} ppp · {}", (p.w * doc.dpi / 72.0).round(), (p.h * doc.dpi / 72.0).round(), doc.dpi, match doc.color_mode {
+                            ColorMode::Rgb => "RGB",
+                            ColorMode::Cmyk => "CMYK",
+                            ColorMode::Gray => "Gris",
+                        }),
+                        _ => format!("{:.1} × {:.1} {} · {}", p.w / k, p.h / k, unit.short(), match doc.color_mode {
+                            ColorMode::Rgb => "RGB",
+                            ColorMode::Cmyk => "CMYK",
+                            ColorMode::Gray => "Gris",
+                        }),
+                    };
+                    ui.label(egui::RichText::new(info).size(12.0).color(pal.muted));
+                    let pname = if tab.masters_view { format!("Maestra {}", p.name) } else { format!("Página {} de {}", tab.page + 1, tab.pages().len()) };
+                    ui.label(egui::RichText::new(pname).size(12.0).color(pal.muted));
+                }
+                if let Some((_, pt)) = self.cursor_pt {
+                    ui.label(egui::RichText::new(format!("X {:.1}  Y {:.1} {}", pt.x / k, pt.y / k, unit.short())).size(12.0).color(pal.faint));
+                }
+            });
+        });
+    }
+}
+
+/// Colours for the canvas overlays.
+pub fn overlay_colors(pal: &Pal) -> (Color32, Color32, Color32) {
+    let sel = pal.accent;
+    let guide = Color32::from_rgb(0x00, 0xB4, 0xE6);
+    let margin = Color32::from_rgb(0xC0, 0x4B, 0xD6);
+    let _ = pal;
+    (sel, guide, margin)
+}
+
+pub fn id_of(a: &Affine) -> [u64; 6] {
+    let c = a.as_coeffs();
+    [c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), c[3].to_bits(), c[4].to_bits(), c[5].to_bits()]
+}

@@ -1,0 +1,149 @@
+# Subir PressCraft a GitHub con GitHub Desktop
+
+Estas instrucciones publican PressCraft en tu cuenta de GitHub usando la app **GitHub Desktop**
+(ya está instalada en este Mac). GitHub Desktop solo está en inglés, así que los botones aparecen
+aquí con su nombre en inglés y su traducción.
+
+## Antes de empezar
+
+**Qué se sube.** Solo la carpeta `app` (dentro de *Documentos ▸ Craft Anything ▸ PressCraft*): el
+código, los iconos, el README, la hoja de ruta y el flujo que compila PressCraft para cada sistema.
+Son unos 300 archivos y menos de 3 MB.
+
+**Qué no se sube.** El archivo `.gitignore` de la carpeta deja fuera:
+
+- `target`: las compilaciones, de varios gigas.
+- `shots`: las capturas de las pruebas.
+- `research`: las capturas de Pixelmator Pro, Affinity y otras apps, que no son tuyas.
+- Los archivos `.DS_Store` del Finder.
+
+Tampoco se sube nada de fuera de `app`, como los registros de Craft Anything.
+
+**Elige una licencia (recomendable).** Sin licencia, el código se puede ver, pero nadie tiene
+permiso para usarlo ni modificarlo. Las más habituales son:
+
+- **MIT**: cualquiera puede usarlo, también en apps comerciales, si mantiene tu nombre.
+- **Apache 2.0**: como MIT, y además protege frente a reclamaciones de patentes.
+- **GPL 3.0**: quien distribuya una versión modificada debe publicar su código con la misma licencia.
+
+Puedes elegirla en el paso 4 o añadirla más tarde desde la web de GitHub (lo explica el apartado
+«Añadir la licencia más tarde»).
+
+## 1. Iniciar sesión
+
+1. Abre **GitHub Desktop**.
+2. Menú **GitHub Desktop ▸ Settings…** (Ajustes) ▸ **Accounts** ▸ **Sign in**, y entra con tu
+   cuenta de GitHub. Si no tienes una, créala gratis en github.com.
+
+## 2. Mantener tu correo en privado (recomendado)
+
+Cada cambio que publicas lleva un nombre y un correo. Para no mostrar tu correo personal:
+
+1. En **github.com ▸ Settings ▸ Emails**, activa **Keep my email addresses private**.
+2. En **GitHub Desktop ▸ Settings… ▸ Git**, elige en *Email* la dirección que termina en
+   `@users.noreply.github.com`.
+
+## 3. Convertir la carpeta `app` en un repositorio
+
+1. Menú **File ▸ Add Local Repository…** (Añadir repositorio local).
+2. Pulsa **Choose…** y elige la carpeta **app** (*Documentos ▸ Craft Anything ▸ PressCraft ▸ app*).
+3. Aparecerá *«This directory does not appear to be a Git repository»* (esta carpeta aún no es un
+   repositorio). Es lo normal: pulsa el enlace **create a repository** (crear un repositorio).
+
+## 4. Crear el repositorio
+
+En el cuadro **Create a New Repository**:
+
+| Campo | Qué poner |
+| --- | --- |
+| **Name** | Déjalo como está («app»). El nombre que verá todo el mundo se pone en el paso 6. Si lo cambias aquí, se crearía otra carpeta vacía. |
+| **Description** | `Ilustración, maquetación y fotografía en una sola app (Draw, Form y Pixel)` |
+| **Local Path** | Déjalo como está (la carpeta *PressCraft*). |
+| **Initialize this repository with a README** | Desmarcado: ya hay uno. |
+| **Git Ignore** | **None** (ninguno): ya hay uno. |
+| **License** | La que hayas elegido, o **None** para decidirlo después. |
+
+Pulsa **Create Repository**. GitHub Desktop guarda un primer cambio, «Initial commit», con todos los
+archivos.
+
+## 5. Comprobar qué se va a subir
+
+Abre la pestaña **History** (historial) y pulsa **Initial commit**. En la lista deben aparecer
+`.github/workflows/build.yml`, `Cargo.toml`, `Cargo.lock`, `README.md`, `ROADMAP.md`, `build.rs` y
+las carpetas `assets`, `mobile` y `src`.
+
+En esa lista **no deben aparecer** `target`, `shots` ni `research`. Si aparecen, no publiques todavía:
+el archivo `.gitignore` no está en la carpeta. En el Finder, pulsa ⇧⌘. para ver los archivos ocultos
+y comprueba que está dentro de `app`.
+
+## 6. Publicar en GitHub
+
+1. Pulsa **Publish repository** (publicar repositorio), en la barra de arriba.
+2. En **Name**, cambia «app» por **PressCraft**.
+3. **Description**: la misma del paso 4.
+4. **Keep this code private** (mantener el código privado):
+   - marcado: solo tú (y quien invites) lo ve;
+   - desmarcado: el repositorio es público.
+
+   Lee antes la nota sobre los minutos de compilación, más abajo.
+5. **Organization**: **None**, salvo que quieras publicarlo en una organización tuya.
+6. Pulsa **Publish Repository**.
+
+Al terminar, **Repository ▸ View on GitHub** abre la página del repositorio en el navegador.
+
+## 7. Las compilaciones automáticas
+
+Cada vez que publicas cambios, GitHub compila PressCraft solo, con el flujo «Compilar». Compila para:
+
+- macOS (Apple Silicon e Intel);
+- Windows (x64 y ARM);
+- Linux (x64 y ARM64);
+- iPhone y iPad;
+- Android.
+
+1. En la página del repositorio, abre la pestaña **Actions**.
+2. Pulsa la ejecución más reciente de **Compilar**. La primera tarda entre 20 y 40 minutos.
+3. Al acabar, el apartado **Artifacts** del final tiene un archivo para descargar por sistema.
+4. Para compilar sin publicar nada nuevo: **Actions ▸ Compilar ▸ Run workflow**.
+
+Si algún sistema sale en rojo, copia el mensaje de error y pídeme que lo arregle.
+
+**Si el repositorio es privado:**
+
+- GitHub da 2.000 minutos de compilación gratis al mes.
+- Los minutos en Mac cuentan diez veces, y cada envío compila tres veces en Mac.
+- Con pocos envíos se pueden agotar.
+- La compilación para Linux ARM64 solo es gratuita en repositorios públicos: en uno privado puede
+  quedarse esperando. Puedes cancelarla.
+- En un repositorio **público**, las compilaciones son gratuitas.
+
+## 8. Publicar los cambios siguientes
+
+Cuando PressCraft cambie (por ejemplo, después de una nueva ronda en Craft Anything):
+
+1. Abre GitHub Desktop: en **Changes** (cambios) verás los archivos modificados.
+2. Abajo a la izquierda, escribe un resumen corto del cambio, por ejemplo `Barra de herramientas a
+   la izquierda`.
+3. Pulsa **Commit to main** (guardar el cambio).
+4. Pulsa **Push origin** (enviarlo a GitHub). Se compila de nuevo solo.
+
+La carpeta oculta `.git` que crea GitHub Desktop dentro de `app` no afecta ni a Craft Anything ni a
+la compilación.
+
+## Añadir la licencia más tarde
+
+En la página del repositorio:
+
+1. Pulsa **Add file ▸ Create new file**.
+2. Escribe `LICENSE` como nombre. Aparecerá **Choose a license template**: elige la licencia.
+3. Pulsa **Review and submit ▸ Commit changes**.
+4. Después, en GitHub Desktop, pulsa **Fetch origin ▸ Pull origin** para traer ese archivo a tu Mac.
+
+## Problemas frecuentes
+
+- **«A repository with this name already exists»**: ya tienes un repositorio llamado PressCraft
+  en GitHub. Elige otro nombre o borra el antiguo en su página (**Settings ▸ Delete this repository**).
+- **«Authentication failed»** al publicar: cierra sesión y vuelve a entrar en **Settings… ▸
+  Accounts**.
+- **Archivos de más de 100 MB**: GitHub los rechaza. PressCraft no tiene ninguno; si aparece alguno,
+  probablemente se coló algo de `target`. Revisa el paso 5.

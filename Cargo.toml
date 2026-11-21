@@ -7,7 +7,9 @@ build = "build.rs"
 rust-version = "1.85"
 
 [workspace]
-members = [".", "mobile"]
+# The root package is a member on its own; listing "." here too makes cargo-apk (the Android
+# packager) stop with "Did not expect a `[workspace]`".
+members = ["mobile"]
 default-members = ["."]
 
 # The whole app is a library, so desktop programs and the Android and iOS packages share it.

@@ -130,6 +130,26 @@ Cuando PressCraft cambie (por ejemplo, después de una nueva ronda en Craft Anyt
 La carpeta oculta `.git` que crea GitHub Desktop dentro de `app` no afecta ni a Craft Anything ni a
 la compilación.
 
+## El paquete de Android y su firma
+
+La compilación de Android produce un solo archivo, **PressCraft.apk**, que sirve para teléfonos y
+tabletas (ARM64) y para emuladores y Chromebooks (x64). Android solo instala paquetes firmados.
+
+**Sin hacer nada:** cada compilación crea una clave de prueba. El paquete se instala para probarlo,
+pero cada versión lleva una clave distinta. Para actualizar, desinstala la anterior.
+
+**Para publicarlo en Google Play** necesitas una clave permanente. Créala una vez y guárdala en los
+secretos del repositorio:
+
+1. En la página del repositorio, abre **Settings ▸ Secrets and variables ▸ Actions ▸ New repository
+   secret**.
+2. Crea `ANDROID_KEYSTORE_BASE64` con el archivo de la clave convertido a texto. En Terminal:
+   `base64 -i mi-clave.keystore | pbcopy` lo copia; después pégalo.
+3. Crea `ANDROID_KEYSTORE_PASSWORD` con su contraseña.
+
+Desde entonces, la compilación usa esa clave. Guarda una copia de la clave fuera del ordenador: sin
+ella no podrás publicar actualizaciones en Google Play.
+
 ## Añadir la licencia más tarde
 
 En la página del repositorio:
@@ -147,3 +167,8 @@ En la página del repositorio:
   Accounts**.
 - **Archivos de más de 100 MB**: GitHub los rechaza. PressCraft no tiene ninguno; si aparece alguno,
   probablemente se coló algo de `target`. Revisa el paso 5.
+- **Android: «Did not expect a `[workspace]`»**: ocurría en la primera versión publicada y ya está
+  corregido. Envía los cambios (**Commit to main ▸ Push origin**) y se compilará de nuevo.
+- **«The configuration 'macos-14-…' is not supported»**: GitHub retira las versiones antiguas de
+  macOS. Las compilaciones para Mac, iPhone y iPad ya piden la versión vigente (`macos-latest`).
+  Envía los cambios y se compilará de nuevo.

@@ -48,7 +48,7 @@ cargo run -- --screenshot a.png  # abre, dibuja, guarda una captura y sale
 | macOS Apple Silicon / Intel | `aarch64-apple-darwin`, `x86_64-apple-darwin` |
 | Windows x64 / ARM | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
 | Linux x64 / ARM64 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
-| Android x64 / ARM64 | `cargo apk build -p presscraft-mobile --target aarch64-linux-android` |
+| Android x64 / ARM64 | `cargo apk build -p presscraft-mobile --release` (un APK con los dos; la firma, en `CARGO_APK_RELEASE_KEYSTORE` y `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`) |
 | iPhone y iPad | `cargo build --release --target aarch64-apple-ios`, empaquetado como app con Xcode |
 
 Linux necesita `libxkbcommon` y las bibliotecas de Wayland o X11 de la distribución. En Android

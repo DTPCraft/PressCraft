@@ -13,14 +13,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # GitHub retires old macOS versions (macos-14 stopped with «The configuration
+        # 'macos-14-arm64-us-xl' is not supported»), so the Mac jobs ask for macos-latest: always
+        # a current Apple Silicon Mac, which also builds the Intel and iPhone/iPad versions.
         include:
-          - { name: macOS Apple Silicon, os: macos-14, target: aarch64-apple-darwin, selftest: true }
-          - { name: macOS Intel, os: macos-14, target: x86_64-apple-darwin, selftest: false }
+          - { name: macOS Apple Silicon, os: macos-latest, target: aarch64-apple-darwin, selftest: true }
+          - { name: macOS Intel, os: macos-latest, target: x86_64-apple-darwin, selftest: false }
           - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, selftest: false }
           - { name: Windows ARM, os: windows-latest, target: aarch64-pc-windows-msvc, selftest: false }
           - { name: Linux x64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, selftest: false }
           - { name: Linux ARM64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, selftest: false }
-          - { name: iPhone y iPad, os: macos-14, target: aarch64-apple-ios, selftest: false }
+          - { name: iPhone y iPad, os: macos-latest, target: aarch64-apple-ios, selftest: false }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -51,10 +54,37 @@ jobs:
         with:
           targets: aarch64-linux-android, x86_64-linux-android
       - name: cargo-apk
-        run: cargo install cargo-apk
+        # The version that was checked to build PressCraft's APK.
+        run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Plataforma Android 34
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then yes | "$SDKM" "platforms;android-34" > /dev/null || true; fi
+      - name: Clave de firma
+        # A release APK must be signed. With the secrets ANDROID_KEYSTORE_BASE64 and
+        # ANDROID_KEYSTORE_PASSWORD (a permanent key, needed for Google Play) it uses them;
+        # without them it makes a test key for this build.
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/presscraft.keystore"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KS"
+            PASS="$KEYSTORE_PASSWORD"
+          else
+            KEYTOOL="$(command -v keytool || echo "$JAVA_HOME/bin/keytool")"
+            "$KEYTOOL" -genkeypair -keystore "$KS" -alias presscraft -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android -dname "CN=PressCraft, O=PressCraft, C=ES"
+            PASS=android
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$KS" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
       - name: Compilar el APK
-        run: cargo apk build -p presscraft-mobile --release --target aarch64-linux-android
+        # Without --target it builds every processor in mobile/Cargo.toml (ARM64 and x64) into
+        # one APK.
+        run: cargo apk build -p presscraft-mobile --release
       - uses: actions/upload-artifact@v4
         with:
           name: PressCraft-android
-          path: target/release/apk/*.apk
+          path: target/release/apk/PressCraft.apk

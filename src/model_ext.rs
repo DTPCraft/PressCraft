@@ -799,7 +799,7 @@ pub(crate) fn more_shapes(k: ShapeKind, a: f64) -> BezPath {
             b.line_to((0.2, 1.0));
             b.close_path();
         }
-        _ => poly(&mut b, &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        other => b = crate::shapes2::figure(other, a),
     }
     b
 }

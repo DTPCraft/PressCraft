@@ -166,6 +166,11 @@ pub struct DocTab {
     pub fit_state: Option<(bool, f64, Vec2)>,
     /// The view's rectangle in the last frame, to notice when it changes.
     pub last_view: Rect,
+    /// The selection's centre point (Affinity's transform origin, CorelDRAW's centre of
+    /// rotation): what rotating, flipping and scaling from the centre turn about. Kept as a place
+    /// within the selection's box (0..1 across and down, or beyond it), so it moves and grows
+    /// with it; for another selection it's the box's middle again.
+    pub pivot: Option<(Vec<u64>, kurbo::Point)>,
 }
 
 impl DocTab {
@@ -196,7 +201,29 @@ impl DocTab {
             view_rect: Rect::NOTHING,
             fit_state: None,
             last_view: Rect::NOTHING,
+            pivot: None,
         }
+    }
+    /// The selection's centre point on its page (the box's middle unless it was moved).
+    pub fn pivot_point(&self) -> Option<kurbo::Point> {
+        let b = self.sel_bounds()?;
+        match &self.pivot {
+            Some((ids, uv)) if *ids == self.sel => Some(kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height())),
+            _ => Some(b.center()),
+        }
+    }
+    /// The centre point for the selection when its box was `b` (while it's being changed).
+    pub fn pivot_in(&self, b: kurbo::Rect) -> kurbo::Point {
+        match &self.pivot {
+            Some((ids, uv)) if *ids == self.sel => kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height()),
+            _ => b.center(),
+        }
+    }
+    /// Puts the selection's centre point at `p` (on its page).
+    pub fn set_pivot(&mut self, p: kurbo::Point) {
+        let Some(b) = self.sel_bounds() else { return };
+        let rel = |v: f64, a: f64, w: f64| if w > 1e-9 { (v - a) / w } else { 0.5 };
+        self.pivot = Some((self.sel.clone(), kurbo::Point::new(rel(p.x, b.x0, b.width()), rel(p.y, b.y0, b.height()))));
     }
     /// Remembers the document before a change (one undo step) and marks it changed.
     pub fn snapshot(&mut self, label: &str) {
@@ -210,6 +237,8 @@ impl DocTab {
     }
     pub fn touch(&mut self) {
         self.rev += 1;
+        // Pages follow their masters' setup after any change.
+        self.doc.sync_masters();
     }
     pub fn undo(&mut self) -> bool {
         if let Some((label, d)) = self.undo.pop() {
@@ -351,6 +380,10 @@ impl DocTab {
         (p.master == self.masters_view).then_some(p.page)
     }
     /// The active pixel layer (the selected one), if any.
+    /// The rulers' zero on page `page` (points from its corner): positions are measured from it.
+    pub fn zero_of(&self, page: usize) -> kurbo::Point {
+        self.pages().get(page).map(|p| p.zero()).unwrap_or(kurbo::Point::ZERO)
+    }
     pub fn active_pixel(&self) -> Option<u64> {
         let n = self.first_selected()?;
         matches!(n.kind, Kind::Pixel(_)).then_some(n.id)
@@ -420,6 +453,10 @@ pub struct Settings {
     pub grid: bool,
     pub frame_edges: bool,
     pub snap: bool,
+    /// What snaps (the magnet's list).
+    pub snap_to: crate::tools::SnapOpts,
+    /// The person's own shape libraries (shapes kept from the canvas).
+    pub shape_libs: Vec<crate::shapelib::UserLibrary>,
     pub grid_size: f64,
     pub left_open: bool,
     pub right_open: bool,
@@ -454,6 +491,8 @@ impl Default for Settings {
             grid: false,
             frame_edges: true,
             snap: true,
+            snap_to: crate::tools::SnapOpts::default(),
+            shape_libs: vec![],
             grid_size: 12.0,
             left_open: true,
             right_open: true,
@@ -485,6 +524,10 @@ impl Settings {
         Settings::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
     pub fn save(&self) {
+        // Checks (--screenshot, --selftest, PRESSCRAFT_TEST) never change the person's settings.
+        if std::env::var_os("PRESSCRAFT_TEST").is_some() || std::env::args().any(|a| a == "--screenshot" || a == "--selftest") {
+            return;
+        }
         if let Some(p) = Settings::path() {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
@@ -553,6 +596,10 @@ pub struct App {
     pub canvas_rect: Rect,
     pub space_down: bool,
     pub pending_events: Vec<egui::Event>,
+    /// Tab presses taken from the input before egui sees them (true with Shift).
+    pub tab_keys: Vec<bool>,
+    /// PRESSCRAFT_TEST=alltools: every tool tried on the canvas (src/tooltest.rs).
+    pub tooltest: Option<crate::tooltest::ToolTest>,
     pub last_filter: Option<crate::filters::Filter>,
     pub composite_cache: Option<(u64, usize, Arc<tiny_skia::Pixmap>)>,
     pub cursor_pt: Option<(usize, kurbo::Point)>,
@@ -561,16 +608,30 @@ pub struct App {
     pub quit_requested: bool,
     pub glyph_family: String,
     pub snap_lines: Vec<(bool, f64)>,
+    /// The page the snap lines are on, and the node something snapped onto there.
+    pub snap_at: Option<usize>,
+    pub snap_node: Option<(usize, kurbo::Point)>,
     pub node_sel: Option<(u64, usize, usize)>,
+    /// More nodes chosen with the node one (⇧ click, a box): they change and move together.
+    pub node_more: Vec<(u64, usize, usize)>,
+    /// A rectangle's corners chosen (⇧ click on their handles): only they change.
+    pub corner_sel: Vec<(u64, usize)>,
     pub crop: Option<(usize, kurbo::Rect)>,
     /// Threading text: the story whose out-port was clicked.
     pub threading: Option<u64>,
     /// A guide being dragged out of a ruler: vertical?, position on the page.
     pub guide_drag: Option<(bool, f64)>,
+    /// The rulers' zero point while it is dragged out of their corner (page points).
+    pub zero_drag: Option<kurbo::Point>,
     /// The last value dragged in a panel (one undo step per burst).
     pub last_live: Option<(String, std::time::Instant)>,
     pub glyph_tex: Option<(egui::TextureHandle, Vec<char>, usize)>,
     pub font_search: String,
+    /// A font shown on the text before it's chosen: the document, its text as it was, the family
+    /// shown.
+    pub font_preview: Option<(usize, Vec<crate::model::Story>, String)>,
+    /// Each family's name drawn in its own type, for the font list (made a few at a time).
+    pub font_samples: HashMap<String, Option<egui::TextureHandle>>,
     /// How the canvas shows the document (Vector, Pixel, Retina, Outline).
     pub view_mode: ViewMode,
     /// The tool each tools-column button last used (by group name, shared by the studios).
@@ -579,6 +640,8 @@ pub struct App {
     pub flyout: Option<Flyout>,
     /// The modes popover of the toolbar is open.
     pub modes_open: bool,
+    /// The whole interface is hidden: only the document, centred (Tab hides it, Esc shows it).
+    pub hide_ui: bool,
     /// The mesh node being edited: object, column, row.
     pub mesh_sel: Option<(u64, usize, usize)>,
     /// The table cell being edited: object, row, column.
@@ -652,6 +715,8 @@ impl App {
             canvas_rect: Rect::NOTHING,
             space_down: false,
             pending_events: vec![],
+            tab_keys: vec![],
+            tooltest: (std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("alltools")).then(crate::tooltest::ToolTest::new),
             last_filter: None,
             composite_cache: None,
             cursor_pt: None,
@@ -660,17 +725,25 @@ impl App {
             quit_requested: false,
             glyph_family: "Georgia".into(),
             snap_lines: vec![],
+            snap_at: None,
+            snap_node: None,
             node_sel: None,
+            node_more: vec![],
+            corner_sel: vec![],
             crop: None,
             threading: None,
             guide_drag: None,
+            zero_drag: None,
             last_live: None,
             glyph_tex: None,
             font_search: String::new(),
+            font_preview: None,
+            font_samples: HashMap::new(),
             view_mode: ViewMode::Vector,
             group_pick: HashMap::new(),
             flyout: None,
             modes_open: false,
+            hide_ui: false,
             mesh_sel: None,
             table_cell: None,
             spring: None,
@@ -868,12 +941,38 @@ impl App {
 
 fn egui_extras_install(_ctx: &egui::Context) {}
 
+/// Takes the Tab and Shift+Tab presses (and their releases) out of `events`, so egui doesn't move
+/// the keyboard focus with them; returns each press, true when Shift was held. ⌘, Ctrl and ⌥ with
+/// Tab are left alone (the system's app and window switchers).
+pub(crate) fn take_tab_keys(events: &mut Vec<egui::Event>) -> Vec<bool> {
+    let mut taken = vec![];
+    events.retain(|e| match e {
+        egui::Event::Key { key: egui::Key::Tab, pressed, modifiers, .. } if !(modifiers.command || modifiers.ctrl || modifiers.alt) => {
+            if *pressed {
+                taken.push(modifiers.shift);
+            }
+            false
+        }
+        _ => true,
+    });
+    taken
+}
+
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.pending_events);
         // PRESSCRAFT_TEST=1: a scripted session (draw, type, change studio, paint) for checks.
         if std::env::var("PRESSCRAFT_TEST").is_ok() {
             crate::selftest::scripted_input(self.frame_no, &mut raw.events);
+        }
+        // Tab hides the interface and Shift+Tab the panels (as in Photoshop and Affinity). They
+        // are taken here, before egui uses Tab to move the keyboard focus: that would leave a
+        // control (or the canvas) focused, and while anything is focused the one-key shortcuts
+        // (Space, the tools' letters, Tab itself) do nothing. Dialogs and text being typed keep Tab.
+        let typing = ctx.text_edit_focused() || self.tab().map(|t| t.text.is_some()).unwrap_or(false);
+        if self.dialog.is_none() && !typing {
+            let taken = take_tab_keys(&mut raw.events);
+            self.tab_keys.extend(taken);
         }
     }
 
@@ -881,7 +980,95 @@ impl eframe::App for App {
         let ctx = root.ctx().clone();
         self.frame_no += 1;
         let now = ctx.input(|i| i.time);
+        // The scripted session reports what was typed into its text frame (keys, then dead keys
+        // composed through the input method), so the checks can read it.
+        if self.frame_no == 89 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("1") {
+            if let Some(t) = self.tab() {
+                if let Some(te) = &t.text {
+                    if let Some(s) = t.doc.stories.iter().find(|s| s.id == te.story) {
+                        println!("PRESSCRAFT_TEXT: {}", s.plain_text());
+                    }
+                }
+            }
+        }
         self.screenshot_step(&ctx, now);
+        self.tool_test_step(&ctx);
+        // PRESSCRAFT_TEST=flyoutall: the shapes list opens on «Todas».
+        if self.frame_no == 15 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("flyoutall") {
+            ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("forms-flyout"), None));
+        }
+        // PRESSCRAFT_TEST=tool:<name> picks the tool whose name holds <name> (captures of each
+        // tool's options).
+        if self.frame_no == 20 {
+            if let Some(name) = std::env::var("PRESSCRAFT_TEST").ok().and_then(|t| t.strip_prefix("tool:").map(|s| s.to_lowercase())) {
+                let tools = crate::tools::tools_for(self.persona);
+                let exact = tools.iter().copied().find(|t| crate::tools::info(*t).name.to_lowercase() == name);
+                if let Some(t) = exact.or_else(|| tools.into_iter().find(|t| crate::tools::info(*t).name.to_lowercase().contains(&name))) {
+                    self.set_tool(t);
+                }
+            }
+        }
+        // PRESSCRAFT_TEST=fonts: the Art Text tool, then (selftest.rs) the initials typed in the
+        // font field: its list answers at once.
+        if self.frame_no == 20 && matches!(std::env::var("PRESSCRAFT_TEST").as_deref(), Ok("fonts" | "fontsall")) {
+            self.set_tool(Tool::ArtText);
+        }
+        // PRESSCRAFT_TEST=widths: a path of the page with a variable width of four points, chosen
+        // with the Outline tool (its points on the canvas and the width editor).
+        if self.frame_no == 20 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("widths") {
+            self.set_tool(Tool::Outline);
+            if let Some(t) = self.tab_mut() {
+                let mut first = None;
+                if let Some(p) = t.pages().get(t.page) {
+                    for l in &p.layers {
+                        l.walk(&mut |n| {
+                            if first.is_none() && matches!(&n.kind, crate::model::Kind::Shape(s) if matches!(s.geom, crate::model::Geom::Path(_))) {
+                                first = Some(n.id);
+                            }
+                        });
+                    }
+                }
+                if let Some(id) = first {
+                    if let Some(crate::model::Node { kind: crate::model::Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                        use crate::model::WidthPoint as W;
+                        s.stroke = crate::model::StrokeStyle { cap: crate::model::Cap::Round, widths: vec![W::new(0.0, 0.2), W::new(0.3, 1.6), W::new(0.7, 0.6), W::new(1.0, 0.2)], ..crate::model::StrokeStyle::solid(crate::model::Rgba::hex(0x5A22B8), 9.0) };
+                    }
+                    t.sel = vec![id];
+                    t.touch();
+                }
+            }
+        }
+        // PRESSCRAFT_TEST=seltext: the page's first text frame selected with Mover (its options).
+        if self.frame_no == 20 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("seltext") {
+            self.set_tool(Tool::Move);
+            if let Some(t) = self.tab_mut() {
+                let mut first = None;
+                if let Some(p) = t.pages().get(t.page) {
+                    for l in &p.layers {
+                        l.walk(&mut |n| {
+                            if first.is_none() && matches!(&n.kind, crate::model::Kind::Text(x) if x.kind == crate::model::TextKind::Frame) {
+                                first = Some(n.id);
+                            }
+                        });
+                    }
+                }
+                t.sel = first.into_iter().collect();
+            }
+        }
+        // PRESSCRAFT_TEST=guides: the grid shown, two guides and the zero point moved on the page.
+        if self.frame_no == 15 && std::env::var("PRESSCRAFT_TEST").as_deref().map(|t| t == "guides" || t == "tool:página").unwrap_or(false) {
+            self.settings.grid = true;
+            if let Some(t) = self.tab_mut() {
+                let pg = t.page;
+                if let Some(p) = t.pages_mut().get_mut(pg) {
+                    p.guides.push(crate::model::Guide { vertical: true, pos: 150.0 });
+                    p.guides.push(crate::model::Guide { vertical: false, pos: 300.0 });
+                    p.origin = Some((150.0, 300.0));
+                }
+                t.doc.look.grid_major = 5;
+                t.touch();
+            }
+        }
         self.apply_theme(&ctx);
         if let Some(rx) = &self.font_rx {
             if let Ok(faces) = rx.try_recv() {
@@ -914,62 +1101,95 @@ impl eframe::App for App {
 
         let pal = self.pal;
         // Systems without a global menu bar get it inside the window.
-        if !self.has_system_menu() {
+        if !self.has_system_menu() && (!self.hide_ui || self.docs.is_empty()) {
             egui::Panel::top("menubar")
                 .exact_size(26.0)
                 .frame(egui::Frame::NONE.fill(pal.panel).inner_margin(Margin::symmetric(8, 0)))
                 .show(root, |ui| self.egui_menu_bar(ui));
+        }
+        // Phones and tablets: the window is laid out for at least 1180 × 720 points, so on a
+        // smaller screen everything is scaled down to fit (the start window, the dialogs, the bars).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let z = ctx.zoom_factor();
+            let native = ctx.content_rect().size() * z;
+            if native.x > 1.0 && native.y > 1.0 {
+                let want = (native.x / 1180.0).min(native.y / 720.0).clamp(0.45, 1.0);
+                if (want - z).abs() > 0.01 {
+                    ctx.set_zoom_factor(want);
+                }
+            }
         }
         // Pop-up help follows the person's choice (on until they turn it off).
         let delay = if self.settings.tooltips { 0.45 } else { 1.0e9 };
         if (ctx.global_style().interaction.tooltip_delay - delay).abs() > 1e-3 {
             ctx.all_styles_mut(|s| s.interaction.tooltip_delay = delay);
         }
+        // Drop-down lists open whole: as tall as the window allows (egui's 200 points cut most of
+        // them), so only lists longer than the window scroll.
+        // A pop-up's first frame measures it inside `default_area_size` (egui's 400 points high)
+        // and it keeps that size: as tall as the window, long lists and menus open whole.
+        let list_h = (ctx.content_rect().height() - 120.0).max(200.0);
+        if (ctx.global_style().spacing.combo_height - list_h).abs() > 1.0 {
+            ctx.all_styles_mut(|s| {
+                s.spacing.combo_height = list_h;
+                s.spacing.default_area_size.y = list_h + 60.0;
+            });
+        }
         // Pixelmator Pro's arrangement, with the tools bar on the left: a slim top bar (in the
-        // title bar on macOS), the documents' tabs when there are two or more, the tools bar,
-        // Layers, the canvas, and on the right the options of the tool in use. Floating cards;
-        // the canvas keeps the rest of the window.
+        // title bar on macOS), the documents' tabs when there are two or more, the tools bar with
+        // the options of the tool in use beside it, the canvas, and Layers on the right. Floating
+        // cards; the canvas keeps the rest of the window. With the interface hidden (Tab), only the
+        // document is left, centred; Esc brings everything back.
         let tabs = self.docs.len() > 1;
-        egui::Panel::top("topbar")
-            .exact_size(crate::topbar::TOP_H)
-            .frame(egui::Frame::NONE.fill(pal.panel).stroke(if tabs { Stroke::NONE } else { Stroke::new(1.0, pal.line) }))
-            .show(root, |ui| self.top_bar(ui));
-        if tabs {
+        let ui_shown = !self.hide_ui || self.docs.is_empty();
+        if ui_shown {
+            egui::Panel::top("topbar")
+                .exact_size(crate::topbar::TOP_H)
+                .frame(egui::Frame::NONE.fill(pal.panel).stroke(if tabs { Stroke::NONE } else { Stroke::new(1.0, pal.line) }))
+                .show(root, |ui| self.top_bar(ui));
+        }
+        if tabs && ui_shown {
             egui::Panel::top("tabbar")
                 .exact_size(crate::topbar::TABS_H)
                 .frame(egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(1.0, pal.line)))
                 .show(root, |ui| self.tab_bar(ui));
         }
-        if self.settings.tools_bar {
+        // The tools bar and the two cards float on the canvas's own colour, each the same gap
+        // from the window's edges, the top bar and each other (Pixelmator Pro's way).
+        let strip_shown = self.settings.tools_bar && ui_shown;
+        if strip_shown {
             let menubar = if self.has_system_menu() { 0.0 } else { 26.0 };
             let room = ctx.content_rect().height() - crate::topbar::TOP_H - if tabs { crate::topbar::TABS_H } else { 0.0 } - menubar;
             let cols = crate::toolstrip::columns(self.persona, room);
             egui::Panel::left("toolstrip")
                 .exact_size(crate::toolstrip::width(cols))
                 .resizable(false)
-                .frame(egui::Frame::NONE.fill(pal.panel))
+                .frame(egui::Frame::NONE.fill(pal.pasteboard))
                 .show(root, |ui| self.tool_strip(ui));
         }
-        if self.settings.left_open {
-            egui::Panel::left("layers")
-                .exact_size(crate::sidebar::LEFT_W)
+        if self.settings.right_open && ui_shown {
+            egui::Panel::left("options")
+                .exact_size(crate::sidebar::side_w(!strip_shown))
                 .resizable(false)
-                .frame(egui::Frame::NONE.fill(pal.panel))
-                .show(root, |ui| self.layers_sidebar(ui));
-        }
-        if self.settings.right_open {
-            egui::Panel::right("tools")
-                .exact_size(crate::sidebar::RIGHT_W)
-                .resizable(false)
-                .frame(egui::Frame::NONE.fill(pal.panel))
+                .frame(egui::Frame::NONE.fill(pal.pasteboard))
                 .show(root, |ui| self.options_sidebar(ui));
+        }
+        if self.settings.left_open && ui_shown {
+            egui::Panel::right("layers")
+                .exact_size(crate::sidebar::side_w(true))
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(pal.pasteboard))
+                .show(root, |ui| self.layers_sidebar(ui));
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.pasteboard)).show(root, |ui| {
             if self.docs.is_empty() {
                 self.start_screen(ui);
             } else {
                 self.canvas(ui);
-                self.canvas_hud(ui);
+                if ui_shown {
+                    self.canvas_hud(ui);
+                }
             }
         });
         let _ = Margin::ZERO;
@@ -989,8 +1209,11 @@ impl App {
         ctx.request_repaint();
         let started = *self.shot_started.get_or_insert(now);
         let fonts_ready = self.font_rx.is_none() || now - started > 8.0;
-        let scripted = std::env::var("PRESSCRAFT_TEST").is_ok();
-        let ready = if scripted { self.frame_no >= 260 } else { (self.frame_no >= 120 || (now - started >= 4.0 && self.frame_no >= 10)) && fonts_ready };
+        let test = std::env::var("PRESSCRAFT_TEST").ok();
+        let scripted = test.is_some();
+        // The tools bar's help waits 0.4 s of real time, which scripted frames may outrun.
+        let tip_shown = test.as_deref() != Some("tip") || ctx.data(|d| d.get_temp::<(usize, f64)>(egui::Id::new("strip-tip"))).map(|(_, t)| now - t >= 0.6).unwrap_or(false);
+        let ready = if scripted { self.frame_no >= 260 && tip_shown } else { (self.frame_no >= 120 || (now - started >= 4.0 && self.frame_no >= 10)) && fonts_ready };
         if now - started > 60.0 {
             eprintln!("screenshot: no picture after 60 s");
             std::process::exit(1);

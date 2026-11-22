@@ -38,10 +38,15 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
     // PRESSCRAFT_TEST=flyout holds the Shape button down until its flyout opens; =modes opens the
     // modes bar's popover. Any other value runs the drawing session below.
     match std::env::var("PRESSCRAFT_TEST").as_deref() {
-        Ok("flyout") => {
+        // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
+        // a tool (app.rs).
+        Ok("alltools") => return,
+        Ok(t) if t.starts_with("tool:") || t == "guides" || t == "seltext" || t == "widths" => return,
+        // =flyoutall opens it on «Todas» (app.rs sets the filter first).
+        Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
             // long press needs).
-            let shape = p(31.0, 355.0);
+            let shape = p(31.0, 253.0);
             let right = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
             match frame {
                 20 => ev.push(Event::PointerMoved(shape)),
@@ -80,10 +85,101 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
             }
             return;
         }
+        // The keys: =tabkey presses Tab (the interface hides), =tabesc then Esc (it comes back),
+        // =shifttab Shift+Tab (both panels hide, the tools bar stays).
+        Ok(test @ ("tabkey" | "tabesc" | "shifttab")) => {
+            let shift = Modifiers { shift: true, ..Modifiers::NONE };
+            let with = |k: Key, pressed: bool, m: Modifiers| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: m };
+            match frame {
+                20 => ev.push(Event::PointerMoved(p(720.0, 450.0))),
+                150 if test == "shifttab" => {
+                    ev.push(with(Key::Tab, true, shift));
+                    ev.push(with(Key::Tab, false, shift));
+                }
+                150 => {
+                    ev.push(key(Key::Tab));
+                    ev.push(key_up(Key::Tab));
+                }
+                200 if test == "tabesc" => {
+                    ev.push(key(Key::Escape));
+                    ev.push(key_up(Key::Escape));
+                }
+                _ => {}
+            }
+            return;
+        }
         Ok("tip") => {
             // The pointer rests on the Rectangle button: its help appears beside the bar.
             if frame == 200 {
                 ev.push(Event::PointerMoved(p(31.0, 253.0)));
+            }
+            return;
+        }
+        // A double click on a shape edits its nodes: direction arrows, the start point ringed,
+        // two nodes chosen with ⇧.
+        Ok("nodes") => {
+            let shift = Modifiers { shift: true, ..Modifiers::NONE };
+            let star = p(800.0, 650.0);
+            match frame {
+                20 => {
+                    ev.push(Event::PointerMoved(star));
+                    ev.push(key(Key::V));
+                    ev.push(key_up(Key::V));
+                }
+                30 => ev.push(down(star)),
+                31 => ev.push(up(star)),
+                33 => ev.push(down(star)),
+                34 => ev.push(up(star)),
+                _ => {}
+            }
+            let _ = shift;
+            return;
+        }
+        // The font field: a click, then «hn» typed (Helvetica Neue's initials).
+        Ok(v @ ("fonts" | "fontsall")) => {
+            let field = p(150.0, 168.0);
+            match frame {
+                40 => ev.push(Event::PointerMoved(field)),
+                41 => ev.push(down(field)),
+                42 => ev.push(up(field)),
+                50 if v == "fonts" => ev.push(Event::Text("hn".into())),
+                _ => {}
+            }
+            return;
+        }
+        // A rectangle drawn with its tool stays selected with its box, handles and centre point.
+        Ok("drawsel") => {
+            match frame {
+                20 => {
+                    ev.push(Event::PointerMoved(p(700.0, 500.0)));
+                    ev.push(key(Key::M));
+                    ev.push(key_up(Key::M));
+                }
+                30..=40 => drag(ev, 30, p(560.0, 560.0), p(760.0, 680.0)),
+                _ => {}
+            }
+            return;
+        }
+        // «Ajuste avanzado» (topbar.rs opens it with a 2 × 2 imposition): the pointer picks the
+        // left page, R turns it, Z takes the zoom and a click zooms in there.
+        Ok("printtools") if frame >= 200 => {
+            let (left, mid) = (p(818.0, 255.0), p(920.0, 400.0));
+            match frame {
+                220 => ev.push(Event::PointerMoved(left)),
+                221 => ev.push(down(left)),
+                222 => ev.push(up(left)),
+                226 => {
+                    ev.push(key(Key::R));
+                    ev.push(key_up(Key::R));
+                }
+                232 => {
+                    ev.push(key(Key::Z));
+                    ev.push(key_up(Key::Z));
+                }
+                233 => ev.push(Event::PointerMoved(mid)),
+                234 => ev.push(down(mid)),
+                235 => ev.push(up(mid)),
+                _ => {}
             }
             return;
         }
@@ -110,9 +206,15 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
             ev.push(key(Key::T));
             ev.push(key_up(Key::T));
         }
-        60..=70 => drag(ev, 60, p(330.0, 300.0), p(500.0, 420.0)),
+        60..=70 => drag(ev, 60, p(520.0, 300.0), p(690.0, 420.0)),
         80 => ev.push(Event::Text("¡Hola ñandú! ".into())),
         82 => ev.push(Event::Text("Texto escrito en PressCraft.".into())),
+        // Dead keys, as the system sends them while composing: ´ then a gives á, ~ then n gives ñ.
+        83 => ev.push(Event::Text(" Tecla muerta: ".into())),
+        84 => ev.push(Event::Ime(eframe::egui::ImeEvent::Preedit { text: "´".into(), active_range_chars: Some(1..1) })),
+        85 => ev.push(Event::Ime(eframe::egui::ImeEvent::Commit("á".into()))),
+        86 => ev.push(Event::Ime(eframe::egui::ImeEvent::Preedit { text: "~".into(), active_range_chars: Some(1..1) })),
+        87 => ev.push(Event::Ime(eframe::egui::ImeEvent::Commit("ñ".into()))),
         90 => {
             ev.push(key(Key::Escape));
             ev.push(key_up(Key::Escape));
@@ -134,7 +236,35 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
     }
 }
 
+/// PRESSCRAFT_SHAPES=<file.png>: every shape of «Formas y figuras» drawn on one sheet, to look
+/// at them all at once.
+fn shape_sheet(path: &str) {
+    let (cols, cell) = (10usize, 80.0f64);
+    let rows = ShapeKind::ALL.len().div_ceil(cols);
+    let Some(mut pm) = tiny_skia::Pixmap::new((cols as f64 * cell) as u32, (rows as f64 * cell) as u32) else { return };
+    pm.fill(tiny_skia::Color::WHITE);
+    for (i, k) in ShapeKind::ALL.iter().enumerate() {
+        let (x, y) = ((i % cols) as f64 * cell, (i / cols) as f64 * cell);
+        let mut p = k.unit_path(k.default_param());
+        p.apply_affine(Affine::translate((x + 12.0, y + 12.0)) * Affine::scale(cell - 24.0));
+        let Some(sp) = crate::render::to_skia_path(&p) else { continue };
+        let mut fill = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        fill.set_color_rgba8(123, 92, 255, 255);
+        let rule = tiny_skia::FillRule::Winding;
+        if k.closed() {
+            pm.fill_path(&sp, &fill, rule, tiny_skia::Transform::identity(), None);
+        }
+        let mut ink = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        ink.set_color_rgba8(29, 29, 31, 255);
+        pm.stroke_path(&sp, &ink, &tiny_skia::Stroke { width: 1.5, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+    let _ = pm.save_png(path);
+}
+
 pub fn run() -> bool {
+    if let Ok(path) = std::env::var("PRESSCRAFT_SHAPES") {
+        shape_sheet(&path);
+    }
     let mut r: Vec<String> = vec![];
     let fonts = crate::text::FontDb::quick();
     let mut tab = DocTab::new(crate::sample::sample_document(), None);
@@ -144,7 +274,7 @@ pub fn run() -> bool {
     check("la cita tiene líneas", cita.and_then(|id| tab.layouts.get(&id)).map(|l| l.frames.iter().any(|f| !f.lines.is_empty())).unwrap_or(false), &mut r);
     // Rendering.
     {
-        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)) };
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
         for p in &tab.doc.pages {
             let pm = crate::render::render_page_image(&ctx, p, 0.5, false);
             check("dibujar página", pm.map(|pm| pm.pixels().iter().any(|c| c.red() < 200)).unwrap_or(false), &mut r);
@@ -210,11 +340,92 @@ pub fn run() -> bool {
     check("los estudios tienen iconos propios", !studio_icon_used, &mut r);
     let cut: Vec<Vec<&str>> = crate::app::Persona::ALL.iter().map(|p| crate::tools::groups_for(*p).into_iter().flatten().find(|g| g.name == "Cortar").map(|g| g.tools.iter().map(|t| crate::tools::info(*t).icon).collect()).unwrap_or_default()).collect();
     check("Cortar es igual en Draw, Form y Pixel", !cut[0].is_empty() && cut.iter().all(|c| *c == cut[0]), &mut r);
-    let shape_group = crate::tools::groups_for(crate::app::Persona::Vector).into_iter().flatten().find(|g| g.name == "Formas").map(|g| g.tools.len()).unwrap_or(0);
-    check("Forma reúne rectángulo, elipse, polígono, estrella, espiral…", shape_group >= 12, &mut r);
+    // «Formas y figuras»: one button with every shape, in collections.
+    let forms = crate::tools::groups_for(crate::app::Persona::Vector).into_iter().flatten().find(|g| g.name == "Formas y figuras");
+    let every_shape = forms.map(|g| ShapeKind::ALL.iter().all(|k| g.tools.contains(&crate::tools::Tool::Shape(*k))) && g.tools.len() >= 75).unwrap_or(false);
+    let in_collections = crate::tools::COLLECTIONS.iter().all(|c| !c.tools.is_empty());
+    check(&format!("«Formas y figuras» reúne {} formas en {} colecciones", forms.map(|g| g.tools.len()).unwrap_or(0), crate::tools::COLLECTIONS.len()), every_shape && in_collections, &mut r);
+    // Tab hides the interface and Shift+Tab the panels: both are taken from the input before egui,
+    // which would otherwise give the keyboard to the first control (here a real egui, without a
+    // window) and leave every one-key shortcut off.
+    {
+        use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
+        let tab = |shift: bool, pressed: bool| Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers { shift, ..Modifiers::NONE } };
+        let keyboard_held_after = |events: Vec<Event>| {
+            let ctx = Context::default();
+            for evs in [vec![], events] {
+                let _ = ctx.run_ui(RawInput { events: evs, ..Default::default() }, |ui| {
+                    let _ = ui.button("Uno");
+                    let _ = ui.button("Dos");
+                });
+            }
+            ctx.egui_wants_keyboard_input()
+        };
+        let mut events = vec![tab(false, true), tab(false, false), tab(true, true), tab(true, false)];
+        let taken = crate::app::take_tab_keys(&mut events);
+        let mut switcher = vec![Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }];
+        let kept = crate::app::take_tab_keys(&mut switcher).is_empty() && switcher.len() == 1;
+        check("Tab oculta la interfaz y ⇧Tab los paneles sin que egui se quede el teclado", keyboard_held_after(vec![tab(false, true)]) && taken == vec![false, true] && !keyboard_held_after(events) && kept, &mut r);
+    }
+    // The installers' icons: PNGs, the Windows .ico (7 sizes, each where its header says) and the
+    // Mac's .icns (its length matches the file).
+    {
+        let icons = dir.join("iconos");
+        let written = crate::icons::write_app_icons(&icons).is_ok();
+        let png = std::fs::read(icons.join("presscraft-1024.png")).unwrap_or_default();
+        let ico = std::fs::read(icons.join("presscraft.ico")).unwrap_or_default();
+        let icns = std::fs::read(icons.join("presscraft.icns")).unwrap_or_default();
+        let u32le = |b: &[u8], i: usize| b.get(i..i + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize).unwrap_or(usize::MAX);
+        let ico_ok = ico.len() > 6
+            && ico[..6] == [0, 0, 1, 0, 7, 0]
+            && (0..7).all(|i| {
+                let (size, off) = (u32le(&ico, 6 + 16 * i + 8), u32le(&ico, 6 + 16 * i + 12));
+                off.checked_add(size).map(|end| end <= ico.len()).unwrap_or(false)
+            });
+        let icns_ok = icns.starts_with(b"icns") && icns.get(4..8).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize == icns.len()).unwrap_or(false);
+        check("los iconos de los instaladores (PNG, .ico y .icns)", written && png.starts_with(b"\x89PNG") && ico_ok && icns_ok, &mut r);
+    }
+    // Variable width: as many control points as wanted, eased between them; the old three-value
+    // profile still reads; the outline swells where a point says so.
+    {
+        let pts = [WidthPoint::new(0.0, 0.2), WidthPoint::new(0.5, 1.0), WidthPoint::new(1.0, 0.2)];
+        let eased = (width_at(&pts, 0.0) - 0.2).abs() < 1e-9 && (width_at(&pts, 0.5) - 1.0).abs() < 1e-9 && (width_at(&pts, 0.25) - 0.6).abs() < 1e-9 && (width_at(&pts, 1.0) - 0.2).abs() < 1e-9;
+        let old = StrokeStyle { profile: Some([0.3, 1.0, 0.3]), ..Default::default() };
+        let read = old.width_points().map(|v| v.len() == 3 && (v[1].w - 1.0).abs() < 1e-9).unwrap_or(false);
+        let mut line = kurbo::BezPath::new();
+        line.move_to((0.0, 0.0));
+        line.line_to((100.0, 0.0));
+        let swell = [WidthPoint::new(0.0, 0.1), WidthPoint::new(0.3, 2.0), WidthPoint::new(0.7, 0.5), WidthPoint::new(1.0, 0.1)];
+        let area = crate::strokes::variable_outline(&line, 10.0, Some(&swell), None);
+        let h = kurbo::Shape::bounding_box(&area).height();
+        check(&format!("grosor variable con 4 puntos de control (alto {h:.1} pt)"), eased && read && (h - 20.0).abs() < 0.6, &mut r);
+    }
+    // The document keeps its own line styles, width profiles and brushes, its guides' look and
+    // each page's zero point; a file saved before them still opens.
+    {
+        let mut d = crate::sample::sample_document();
+        d.library.dashes.push(NamedDash { name: "Mío".into(), dash: vec![3.0, 1.0] });
+        d.library.profiles.push(NamedProfile { name: "Mío".into(), widths: vec![WidthPoint::new(0.0, 0.5), WidthPoint::new(1.0, 2.0)] });
+        d.library.brushes.push(BrushPreset::from_stroke("Mío", &StrokeStyle { widths: vec![WidthPoint::new(0.0, 0.1), WidthPoint::new(1.0, 1.0)], ..Default::default() }));
+        d.look.grid_kind = 2;
+        d.pages[0].origin = Some((10.0, 20.0));
+        let back: Option<Document> = serde_json::to_string(&d).ok().and_then(|s| serde_json::from_str(&s).ok());
+        let mut v = serde_json::to_value(&d).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("library");
+            o.remove("look");
+        }
+        if let Some(p) = v.get_mut("pages").and_then(|p| p.as_array_mut()).and_then(|p| p.first_mut()).and_then(|p| p.as_object_mut()) {
+            p.remove("origin");
+        }
+        let older: Option<Document> = serde_json::from_value(v).ok();
+        let kept = back.as_ref().map(|b| b.library == d.library && b.look.grid_kind == 2 && b.pages[0].zero() == kurbo::Point::new(10.0, 20.0)).unwrap_or(false);
+        let defaults = older.map(|o| o.library.brushes.is_empty() && o.look == GuideLook::default() && o.pages[0].origin.is_none()).unwrap_or(false);
+        check("biblioteca de contornos, guías y punto cero del documento (y archivos anteriores)", kept && defaults, &mut r);
+    }
     // The Outline view draws lines only.
     {
-        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: true, draft: false, page_number: std::cell::Cell::new(Some(1)) };
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: true, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
         let pm = crate::render::render_page_image(&ctx, &tab.doc.pages[0], 0.5, false);
         let (dark, colour) = pm.map(|pm| (pm.pixels().iter().filter(|c| c.red() < 120).count(), pm.pixels().iter().filter(|c| (c.red() as i32 - c.blue() as i32).abs() > 60).count())).unwrap_or((0, 1));
         check("vista de contorno", dark > 100 && colour == 0, &mut r);
@@ -247,7 +458,7 @@ pub fn run() -> bool {
         let a_id = doc.new_id();
         let b_id = doc.new_id();
         let c_id = doc.new_id();
-        let rect = |id: u64, x: f64| Node::new(id, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 40.0, h: 40.0, r: 0.0 }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(x, 10.0), frame: false }));
+        let rect = |id: u64, x: f64| Node::new(id, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 40.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(x, 10.0), frame: false }));
         let conn = Node::new(c_id, "C", Kind::Shape(ShapeData { geom: Geom::Connector(ConnectorData { style: ConnStyle::Elbow, a: [0.0, 0.0], b: [1.0, 1.0], from: Some(a_id), to: Some(b_id) }), fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 1.0), xf: Xf::default(), frame: false }));
         if let Some(l) = doc.pages[0].layers.first_mut() {
             l.children.extend([rect(a_id, 10.0), rect(b_id, 200.0), conn]);
@@ -274,6 +485,220 @@ pub fn run() -> bool {
         ps.color = 2;
         let seps = crate::print::compose(&fonts, &tab, &ps, 18.0);
         check("imprimir: separaciones CMYK", seps.len() == 4 * tab.doc.pages.len(), &mut r);
+        ps.plates = [false, false, false, true];
+        let black = crate::print::compose(&fonts, &tab, &ps, 18.0);
+        check("imprimir: solo las planchas elegidas", black.len() == tab.doc.pages.len() && black.iter().all(|s| s.3.ends_with("Negro")), &mut r);
+        ps.plates = [true; 4];
+        ps.color = 0;
+        ps.imposition = 4;
+        ps.cols = 2;
+        ps.rows = 2;
+        ps.order = 2;
+        let grid = crate::print::compose(&fonts, &tab, &ps, 18.0);
+        check("imprimir: cuadrícula 2 × 2, cortar y apilar", grid.len() == tab.doc.pages.len().div_ceil(4), &mut r);
+        // TraceDraw's imposition: with no gutter the pages meet at their trim and share their
+        // crop marks (12 for a 2 × 2 block); with a wide gutter each page keeps its own 8; the
+        // bleed never runs onto the next page.
+        ps.order = 0;
+        ps.bleed = 3.0;
+        ps.gap_x = 0.0;
+        ps.gap_y = 0.0;
+        let pl = crate::print::plan(&tab, &ps);
+        let cells = pl.sheets.first().map(|s| s.cells.clone()).unwrap_or_default();
+        let meet = cells.len() == 4 && (cells[0].trim.x1 - cells[1].trim.x0).abs() < 1e-6 && (cells[0].trim.y1 - cells[2].trim.y0).abs() < 1e-6;
+        let apart = cells.iter().enumerate().all(|(i, a)| cells.iter().skip(i + 1).all(|b| a.show.intersect(b.show).area() < 1e-6));
+        let off = pl.bleed * pl.s + ps.crop_off * crate::print::MM;
+        let joined = crate::print::crop_segments(&cells, off, ps.crop_len * crate::print::MM).len();
+        check(&format!("imposición sin calle: las páginas se juntan y comparten las marcas de corte ({joined} de 12)"), meet && apart && joined == 12, &mut r);
+        ps.gap_x = 30.0;
+        ps.gap_y = 30.0;
+        let pl = crate::print::plan(&tab, &ps);
+        let cells = pl.sheets.first().map(|s| s.cells.clone()).unwrap_or_default();
+        let own = crate::print::crop_segments(&cells, pl.bleed * pl.s + ps.crop_off * crate::print::MM, ps.crop_len * crate::print::MM).len();
+        let gutter = cells.len() == 4 && ((cells[1].trim.x0 - cells[0].trim.x1) - 30.0 * crate::print::MM).abs() < 1e-6;
+        check(&format!("imposición con calle: cada página con sus marcas ({own} de 32)"), gutter && own == 32, &mut r);
+        // A page turned in its slot, and another page put in a slot by hand.
+        let last = tab.doc.pages.len() - 1;
+        ps.cell_rot.insert((crate::print::ALL_SHEETS, 0), 1);
+        ps.cell_page.insert((0, 1), Some(last));
+        let pl = crate::print::plan(&tab, &ps);
+        let c = &pl.sheets[0].cells;
+        let p0 = &tab.doc.pages[c[0].page.unwrap_or(0)];
+        let turned = ((c[0].trim.width() - p0.h * pl.s).abs() < 1e-6) && ((c[0].trim.height() - p0.w * pl.s).abs() < 1e-6);
+        check("imposición: girar una página en su casilla y elegir la página de otra", turned && c[1].page == Some(last) && c[1].rot == 0, &mut r);
+        let turned_sheets = crate::print::compose(&fonts, &tab, &ps, 18.0);
+        check("imposición: las hojas se dibujan con las páginas giradas", !turned_sheets.is_empty(), &mut r);
+        ps.cell_rot.clear();
+        ps.cell_page.clear();
+        ps.gap_x = 0.0;
+        ps.gap_y = 0.0;
+        ps.bleed = 0.0;
+        ps.imposition = 0;
+        ps.crop_marks = false;
+        ps.color = 1;
+        ps.halftone = true;
+        let screened = crate::print::compose(&fonts, &tab, &ps, 36.0);
+        let dots = screened.first().map(|s| s.2.pixels().iter().all(|p| p.red() == 0 || p.red() == 255) && s.2.pixels().iter().any(|p| p.red() == 0)).unwrap_or(false);
+        check("imprimir: trama de semitonos (puntos y papel)", dots, &mut r);
+        // The wide preview makes only the sheets up to the one it shows, the same as when all
+        // are made; the prepress shift moves the ink; the unprintable margin is checked.
+        ps.halftone = false;
+        ps.color = 0;
+        ps.paper = 0;
+        let all = crate::print::compose(&fonts, &tab, &ps, 24.0);
+        let first = crate::print::compose_upto(&fonts, &tab, &ps, 24.0, Some(0));
+        check("vista previa amplia: solo hasta la hoja que se ve, igual que el resto", all.len() >= 2 && first.len() == 1 && first[0].2.data() == all[0].2.data(), &mut r);
+        let left_ink = |pm: &tiny_skia::Pixmap| (0..pm.width()).find(|x| (0..pm.height()).any(|y| pm.pixel(*x, y).map(|p| p.red() < 200).unwrap_or(false))).unwrap_or(0);
+        ps.offset_x = 10.0;
+        let moved = crate::print::compose_upto(&fonts, &tab, &ps, 24.0, Some(0));
+        let shift = left_ink(&moved[0].2) as i64 - left_ink(&first[0].2) as i64;
+        check(&format!("imprimir: desplazar la impresión 10 mm ({shift} px a 24 ppp)"), (shift - 9).abs() <= 1, &mut r);
+        ps.offset_x = 0.0;
+        let (w, _, pm, _) = &first[0];
+        check("imprimir: aviso de tinta en el margen no imprimible", crate::print::ink_in_margin(pm, *w, 30.0 * crate::print::MM) && !crate::print::ink_in_margin(pm, *w, 0.0), &mut r);
+    }
+    // Masters pass their whole setup to their pages and every later change; a page changed by
+    // hand keeps its own.
+    {
+        let mut t = DocTab::new(crate::sample::sample_document(), None);
+        let id = t.doc.new_id();
+        let mut m = Page::new(id, "Z-Maestra", 400.0, 300.0);
+        m.margins = [20.0, 30.0, 40.0, 50.0];
+        m.columns = 3;
+        m.gutter = 9.0;
+        m.bg = Some(Rgba::rgb(250, 240, 200));
+        t.doc.masters.push(m);
+        let mi = t.doc.masters.len() - 1;
+        t.doc.pages[0].master = Some(mi);
+        t.doc.pages[0].own_setup = false;
+        t.touch();
+        let p = &t.doc.pages[0];
+        let takes = p.w == 400.0 && p.h == 300.0 && p.margins == [20.0, 30.0, 40.0, 50.0] && p.columns == 3 && p.gutter == 9.0 && p.bg == Some(Rgba::rgb(250, 240, 200));
+        t.doc.masters[mi].margins = [10.0; 4];
+        t.doc.masters[mi].w = 500.0;
+        t.touch();
+        let follows = t.doc.pages[0].margins == [10.0; 4] && t.doc.pages[0].w == 500.0;
+        t.doc.pages[0].w = 222.0;
+        t.doc.pages[0].keep_own_setup();
+        t.doc.masters[mi].w = 600.0;
+        t.touch();
+        let own = t.doc.pages[0].w == 222.0;
+        check("maestras: pasan toda su configuración a sus páginas y la siguen", takes && follows && own, &mut r);
+    }
+    // The box reaches the outline's outer edge (a centred 6 pt outline adds 3 pt), mitred star
+    // points included; resizing by the box keeps the outline's width and lands exactly where
+    // asked; the centre point moves with the selection.
+    {
+        let rect = |align: StrokeAlign| {
+            let mut st = StrokeStyle::solid(Rgba::BLACK, 6.0);
+            st.align = align;
+            Node::new(1, "r", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 50.0, r: 0.0, rc: None }, fill: Paint::None, stroke: st, xf: Xf::translate(10.0, 10.0), frame: false }))
+        };
+        let b = |a| rect(a).page_bounds().unwrap_or(kurbo::Rect::ZERO);
+        let boxes = b(StrokeAlign::Center) == kurbo::Rect::new(7.0, 7.0, 113.0, 63.0) && b(StrokeAlign::Outside) == kurbo::Rect::new(4.0, 4.0, 116.0, 66.0) && b(StrokeAlign::Inside) == kurbo::Rect::new(10.0, 10.0, 110.0, 60.0);
+        let mut n = rect(StrokeAlign::Center);
+        let (vb, gb) = (n.page_bounds().unwrap_or_default(), n.geom_page_bounds().unwrap_or_default());
+        let to = kurbo::Rect::new(0.0, 0.0, 212.0, 106.0);
+        crate::tools::resize_node(&mut n, crate::tools::outline_resize(gb, vb, to), true);
+        let after = n.page_bounds().unwrap_or_default();
+        let exact = (after.x0 - to.x0).abs() < 1e-6 && (after.x1 - to.x1).abs() < 1e-6 && (after.y0 - to.y0).abs() < 1e-6 && (after.y1 - to.y1).abs() < 1e-6;
+        let star = Geom::Polygon { w: 100.0, h: 100.0, sides: 5, star: true, inner: 0.4, round: 0.0, twist: 0.0 }.to_bez();
+        let sb = crate::strokes::stroke_bounds(&star, &StrokeStyle::solid(Rgba::BLACK, 6.0));
+        let tips = sb.y0 < kurbo::Shape::bounding_box(&star).y0 - 3.5;
+        check(&format!("caja con el contorno: centrado, exterior e interior; escalar llega justo ({:.2} × {:.2}); puntas de estrella", after.width(), after.height()), boxes && exact && tips, &mut r);
+        let mut t = DocTab::new(crate::sample::sample_document(), None);
+        let id = t.doc.pages[0].layers.iter().flat_map(|l| l.children.iter()).find(|c| matches!(c.kind, Kind::Shape(_))).map(|c| c.id);
+        if let Some(id) = id {
+            t.sel = vec![id];
+            let b0 = t.sel_bounds().unwrap_or_default();
+            t.set_pivot(kurbo::Point::new(b0.x0, b0.y0));
+            if let Some(n) = t.doc.get_mut(id) {
+                n.transform_by(Affine::translate((25.0, 0.0)));
+            }
+            let moved = t.pivot_point().map(|p| p.distance(kurbo::Point::new(b0.x0 + 25.0, b0.y0)) < 1e-6).unwrap_or(false);
+            t.sel = vec![];
+            check("punto central: se mueve con la selección", moved, &mut r);
+        }
+    }
+    // Nodes: a symmetric node's handles match, the start point moves to a node, the direction
+    // turns round.
+    {
+        use crate::palettes::{node_op, NodeOp};
+        let mut p = VPath { subs: vec![SubPath { nodes: vec![PNode::corner(0.0, 0.0), PNode::corner(100.0, 0.0), PNode::corner(100.0, 100.0), PNode::corner(0.0, 100.0)], closed: true }] };
+        node_op(&mut p, 0, Some(1), NodeOp::Symmetric);
+        let nd = p.subs[0].nodes[1];
+        let len = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let sym = nd.sym && nd.smooth && (len(nd.p, nd.cin) - len(nd.p, nd.cout)).abs() < 1e-9 && len(nd.p, nd.cin) > 1.0;
+        node_op(&mut p, 0, Some(2), NodeOp::SetStart);
+        let start = p.subs[0].nodes[0].p == [100.0, 100.0];
+        node_op(&mut p, 0, None, NodeOp::Reverse);
+        let back = p.subs[0].nodes[0].p == [100.0, 0.0] && p.subs[0].nodes[3].p == [100.0, 100.0];
+        check("nodos: simétrico, punto inicial y dirección invertida", sym && start && back, &mut r);
+    }
+    // Live shapes by their handles: one corner of a rectangle alone or all of them, a star's
+    // inner point (sharpness and turn) and the rounding of its corners.
+    {
+        use crate::tools::{drag_shape_handle, ShapeHandle};
+        let mut xf = Xf::translate(0.0, 0.0);
+        let mut g = Geom::Rect { w: 100.0, h: 60.0, r: 0.0, rc: None };
+        drag_shape_handle(&mut g, ShapeHandle::Corner(1), kurbo::Point::new(100.0, 0.0), kurbo::Point::new(80.0, 20.0), &[1], &mut xf);
+        let one = g.rect_radii() == Some([0.0, 20.0, 0.0, 0.0]);
+        drag_shape_handle(&mut g, ShapeHandle::Corner(0), kurbo::Point::new(0.0, 0.0), kurbo::Point::new(10.0, 10.0), &[], &mut xf);
+        let all = g.rect_radii() == Some([10.0; 4]);
+        let clamp = Geom::Rect { w: 100.0, h: 60.0, r: 90.0, rc: None }.rect_radii() == Some([30.0; 4]);
+        let mut s = Geom::Polygon { w: 100.0, h: 100.0, sides: 5, star: true, inner: 0.5, round: 0.0, twist: 0.0 };
+        let p1 = s.polygon_points()[1];
+        let c = kurbo::Point::new(50.0, 50.0);
+        drag_shape_handle(&mut s, ShapeHandle::Inner, p1, c + (p1 - c) * 0.6, &[], &mut xf);
+        let sharp = matches!(s, Geom::Polygon { inner, twist, .. } if (inner - 0.3).abs() < 1e-6 && twist == 0.0);
+        if let Geom::Polygon { round, .. } = &mut s {
+            *round = 0.25;
+        }
+        let curved = s.to_bez().elements().iter().any(|e| matches!(e, kurbo::PathEl::QuadTo(..)));
+        check("formas interactivas: una esquina o todas, nitidez de la estrella y redondeo", one && all && clamp && sharp && curved, &mut r);
+    }
+    // The person's own shapes: kept from the canvas in a 0..1 box with their proportions, drawn
+    // into any box, and saved with the settings.
+    {
+        let star = Node::new(5, "Estrella mía", Kind::Shape(ShapeData { geom: Geom::Polygon { w: 80.0, h: 40.0, sides: 5, star: true, inner: 0.5, round: 0.0, twist: 0.0 }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(30.0, 30.0), frame: false }));
+        let path = crate::shapelib::outline_of(&[&star]);
+        let kept = crate::shapelib::user_shape("Estrella mía", &path);
+        let ok_kept = kept.as_ref().map(|s| (s.aspect - 2.0).abs() < 0.2).unwrap_or(false);
+        let drawn = kept.as_ref().map(|s| {
+            let to = kurbo::Rect::new(10.0, 20.0, 210.0, 120.0);
+            let (g, xf) = crate::shapelib::shape_geom(s, to);
+            let b = xf.a().transform_rect_bbox(kurbo::Shape::bounding_box(&g.to_bez()));
+            (b.x0 - to.x0).abs() < 1e-6 && (b.x1 - to.x1).abs() < 1e-6 && (b.y1 - to.y1).abs() < 1e-6
+        }).unwrap_or(false);
+        let mut st = crate::app::Settings::default();
+        st.shape_libs.push(crate::shapelib::UserLibrary { name: "Mis formas".into(), shapes: kept.into_iter().collect() });
+        let json = serde_json::to_vec(&st);
+        if let Err(e) = &json { eprintln!("ajustes: {e}"); }
+        let back: Option<crate::app::Settings> = json.ok().and_then(|b| serde_json::from_slice(&b).map_err(|e| eprintln!("ajustes al leer: {e}")).ok());
+        // (Read back to the last digit or so: JSON numbers aren't always bit for bit.)
+        let saved = back.map(|b| b.shape_libs.len() == 1 && b.shape_libs[0].name == "Mis formas" && b.shape_libs[0].shapes.len() == 1 && (b.shape_libs[0].shapes[0].aspect - st.shape_libs[0].shapes[0].aspect).abs() < 1e-9 && b.shape_libs[0].shapes[0].path.subs.len() == st.shape_libs[0].shapes[0].path.subs.len()).unwrap_or(false);
+        let square = crate::shapelib::keep_aspect(kurbo::Point::ZERO, kurbo::Point::new(50.0, 10.0), 2.0, false);
+        check(&format!("mis formas: se guardan, se dibujan en cualquier caja y guardan sus proporciones con ⇧ ({ok_kept} {drawn} {saved})"), ok_kept && drawn && saved && (square.width() / square.height() - 2.0).abs() < 1e-9, &mut r);
+    }
+    // Snapping as chosen: onto a node, onto the grid, onto whole points, and only what's on.
+    {
+        let t = DocTab::new(crate::sample::sample_document(), None);
+        let all = crate::tools::SnapOpts::default();
+        let targets = crate::tools::snap_targets(&t, 0, &[], &all, false);
+        let node = targets.pts.first().copied();
+        let onto_node = node.map(|q| targets.point(q + kurbo::Vec2::new(0.6, -0.4), 2.0).0.distance(q) < 1e-9).unwrap_or(false);
+        let grid = crate::tools::SnapOpts { page: false, margins: false, guides: false, bounds: false, centers: false, nodes: false, ..all };
+        let g = crate::tools::snap_targets(&t, 0, &[], &grid, true);
+        let step = t.doc.look.grid_size;
+        let z = t.doc.pages[0].zero();
+        let near = kurbo::Point::new(z.x + step + 0.7, z.y + 2.0 * step - 0.6);
+        let onto_grid = g.point(near, 1.0).0.distance(kurbo::Point::new(z.x + step, z.y + 2.0 * step)) < 1e-9;
+        let whole = crate::tools::SnapOpts { pixels: true, grid: false, ..grid };
+        let w = crate::tools::snap_targets(&t, 0, &[], &whole, false);
+        let p = w.point(kurbo::Point::new(10.4, 20.6), 1.0).0;
+        let only_page = crate::tools::SnapOpts { page: true, ..grid };
+        let pg = crate::tools::snap_targets(&t, 0, &[], &only_page, false);
+        check(&format!("ajuste: a nodos, a la cuadrícula, a puntos enteros y solo a lo elegido ({} nodos)", targets.pts.len()), onto_node && onto_grid && p == kurbo::Point::new(10.0, 21.0) && pg.xs.len() == 3 && pg.pts.is_empty(), &mut r);
     }
     // Booleans.
     let a = crate::booleans::flatten(&kurbo::Shape::to_path(&kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), 0.1));
@@ -356,7 +781,7 @@ pub fn run() -> bool {
     check("el cuchillo abre una curva cerrada", tail.is_none() && opened, &mut r);
     let free = crate::tools::fit_freehand(&(0..40).map(|i| Point::new(i as f64 * 3.0, (i as f64 * 0.3).sin() * 20.0)).collect::<Vec<_>>(), 0.5);
     check("lápiz suaviza el trazo", free.subs.first().map(|s| s.nodes.len() >= 2 && s.nodes.len() < 40).unwrap_or(false), &mut r);
-    let mut rect = Node::new(9998, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 50.0, h: 40.0, r: 0.0 }, fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::translate(5.0, 5.0), frame: false }));
+    let mut rect = Node::new(9998, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 50.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::translate(5.0, 5.0), frame: false }));
     crate::tools::resize_node(&mut rect, Affine::translate((5.0, 5.0)) * Affine::scale(2.0) * Affine::translate((-5.0, -5.0)), true);
     check("escalar un rectángulo cambia su tamaño, no su trazo", matches!(&rect.kind, Kind::Shape(ShapeData { geom: Geom::Rect { w, .. }, stroke, .. }) if (*w - 100.0).abs() < 1e-6 && (stroke.width - 2.0).abs() < 1e-9), &mut r);
     let ok = r.iter().all(|l| l.starts_with('✓'));

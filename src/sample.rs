@@ -108,6 +108,8 @@ pub fn new_document(nd: &NewDoc) -> Document {
         swatches: default_swatches(),
         next_id: 1,
         start_number: 1,
+        look: GuideLook::default(),
+        library: StrokeLibrary::default(),
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();
@@ -168,7 +170,7 @@ pub fn picture_frame(doc: &mut Document, name: &str, x: f64, y: f64, w: f64, h: 
     let oy = y + (h - ph * s) / 2.0;
     let pid = doc.new_id();
     let pic = Node::new(pid, "Foto", Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(Affine::translate((ox, oy)) * Affine::scale(s)), source: None }));
-    let geom = if ellipse { Geom::Ellipse { w, h } } else { Geom::Rect { w, h, r: 0.0 } };
+    let geom = if ellipse { Geom::Ellipse { w, h } } else { Geom::Rect { w, h, r: 0.0, rc: None } };
     let mut f = shape_node(doc, name, geom, x, y, Paint::None, StrokeStyle::default());
     if let Kind::Shape(sd) = &mut f.kind {
         sd.frame = true;
@@ -201,7 +203,7 @@ pub fn sample_document() -> Document {
 
     // Master page: a running head and an automatic page number.
     {
-        let rule = shape_node(&mut doc, "Filete superior", Geom::Rect { w: inner_w, h: 1.2, r: 0.0 }, m, m - 14.0, Paint::Solid(Rgba::hex(0x5A22B8)), StrokeStyle::default());
+        let rule = shape_node(&mut doc, "Filete superior", Geom::Rect { w: inner_w, h: 1.2, r: 0.0, rc: None }, m, m - 14.0, Paint::Solid(Rgba::hex(0x5A22B8)), StrokeStyle::default());
         let head = para_of(&doc, "Pie de foto", "PressCraft · Revista de muestra");
         let (head_node, _) = text_node(&mut doc, "Cabecera", m, m - 30.0, inner_w * 0.6, 14.0, vec![head], 1);
         let mut num_p = para_of(&doc, "Pie de foto", "#");
@@ -219,7 +221,7 @@ pub fn sample_document() -> Document {
     let mut star = shape_node(
         &mut doc,
         "Estrella",
-        Geom::Polygon { w: 96.0, h: 96.0, sides: 12, star: true, inner: 0.78 },
+        Geom::Polygon { w: 96.0, h: 96.0, sides: 12, star: true, inner: 0.78, round: 0.0, twist: 0.0 },
         m + inner_w - 120.0,
         m + 24.0,
         Paint::Radial(Gradient { stops: vec![(0.0, Rgba::hex(0xFFE27A)), (1.0, Rgba::hex(0xF39200))], start: [0.5, 0.45], end: [1.0, 0.5] }),
@@ -311,7 +313,7 @@ pub fn sample_document() -> Document {
     let mut logo_bg = shape_node(
         &mut doc,
         "Logotipo",
-        Geom::Rect { w: 180.0, h: 180.0, r: 40.0 },
+        Geom::Rect { w: 180.0, h: 180.0, r: 40.0, rc: None },
         m + (inner_w - 180.0) / 2.0,
         m + 430.0,
         Paint::Linear(Gradient { stops: vec![(0.0, Rgba::hex(0xB595FF)), (1.0, Rgba::hex(0x5A22B8))], start: [1.0, 0.0], end: [0.0, 1.0] }),
@@ -324,9 +326,9 @@ pub fn sample_document() -> Document {
         p.subs.push(SubPath {
             nodes: vec![
                 PNode::corner(cx, 150.0),
-                PNode { p: [cx - 40.0, 70.0], cin: [cx - 44.0, 110.0], cout: [cx - 36.0, 44.0], smooth: true },
-                PNode { p: [cx, 24.0], cin: [cx - 22.0, 30.0], cout: [cx + 22.0, 30.0], smooth: true },
-                PNode { p: [cx + 40.0, 70.0], cin: [cx + 36.0, 44.0], cout: [cx + 44.0, 110.0], smooth: true },
+                PNode { p: [cx - 40.0, 70.0], cin: [cx - 44.0, 110.0], cout: [cx - 36.0, 44.0], smooth: true, sym: false },
+                PNode { p: [cx, 24.0], cin: [cx - 22.0, 30.0], cout: [cx + 22.0, 30.0], smooth: true, sym: false },
+                PNode { p: [cx + 40.0, 70.0], cin: [cx + 36.0, 44.0], cout: [cx + 44.0, 110.0], smooth: true, sym: false },
             ],
             closed: true,
         });

@@ -113,6 +113,11 @@ pub enum Action {
     DeletePage,
     MasterView,
     ApplyMaster(Option<usize>),
+    ApplyMasterAll(Option<usize>),
+    /// The page takes its master's setup (true) or keeps its own (false).
+    FollowMaster(bool),
+    EditMaster,
+    MasterFromPage,
     NewMaster,
     FirstPage,
     PrevPage,
@@ -211,14 +216,20 @@ pub enum Action {
     ToggleGuides,
     ToggleGrid,
     ToggleSnap,
+    /// One of the snapping options (tools::SnapOpts::NAMES).
+    SnapOpt(u8),
+    /// Keep the selected shapes in one of the person's shape libraries (None: a new one).
+    AddToShapes(Option<usize>),
     ToggleFrameEdges,
     /// Shows or hides the Layers sidebar (left).
     ToggleTools,
     /// Shows or hides the Tools sidebar (right).
     ToggleStudio,
-    /// Shows or hides the options of the tool in use under the tool grid (Pixelmator's Tool
-    /// Options).
-    ToggleToolOptions,
+    /// The top bar's drawer: shows or hides both side panels (options and layers) and fits the
+    /// page to the room left.
+    TogglePanels,
+    /// Hides the whole interface, leaving the document centred on the screen; Esc brings it back.
+    ToggleHideUi,
     /// Shows or hides the canvas's information overlay (page, zoom, pointer position).
     ToggleInfoBar,
     /// Shows or hides the tools bar (left).
@@ -255,6 +266,19 @@ pub(crate) fn a(label: &str, act: Action, key: Option<&'static str>) -> MItem {
 pub(crate) fn ck(label: &str, act: Action, key: Option<&'static str>, on: bool) -> MItem {
     MItem::Act { label: label.into(), act, key, checked: Some(on), enabled: true }
 }
+/// The snapping list (Visualización ▸ Ajuste, the magnet's chevron): on or off, then what
+/// snaps, as Inkscape and Affinity let you choose.
+pub(crate) fn snap_items(st: &crate::app::Settings) -> Vec<MItem> {
+    let mut v = vec![ck("Ajustar", Action::ToggleSnap, Some("Shift+Cmd+;"), st.snap), MItem::Sep];
+    for (i, (name, _)) in crate::tools::SnapOpts::NAMES.iter().enumerate() {
+        if i == 4 || i == 7 {
+            v.push(MItem::Sep);
+        }
+        v.push(ck(name, Action::SnapOpt(i as u8), None, st.snap_to.get(i)));
+    }
+    v
+}
+
 pub(crate) fn sub(label: &str, items: Vec<MItem>) -> MItem {
     MItem::Sub { label: label.into(), items }
 }
@@ -350,9 +374,15 @@ impl App {
                         ],
                     ),
                     sub("Páginas maestras", {
-                        let mut v = vec![ck("Editar páginas maestras", A::MasterView, None, tab.map(|t| t.masters_view).unwrap_or(false)), a("Nueva página maestra", A::NewMaster, None), S(), a("Aplicar [Ninguna]", A::ApplyMaster(None), None)];
+                        let mut v = vec![ck("Editar páginas maestras", A::MasterView, None, tab.map(|t| t.masters_view).unwrap_or(false)), a("Nueva página maestra", A::NewMaster, None), a("Nueva maestra desde esta página", A::MasterFromPage, None), a("Editar la maestra de esta página", A::EditMaster, None), S(), a("Aplicar [Ninguna]", A::ApplyMaster(None), None)];
                         for (i, m) in masters.iter().enumerate() {
                             v.push(a(&format!("Aplicar «{m}»"), A::ApplyMaster(Some(i)), None));
+                        }
+                        if !masters.is_empty() {
+                            v.push(S());
+                            for (i, m) in masters.iter().enumerate() {
+                                v.push(a(&format!("Aplicar «{m}» a todas las páginas"), A::ApplyMasterAll(Some(i)), None));
+                            }
                         }
                         v
                     }),
@@ -546,16 +576,16 @@ impl App {
                     ck("Reglas", A::ToggleRulers, Some("Cmd+R"), st.rulers),
                     ck("Guías, márgenes y columnas", A::ToggleGuides, Some("Cmd+;"), st.guides),
                     ck("Cuadrícula", A::ToggleGrid, Some("Cmd+'"), st.grid),
-                    ck("Ajustar a guías y objetos", A::ToggleSnap, Some("Shift+Cmd+;"), st.snap),
+                    sub("Ajuste", snap_items(st)),
                     ck("Bordes de marco", A::ToggleFrameEdges, Some("Ctrl+Cmd+H"), st.frame_edges),
                     S(),
                     // The bars and panels, as the top bar's chevron lists them.
                     ck("Barra de herramientas", A::ToggleToolsBar, Some("Ctrl+Cmd+T"), st.tools_bar),
+                    ck("Opciones de herramientas", A::ToggleStudio, Some("Ctrl+Cmd+O"), st.right_open),
                     ck("Capas", A::ToggleTools, Some("Ctrl+Cmd+S"), st.left_open),
-                    ck("Opciones y paneles", A::ToggleStudio, Some("Ctrl+Cmd+O"), st.right_open),
-                    ck("Opciones de herramientas", A::ToggleToolOptions, None, st.tool_options),
                     ck("Barra de información", A::ToggleInfoBar, None, st.info_bar),
                     ck("Información emergente", A::ToggleTooltips, None, st.tooltips),
+                    a("Ocultar la interfaz (Tab; Esc la muestra)", A::ToggleHideUi, None),
                     S(),
                     sub("Apariencia", vec![ck("Según el sistema", A::Appearance(None), None, st.dark.is_none()), ck("Clara", A::Appearance(Some(false)), None, st.dark == Some(false)), ck("Oscura", A::Appearance(Some(true)), None, st.dark == Some(true))]),
                     S(),
@@ -622,7 +652,12 @@ impl App {
     /// single-key ones (tools, delete, nudge, brush size, Tab for panels).
     pub fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some() {
+            self.tab_keys.clear();
             return;
+        }
+        // Tab and Shift+Tab, taken from the input in raw_input_hook.
+        for shift in std::mem::take(&mut self.tab_keys) {
+            self.action(if shift { Action::TogglePanels } else { Action::ToggleHideUi }, ctx);
         }
         let native = cfg!(target_os = "macos") && self.has_native_menu();
         if !native {
@@ -657,6 +692,9 @@ impl App {
                 continue;
             }
             match key {
+                // Esc brings the hidden interface back before doing anything else (Tab, which
+                // hides it, is handled above).
+                K::Escape if self.hide_ui => self.action(Action::ToggleHideUi, ctx),
                 K::Escape => {
                     if self.threading.take().is_some() {
                         self.hint.clear();
@@ -680,17 +718,24 @@ impl App {
                     }
                 }
                 K::Backspace | K::Delete => {
-                    if let (crate::tools::Tool::Node, Some((id, si, ni))) = (self.tool(), self.node_sel) {
+                    if let (crate::tools::Tool::Node, Some((id, _, _))) = (self.tool(), self.node_sel) {
+                        // Every node chosen goes (from the last, so the others keep their place).
+                        let mut chosen = self.nodes_chosen(id);
+                        chosen.sort();
+                        chosen.reverse();
                         self.edit("Eliminar nodo", |t| {
                             if let Some(crate::model::Node { kind: crate::model::Kind::Shape(crate::model::ShapeData { geom: crate::model::Geom::Path(p), .. }), .. }) = t.doc.get_mut(id) {
-                                if let Some(s) = p.subs.get_mut(si) {
-                                    if ni < s.nodes.len() && s.nodes.len() > 2 {
-                                        s.nodes.remove(ni);
+                                for (si, ni) in chosen {
+                                    if let Some(s) = p.subs.get_mut(si) {
+                                        if ni < s.nodes.len() && s.nodes.len() > 2 {
+                                            s.nodes.remove(ni);
+                                        }
                                     }
                                 }
                             }
                         });
                         self.node_sel = None;
+                        self.node_more.clear();
                     } else if self.tab().map(|t| t.psel.is_some() && t.active_pixel().is_some()).unwrap_or(false) {
                         self.clear_pixels_in_selection();
                     } else {
@@ -706,11 +751,6 @@ impl App {
                         _ => (0.0, step),
                     };
                     self.nudge(d.0, d.1);
-                }
-                K::Tab => {
-                    let both = self.settings.left_open && self.settings.right_open;
-                    self.settings.left_open = !both;
-                    self.settings.right_open = !both;
                 }
                 K::OpenBracket => self.brush.size = (self.brush.size / 1.15).max(1.0),
                 K::CloseBracket => self.brush.size = (self.brush.size * 1.15).min(2500.0),
@@ -875,6 +915,7 @@ pub fn pretty_key(k: &str) -> String {
     s.push_str(match key {
         "Enter" => "↩",
         "Backspace" => "⌫",
+        "Tab" => "⇥",
         _ => key,
     });
     s

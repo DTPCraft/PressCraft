@@ -19,7 +19,142 @@ fn fx_points(n: &Node, kind: u8) -> Vec<[f64; 2]> {
     }
 }
 
+/// The selected variable-width line as the canvas follows it: the line flattened in page points
+/// with the length run at each of its points, the stroke's width there (page points) and its
+/// width points.
+pub(crate) struct WidthGeo {
+    pub node: u64,
+    pub page: usize,
+    poly: Vec<Point>,
+    acc: Vec<f64>,
+    pub width: f64,
+    pub points: Vec<WidthPoint>,
+}
+
+impl WidthGeo {
+    /// Where along the line `t` (0..1) falls, and the line's normal there.
+    pub fn at(&self, t: f64) -> (Point, Vec2) {
+        let total = self.acc.last().copied().unwrap_or(0.0).max(1e-9);
+        let s = t.clamp(0.0, 1.0) * total;
+        let i = self.acc.iter().position(|a| *a >= s).unwrap_or(self.acc.len() - 1).max(1).min(self.poly.len() - 1);
+        let (a, b) = (self.poly[i - 1], self.poly[i]);
+        let seg = (self.acc[i] - self.acc[i - 1]).max(1e-9);
+        let u = ((s - self.acc[i - 1]) / seg).clamp(0.0, 1.0);
+        let d = b - a;
+        let d = if d.hypot() < 1e-9 { Vec2::new(1.0, 0.0) } else { d.normalize() };
+        (a + (b - a) * u, Vec2::new(-d.y, d.x))
+    }
+    /// The two handles of width point `i` (at the line's edges there).
+    pub fn handles(&self, i: usize) -> Option<(Point, Point)> {
+        let q = self.points.get(i)?;
+        let (p, n) = self.at(q.t);
+        let hw = (q.w * self.width / 2.0).max(1e-3);
+        Some((p + n * hw, p - n * hw))
+    }
+    /// The point of the line nearest to `p`: its position along the line (0..1) and how far.
+    pub fn nearest(&self, p: Point) -> (f64, f64) {
+        let total = self.acc.last().copied().unwrap_or(0.0).max(1e-9);
+        let mut best = (0.0, f64::MAX);
+        for i in 1..self.poly.len() {
+            let (a, b) = (self.poly[i - 1], self.poly[i]);
+            let ab = b - a;
+            let len2 = ab.hypot2().max(1e-12);
+            let u = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+            let q = a + ab * u;
+            let d = q.distance(p);
+            if d < best.1 {
+                best = ((self.acc[i - 1] + (self.acc[i] - self.acc[i - 1]) * u) / total, d);
+            }
+        }
+        best
+    }
+}
+
 impl App {
+    /// The selected line with a variable width, ready to be edited on the canvas.
+    pub(crate) fn width_geometry(&self) -> Option<WidthGeo> {
+        let tab = self.tab()?;
+        let n = tab.first_selected()?;
+        let Kind::Shape(s) = &n.kind else { return None };
+        let points = s.stroke.width_points()?;
+        let page = tab.page_of(n.id)?;
+        let xf = s.xf.a();
+        let path = xf * s.geom.to_bez();
+        let mut poly: Vec<Point> = vec![];
+        let mut started = false;
+        kurbo::flatten(path.elements().iter().copied(), 0.25 / tab.zoom.max(0.01), |el| match el {
+            kurbo::PathEl::MoveTo(p) if !started => {
+                poly.push(p);
+                started = true;
+            }
+            kurbo::PathEl::LineTo(p) if poly.len() < 100_000 && !poly.is_empty() => {
+                if poly.last().map(|q| q.distance(p) > 1e-9).unwrap_or(true) {
+                    poly.push(p);
+                }
+            }
+            kurbo::PathEl::ClosePath => {
+                if let Some(f) = poly.first().copied() {
+                    poly.push(f);
+                }
+                started = true;
+            }
+            kurbo::PathEl::MoveTo(_) => poly.push(Point::new(f64::NAN, f64::NAN)),
+            _ => {}
+        });
+        // Only the first sub-path (as the outline counts its length).
+        if let Some(cut) = poly.iter().position(|p| p.x.is_nan()) {
+            poly.truncate(cut);
+        }
+        if poly.len() < 2 {
+            return None;
+        }
+        let mut acc = vec![0.0];
+        for i in 1..poly.len() {
+            acc.push(acc[i - 1] + poly[i].distance(poly[i - 1]));
+        }
+        let width = s.stroke.width * xf.determinant().abs().sqrt();
+        Some(WidthGeo { node: n.id, page, poly, acc, width, points })
+    }
+
+    /// The width point whose handle is within 8 points of the pointer on the screen.
+    pub(crate) fn width_handle_at(&self, pos: Pos2) -> Option<(WidthGeo, usize)> {
+        let g = self.width_geometry()?;
+        let tab = self.tab()?;
+        let a = xf_to_screen(tab, self.canvas_rect, g.page);
+        let hit = (0..g.points.len()).find(|i| g.handles(*i).map(|(h1, h2)| pt(a * h1).distance(pos) <= 8.0 || pt(a * h2).distance(pos) <= 8.0).unwrap_or(false))?;
+        Some((g, hit))
+    }
+
+    /// Writes the width points of a line (in order unless `keep_order` while one is dragged).
+    fn set_width_points(&mut self, node: u64, pts: Vec<WidthPoint>, keep_order: bool) {
+        if let Some(t) = self.tab_mut() {
+            if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(node) {
+                let mut pts = pts;
+                if !keep_order {
+                    pts.sort_by(|a, b| a.t.total_cmp(&b.t));
+                }
+                s.stroke.widths = pts;
+                s.stroke.profile = None;
+            }
+            t.touch();
+        }
+    }
+
+    /// Double click with the Outline tool on a width handle: the point goes (two stay).
+    pub(crate) fn remove_width_point_at(&mut self, pos: Pos2) -> bool {
+        let Some((g, i)) = self.width_handle_at(pos) else { return false };
+        if g.points.len() <= 2 {
+            return true;
+        }
+        let mut pts = g.points.clone();
+        pts.remove(i);
+        if let Some(t) = self.tab_mut() {
+            t.snapshot("Quitar punto de grosor");
+        }
+        self.set_width_points(g.node, pts, false);
+        true
+    }
+
     /// The top-level object under a point of page `page`.
     fn object_at(&self, page: usize, p: Point, tol: f64) -> Option<u64> {
         let tab = self.tab()?;
@@ -27,7 +162,7 @@ impl App {
     }
 
     /// Where an envelope (0) or perspective (1) handle of the selected object is, in page units.
-    fn fx_handles(&self, kind: u8) -> Vec<(u64, usize, Point)> {
+    pub(crate) fn fx_handles(&self, kind: u8) -> Vec<(u64, usize, Point)> {
         let Some(tab) = self.tab() else { return vec![] };
         let Some(n) = tab.first_selected() else { return vec![] };
         let Some((bx, own)) = crate::render::node_frame(n) else { return vec![] };
@@ -107,6 +242,26 @@ impl App {
                 true
             }
             Tool::Outline => {
+                // A variable-width line's points on the canvas: drag one to move it along the
+                // line and change the width there; ⌥ click on the line adds one.
+                let screen = crate::canvas::page_to_screen(&self.docs[ai], self.canvas_rect, page, p);
+                if let Some((g, i)) = self.width_handle_at(screen) {
+                    self.docs[ai].snapshot("Punto de grosor");
+                    self.drag = Drag::Width { node: g.node, idx: i };
+                    return true;
+                }
+                if mods.alt {
+                    if let Some(g) = self.width_geometry().filter(|g| g.page == page) {
+                        let (t, d) = g.nearest(p);
+                        if d * zoom <= 8.0 + g.width * zoom / 2.0 {
+                            let mut pts = g.points.clone();
+                            pts.push(WidthPoint::new(t, width_at(&g.points, t)));
+                            self.docs[ai].snapshot("Añadir punto de grosor");
+                            self.set_width_points(g.node, pts, false);
+                            return true;
+                        }
+                    }
+                }
                 if let Some(id) = self.object_at(page, p, tol) {
                     let st = if self.stroke.visible() { self.stroke.clone() } else { StrokeStyle::solid(Rgba::BLACK, 1.0) };
                     self.edit("Contorno", |t| {
@@ -169,6 +324,21 @@ impl App {
     pub fn drag_extra(&mut self, pos: Pos2, mods: egui::Modifiers) -> bool {
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         let handled = match &mut drag {
+            Drag::Width { node, idx } => {
+                // Along the line: where it is nearest; away from it: half the new width.
+                let (node, idx) = (*node, *idx);
+                if let Some(g) = self.width_geometry().filter(|g| g.node == node) {
+                    let p = self.to_page(g.page, pos);
+                    let (t, d) = g.nearest(p);
+                    let mut pts = g.points.clone();
+                    if let Some(q) = pts.get_mut(idx) {
+                        q.t = t;
+                        q.w = (2.0 * d / g.width.max(1e-6)).clamp(0.0, crate::widths::MAX_W);
+                    }
+                    self.set_width_points(node, pts, true);
+                }
+                true
+            }
             Drag::ThreePt { page, p1, phase2: false, .. } => {
                 *p1 = self.to_page(*page, pos);
                 true
@@ -226,6 +396,7 @@ impl App {
                     if let Some(pg) = t.pages_mut().get_mut(page) {
                         pg.w = w.max(8.0);
                         pg.h = h.max(8.0);
+                        pg.keep_own_setup();
                     }
                     t.touch();
                 }
@@ -241,6 +412,14 @@ impl App {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         let ai = self.active;
         match drag {
+            // The dragged width point takes its place in order along the line.
+            Drag::Width { node, .. } => {
+                if let Some(g) = self.width_geometry().filter(|g| g.node == node) {
+                    let pts = g.points.clone();
+                    self.set_width_points(node, pts, false);
+                }
+                true
+            }
             Drag::ThreePt { page, tool, p0, p1, phase2: false, .. } => {
                 let zoom = self.docs[ai].zoom;
                 if p0.distance(p1) > 3.0 / zoom {
@@ -321,7 +500,7 @@ impl App {
         let ang = d.y.atan2(d.x);
         let xf = Affine::translate(p0.to_vec2()) * Affine::rotate(ang) * if h < 0.0 { Affine::translate((0.0, h)) } else { Affine::IDENTITY };
         let (fill, stroke) = (self.fill.clone(), self.stroke.clone());
-        let geom = if tool == Tool::Rect3 { Geom::Rect { w, h: h.abs(), r: self.shape_opts.radius } } else { Geom::Ellipse { w, h: h.abs() } };
+        let geom = if tool == Tool::Rect3 { Geom::Rect { w, h: h.abs(), r: self.shape_opts.radius, rc: None } } else { Geom::Ellipse { w, h: h.abs() } };
         let name = if tool == Tool::Rect3 { "Rectángulo" } else { "Elipse" };
         let tab = &mut self.docs[self.active];
         tab.snapshot(crate::tools::info(tool).name);
@@ -374,6 +553,26 @@ impl App {
             painter.rect_filled(r, 2.0, if on { accent } else { Color32::WHITE });
             painter.rect_stroke(r, 2.0, Stroke::new(1.2, accent), egui::StrokeKind::Inside);
         };
+        // The Outline tool shows a variable-width line's points: a bar across the line with a
+        // round handle at each edge.
+        if self.tool() == Tool::Outline {
+            if let Some(g) = self.width_geometry() {
+                let a = xf_to_screen(tab, view, g.page);
+                let dragged = if let Drag::Width { idx, .. } = &self.drag { Some(*idx) } else { None };
+                for i in 0..g.points.len() {
+                    if let Some((h1, h2)) = g.handles(i) {
+                        let (s1, s2) = (pt(a * h1), pt(a * h2));
+                        painter.line_segment([s1, s2], Stroke::new(1.0, accent));
+                        let on = dragged == Some(i);
+                        for s in [s1, s2] {
+                            painter.circle(s, if on { 5.0 } else { 4.0 }, if on { accent } else { Color32::WHITE }, Stroke::new(1.2, accent));
+                        }
+                        let (c, _) = g.at(g.points[i].t);
+                        painter.circle_filled(pt(a * c), 2.0, accent);
+                    }
+                }
+            }
+        }
         match &self.drag {
             Drag::ThreePt { page, p0, p1, h, phase2, .. } => {
                 let a = xf_to_screen(tab, view, *page);

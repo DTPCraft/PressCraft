@@ -1,13 +1,14 @@
 //! PressCraft: illustration, page layout and photo editing in one app — the modes Draw, Form and
 //! Pixel share one document (Trace, Graph and Chart are being prepared); PDF is its own file
-//! format; the window follows Pixelmator Pro (layers on the left, tools and their options on the
-//! right), in the FontCraft family's look. The whole app is this library: the desktop program
-//! (main.rs), the Android package (mobile/) and the iOS and iPadOS app call it.
+//! format; the window follows Pixelmator Pro (the tools bar and the tool's options on the left,
+//! layers on the right), in the FontCraft family's look. The whole app is this library: the
+//! desktop program (main.rs), the Android package (mobile/) and the iOS and iPadOS app call it.
 //!
 //! `--screenshot <file.png>` opens the window without taking focus, draws about 120 frames,
 //! saves the window's picture and quits (the automatic checks use it). `--studio draw|form|pixel`
 //! opens a sample in that mode instead of the start window. `--selftest` checks the engines
-//! without a window.
+//! without a window. `--version` prints the version; `--write-icons <folder>` writes the app's
+//! icon at every size the installers need (packaging/).
 
 mod actions;
 mod app;
@@ -18,6 +19,7 @@ mod dialogs_ui;
 mod dialogs_ui2;
 mod export;
 mod fileio;
+mod forms;
 mod filters;
 mod icons;
 mod interact;
@@ -31,6 +33,8 @@ mod paints;
 mod palettes;
 mod panels;
 mod print;
+mod print_preview;
+mod print_ui;
 mod raster;
 mod render;
 mod sample;
@@ -43,9 +47,13 @@ mod studio2;
 mod tables;
 mod text;
 mod textedit;
+mod shapes2;
+mod shapelib;
 mod theme;
 mod toolstrip;
 mod tools;
+mod tooltest;
+mod widths;
 mod topbar;
 mod vfx;
 
@@ -57,6 +65,21 @@ pub fn run() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(if selftest::run() { 0 } else { 1 });
+    }
+    if args.iter().any(|a| a == "--version") {
+        println!("PressCraft {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
+    }
+    // The installers' icons, drawn from the app's own icon (packaging/ calls it).
+    if let Some(i) = args.iter().position(|a| a == "--write-icons") {
+        let dir = args.get(i + 1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        match icons::write_app_icons(&dir) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("no se pudieron escribir los iconos: {e}");
+                std::process::exit(1);
+            }
+        }
     }
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // Documents given on the command line (or by the Finder) open at start.
@@ -79,6 +102,8 @@ pub fn run() -> eframe::Result<()> {
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([900.0, 600.0])
         .with_title("PressCraft")
+        // On Linux, the name of the menu entry (presscraft.desktop) that the dock shows for it.
+        .with_app_id("presscraft")
         .with_icon(std::sync::Arc::new(icons::window_icon()))
         .with_drag_and_drop(true);
     // macOS: the top bar lives in the title bar (Pixelmator Pro's unified look).
@@ -86,10 +111,27 @@ pub fn run() -> eframe::Result<()> {
     {
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     }
+    // The test of every tool (PRESSCRAFT_TEST=alltools) also opens quietly and always ends.
+    let tool_test = std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("alltools");
+    if tool_test && screenshot.is_none() {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(900));
+            eprintln!("alltools: no terminó en 15 minutos (¿pantalla apagada o bloqueada?)");
+            std::process::exit(2);
+        });
+        viewport = viewport.with_active(false);
+    }
     // --screenshot: the window opens without taking focus, so a check never gets in the way of
     // what the person is doing; on Windows also behind other windows (a covered window still
     // draws there; on macOS and Linux it may stop drawing, so it isn't lowered).
     if screenshot.is_some() {
+        // A window nobody can see (the display asleep, the screen locked) may never draw, and the
+        // picture's own time limit only runs while it draws: this one always ends the run.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(150));
+            eprintln!("screenshot: la ventana no se dibujó en 150 s (¿pantalla apagada o bloqueada?)");
+            std::process::exit(2);
+        });
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
         {
@@ -107,12 +149,32 @@ pub fn run() -> eframe::Result<()> {
             }));
         }
     }
+    #[cfg(target_os = "ios")]
+    mobile_graphics(&mut options.wgpu_options);
     eframe::run_native("PressCraft", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, screenshot, open)))))
 }
 
 /// Android: the activity's entry point (the `mobile` package builds it into the APK).
 #[cfg(target_os = "android")]
 pub fn run_android(app: winit::platform::android::activity::AndroidApp) -> eframe::Result<()> {
-    let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
+    let mut options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
+    mobile_graphics(&mut options.wgpu_options);
     eframe::run_native("PressCraft", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, None, vec![])))))
+}
+
+/// Phones and tablets ask the graphics chip only for what PressCraft needs, at the screen's own
+/// resolution: some iPhones and iPads (and the iOS simulator) can't give egui's desktop defaults,
+/// and without this the app closed itself as soon as it started.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn mobile_graphics(cfg: &mut eframe::WgpuConfiguration) {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+    cfg.wgpu_setup = WgpuSetup::CreateNew(WgpuSetupCreateNew {
+        device_descriptor: std::sync::Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
+            label: Some("PressCraft"),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }),
+        ..WgpuSetupCreateNew::without_display_handle()
+    });
 }

@@ -9,8 +9,18 @@ use crate::app::{App, Persona};
 use crate::studio::*;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Vec2};
 
-pub const LEFT_W: f32 = 236.0;
-pub const RIGHT_W: f32 = 300.0;
+/// The gap left everywhere between the window's edges, the top bar, the tools bar and the cards
+/// (Pixelmator Pro's): the canvas shows through it, so the cards seem to float on it, and the
+/// page is fitted to the room between them.
+pub const GAP: f32 = 10.0;
+/// The options card and the Layers card are the same width, as Pixelmator Pro's two sidebars.
+pub const CARD_W: f32 = 272.0;
+
+/// The width of the sidebar holding a card: the card, the gap towards the canvas and, when
+/// nothing else sits between it and the window's edge, the gap at that edge too.
+pub fn side_w(edge_gap: bool) -> f32 {
+    CARD_W + GAP + if edge_gap { GAP } else { 0.0 }
+}
 
 /// The palettes that open from the Tools sidebar's strip, per mode.
 pub fn palettes(p: Persona) -> Vec<u8> {
@@ -52,7 +62,9 @@ impl App {
     /// The Layers sidebar (left).
     pub fn layers_sidebar(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        let full = ui.max_rect().shrink2(Vec2::new(4.0, 8.0));
+        // The card keeps the gap to the canvas on its left and to the window's edge on its right.
+        let m = ui.max_rect();
+        let full = Rect::from_min_max(egui::pos2(m.right() - GAP - CARD_W, m.top() + GAP), egui::pos2(m.right() - GAP, m.bottom() - GAP));
         crate::theme::paint_card(ui, full, &pal);
         let full = full.shrink2(Vec2::new(2.0, 2.0));
         let form = self.persona == Persona::Layout;
@@ -67,13 +79,15 @@ impl App {
             ui.painter().text(full.min + Vec2::new(14.0, 20.0), Align2::LEFT_CENTER, "Capas", crate::theme::semibold(13.0), pal.ink);
         }
         let body = Rect::from_min_max(full.min + Vec2::new(8.0, 40.0), full.max - Vec2::new(8.0, 8.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            if tab == 1 {
-                self.pages_panel(ui);
-            } else {
-                egui::ScrollArea::vertical().id_salt("layers-side").auto_shrink(false).show(ui, |ui| self.panel(ui, P_LAYERS));
-            }
-        });
+        // A child that can't widen the panel: on the right side, wider content would push the
+        // panel past the window's edge.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        child.set_clip_rect(body.intersect(ui.clip_rect()));
+        if tab == 1 {
+            self.pages_panel(&mut child);
+        } else {
+            egui::ScrollArea::vertical().id_salt("layers-side").auto_shrink(false).show(&mut child, |ui| self.panel(ui, P_LAYERS));
+        }
     }
 
     /// The options sidebar (right): the options of the tool in use and of the selection — they
@@ -81,7 +95,10 @@ impl App {
     /// strip at the bottom.
     pub fn options_sidebar(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        let card = ui.max_rect().shrink2(Vec2::new(4.0, 8.0));
+        // The card keeps the gap to the canvas on its right (the tools bar's own gap, or the
+        // window's, is on its left).
+        let m = ui.max_rect();
+        let card = Rect::from_min_max(egui::pos2(m.right() - GAP - CARD_W, m.top() + GAP), egui::pos2(m.right() - GAP, m.bottom() - GAP));
         crate::theme::paint_card(ui, card, &pal);
         let full = card.shrink2(Vec2::new(2.0, 2.0));
         let y = full.top() + 2.0;
@@ -97,26 +114,30 @@ impl App {
             egui::ScrollArea::vertical().id_salt(("tool-options", self.persona.idx())).auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                 // Visualización ▸ Opciones de herramientas hides them, leaving the grid compact.
-                if self.settings.tool_options {
+                {
                     self.panel_properties(ui);
                 }
+                // The palettes kept here, each in a card as wide as the others.
                 for id in &docked {
-                    ui.add_space(8.0);
-                    let (name, icon) = panel_name(*id);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-                    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.line));
-                    crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 8.0, r.center().y + 2.0), Vec2::splat(13.0)), pal.muted);
-                    ui.painter().text(egui::pos2(r.left() + 20.0, r.center().y + 2.0), Align2::LEFT_CENTER, name, crate::theme::semibold(12.0), if focus == Some(*id) { pal.accent } else { pal.ink });
-                    let pin = Rect::from_center_size(egui::pos2(r.right() - 10.0, r.center().y + 2.0), Vec2::splat(18.0));
-                    let pr = ui.interact(pin, ui.id().with(("unpin", *id)), Sense::click()).on_hover_text("Quitar de la barra lateral");
-                    crate::icons::paint(ui, "pin-off", pin.shrink(3.0), if pr.hovered() { pal.ink } else { pal.accent });
-                    if pr.clicked() {
-                        self.toggle_dock(*id);
-                    }
-                    if focus == Some(*id) {
-                        ui.scroll_to_rect(r, Some(egui::Align::TOP));
-                    }
-                    self.panel(ui, *id);
+                    ui.add_space(3.0);
+                    crate::theme::section_frame(&pal).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (name, icon) = panel_name(*id);
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+                        crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 7.0, r.center().y), Vec2::splat(13.0)), pal.muted);
+                        ui.painter().text(egui::pos2(r.left() + 19.0, r.center().y), Align2::LEFT_CENTER, name, crate::theme::semibold(12.0), if focus == Some(*id) { pal.accent } else { pal.ink });
+                        let pin = Rect::from_center_size(egui::pos2(r.right() - 8.0, r.center().y), Vec2::splat(18.0));
+                        let pr = ui.interact(pin, ui.id().with(("unpin", *id)), Sense::click()).on_hover_text("Quitar de la barra lateral");
+                        crate::icons::paint(ui, "pin-off", pin.shrink(3.0), if pr.hovered() { pal.ink } else { pal.accent });
+                        if pr.clicked() {
+                            self.toggle_dock(*id);
+                        }
+                        if focus == Some(*id) {
+                            ui.scroll_to_rect(r, Some(egui::Align::TOP));
+                        }
+                        ui.add_space(5.0);
+                        self.panel(ui, *id);
+                    });
                 }
             });
         });
@@ -176,8 +197,15 @@ impl App {
             return;
         }
         let pal = self.pal;
-        let size = Vec2::new(RIGHT_W - 20.0, 460.0_f32.min(ctx.content_rect().height() - 120.0).max(240.0));
-        let pos = egui::pos2(self.rail_rect.left() - size.x - 10.0, (self.rail_rect.bottom() - size.y).max(60.0));
+        // As wide as the sidebars' cards and as tall as its content (measured in the last frame),
+        // up to the window's height: the whole palette shows, without scrolling when it fits.
+        let fit_key = egui::Id::new(("spring-content", id));
+        let content_h = ctx.data(|d| d.get_temp::<f32>(fit_key)).unwrap_or(420.0);
+        let size = Vec2::new(CARD_W, (content_h + 44.0).min(ctx.content_rect().height() - 80.0).max(160.0));
+        // The options card is on the left: its palettes spring open to its right, over the canvas.
+        let right_side = self.rail_rect.center().x > ctx.content_rect().center().x;
+        let x = if right_side { self.rail_rect.left() - size.x - 10.0 } else { self.rail_rect.right() + 10.0 };
+        let pos = egui::pos2(x, (self.rail_rect.bottom() - size.y).max(60.0));
         let mut pin = false;
         let area = egui::Area::new(egui::Id::new("spring-palette")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             let card = Rect::from_min_size(ui.max_rect().min, size);
@@ -195,10 +223,15 @@ impl App {
             pin = presp.clicked();
             let body = Rect::from_min_max(egui::pos2(card.left() + 10.0, card.top() + 34.0), egui::pos2(card.right() - 10.0, card.bottom() - 8.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                egui::ScrollArea::vertical().id_salt(("spring", id)).auto_shrink(false).show(ui, |ui| {
+                let out = egui::ScrollArea::vertical().id_salt(("spring", id)).auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                     self.panel(ui, id);
                 });
+                let h = out.content_size.y;
+                if (h - content_h).abs() > 1.0 {
+                    ui.data_mut(|d| d.insert_temp(fit_key, h));
+                    ui.ctx().request_repaint();
+                }
             });
             ui.allocate_rect(card, Sense::hover());
         });

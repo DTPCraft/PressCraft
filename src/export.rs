@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn ctx<'a>(tab: &'a DocTab, fonts: &'a FontDb) -> crate::render::Ctx<'a> {
-    crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) }
+    crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None }
 }
 
 fn page_image(tab: &DocTab, fonts: &FontDb, i: usize, dpi: f64, transparent: bool) -> Option<tiny_skia::Pixmap> {

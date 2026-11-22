@@ -18,8 +18,8 @@ pub const CELL: f32 = 34.0;
 const SEP: f32 = 10.0;
 /// Inside the card.
 const PAD: f32 = 6.0;
-/// Between the card and the window's edge.
-const MARGIN: f32 = 8.0;
+/// Between the card and the window's edge, the top bar and the next card (the sidebars' gap).
+const MARGIN: f32 = crate::sidebar::GAP;
 /// The colour chips at the bottom.
 const CHIPS_H: f32 = 60.0;
 
@@ -145,6 +145,42 @@ fn shape_about(k: ShapeKind) -> &'static str {
         ShapeKind::FlowDelay => "Diagrama: una espera o retraso",
         ShapeKind::FlowManualOp => "Diagrama: una operación manual",
         ShapeKind::FlowDisplay => "Diagrama: información en pantalla",
+        ShapeKind::RightTriangle => "Triángulo con un ángulo recto",
+        ShapeKind::Parallelogram => "Paralelogramo de inclinación ajustable",
+        ShapeKind::Semicircle => "Medio círculo",
+        ShapeKind::QuarterCircle => "Un cuarto de círculo",
+        ShapeKind::Segment => "Segmento de círculo cortado por una cuerda",
+        ShapeKind::Arc => "Arco grueso de ángulo ajustable",
+        ShapeKind::Tear => "Lágrima o gota",
+        ShapeKind::Leaf => "Hoja de dos curvas",
+        ShapeKind::Frame => "Marco rectangular de grosor ajustable",
+        ShapeKind::Corner => "Esquina en L de grosor ajustable",
+        ShapeKind::RoundCorner => "Esquina curva (un cuarto de anillo)",
+        ShapeKind::XMark => "Aspa (×) de grosor ajustable",
+        ShapeKind::Check => "Marca de visto (✓)",
+        ShapeKind::Cylinder => "Cilindro con su borde superior",
+        ShapeKind::Cube => "Cubo en perspectiva isométrica",
+        ShapeKind::DoubleStar => "Estrella de puntas largas y cortas",
+        ShapeKind::SquareStar => "Estrella de puntas cuadradas",
+        ShapeKind::Seal => "Sello de borde ondulado",
+        ShapeKind::Sun => "Sol con sus rayos",
+        ShapeKind::Flower => "Flor de pétalos redondos",
+        ShapeKind::Gem => "Gema tallada",
+        ShapeKind::Chevron => "Galón que señala a la derecha",
+        ShapeKind::HomePlate => "Pentágono con punta de flecha",
+        ShapeKind::QuadArrow => "Flecha hacia los cuatro lados",
+        ShapeKind::CurvedArrow => "Flecha que gira en arco",
+        ShapeKind::UTurnArrow => "Flecha que da la vuelta",
+        ShapeKind::CircularArrow => "Flecha en círculo (repetir, actualizar)",
+        ShapeKind::CalloutEllipse => "Bocadillo elíptico para diálogos",
+        ShapeKind::Bookmark => "Marcador de página",
+        ShapeKind::Tag => "Etiqueta con su agujero",
+        ShapeKind::Shield => "Escudo",
+        ShapeKind::Flag => "Bandera ondeando en su mástil",
+        ShapeKind::Pin => "Marcador de mapa",
+        ShapeKind::House => "Casa con su puerta",
+        ShapeKind::Ribbon => "Cinta o banderola para títulos",
+        ShapeKind::Cat => "Cabeza de gato",
     }
 }
 
@@ -388,10 +424,17 @@ impl App {
         let pal = self.pal;
         let cur = self.tool();
         let mut pick: Option<Tool> = None;
+        let mut form_pick: Option<crate::forms::FormPick> = None;
+        let (user, libs) = (self.shape_opts.user, self.settings.shape_libs.clone());
         let screen = ctx.content_rect();
         let right = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("strip-right"))).unwrap_or(f.anchor.right() + PAD);
-        let pos = egui::pos2(right + 8.0, f.anchor.top() - 8.0);
         let max_h = (screen.height() - 24.0).max(160.0);
+        // Beside its button, moved up as far as the whole list needs (measured in the last
+        // frame): it opens complete instead of cut at the window's bottom.
+        let forms = crate::tools::collections_of(g).is_some();
+        let need = if forms { ctx.data(|d| d.get_temp::<f32>(egui::Id::new("forms-flyout").with("need"))).unwrap_or(0.0) + 150.0 } else { g.tools.len() as f32 * 46.0 + 40.0 };
+        let top = (f.anchor.top() - 8.0).min(screen.bottom() - 8.0 - need.min(max_h)).max(screen.top() + 8.0);
+        let pos = egui::pos2(right + 8.0, top);
         let area = egui::Area::new(egui::Id::new("tool-flyout")).order(egui::Order::Foreground).fixed_pos(pos).constrain_to(screen.shrink(8.0)).show(ctx, |ui| {
             egui::Frame::popup(&ctx.global_style()).corner_radius(12).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
@@ -399,6 +442,12 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(RichText::new(g.name).font(crate::theme::semibold(11.5)).color(pal.muted));
                 });
+                // «Formas y figuras»: its collections, as Pixelmator lists its shapes.
+                if forms {
+                    form_pick = crate::forms::forms_list(ui, &pal, cur, user, &libs, egui::Id::new("forms-flyout"), 330.0, max_h - 140.0);
+                    ctx.request_repaint();
+                    return;
+                }
                 egui::ScrollArea::vertical().max_height(max_h - 40.0).auto_shrink([true, true]).show(ui, |ui| {
                     for t in g.tools {
                         let inf = info(*t);
@@ -426,7 +475,10 @@ impl App {
             });
         });
         let pressed_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| !area.response.rect.contains(p) && !f.anchor.contains(p)).unwrap_or(false));
-        if let Some(t) = pick {
+        if let Some(p) = form_pick {
+            self.apply_form_pick(p);
+            self.flyout = None;
+        } else if let Some(t) = pick {
             self.set_tool(t);
             self.flyout = None;
         } else if pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

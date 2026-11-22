@@ -212,8 +212,9 @@ impl App {
                                 let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                                 self.live_edit("Esquinas", |t| {
                                     for id in &ids {
-                                        if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { r: rr, .. }, .. }), .. }) = t.doc.get_mut(*id) {
+                                        if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { r: rr, rc, .. }, .. }), .. }) = t.doc.get_mut(*id) {
                                             *rr = r;
+                                            *rc = None;
                                         }
                                     }
                                 });
@@ -226,8 +227,7 @@ impl App {
                         Tool::Star => {
                             ui.label(RichText::new("Puntas").size(12.0));
                             ui.add(egui::DragValue::new(&mut self.shape_opts.star_points).range(3..=64));
-                            ui.label(RichText::new("Radio interior").size(12.0));
-                            ui.add(egui::Slider::new(&mut self.shape_opts.inner, 0.1..=0.95).max_decimals(2));
+                            crate::theme::pslider_sized(ui, 150.0, "Radio interior", &mut self.shape_opts.inner, 0.1..=0.95, "", 2, false);
                         }
                         Tool::Shape(k) => {
                             if let Some(p) = k.param() {
@@ -371,15 +371,18 @@ impl App {
         };
         let k = tab.doc.unit.pts(tab.doc.dpi);
         let suffix = format!(" {}", tab.doc.unit.short());
-        let (mut x, mut y, mut w, mut h) = (b.x0 / k, b.y0 / k, b.width() / k, b.height() / k);
+        // X and Y count from the rulers' zero of the selection's page.
+        let z = tab.zero_of(tab.sel_page().unwrap_or(tab.page));
+        let (mut x, mut y, mut w, mut h) = ((b.x0 - z.x) / k, (b.y0 - z.y) / k, b.width() / k, b.height() / k);
         let mut changed = false;
         for (label, v) in [("X", &mut x), ("Y", &mut y), ("An", &mut w), ("Al", &mut h)] {
             ui.label(RichText::new(label).size(11.5).color(self.pal.muted));
             changed |= ui.add(egui::DragValue::new(v).speed(0.5).max_decimals(2).suffix(suffix.clone())).changed();
         }
         if changed && w > 0.0 && h > 0.0 {
-            let nb = kurbo::Rect::new(x * k, y * k, x * k + w * k, y * k + h * k);
-            let m = kurbo::Affine::translate((nb.x0, nb.y0)) * kurbo::Affine::scale_non_uniform(nb.width() / b.width().max(1e-6), nb.height() / b.height().max(1e-6)) * kurbo::Affine::translate((-b.x0, -b.y0));
+            let nb = kurbo::Rect::new(x * k + z.x, y * k + z.y, x * k + z.x + w * k, y * k + z.y + h * k);
+            let gb = tab.sel.iter().filter_map(|id| tab.doc.get(*id).and_then(|n| n.geom_page_bounds())).reduce(|a, c| a.union(c)).unwrap_or(b);
+            let m = crate::tools::outline_resize(gb, b, nb);
             let ids = tab.sel.clone();
             self.live_edit("Transformar", |t| {
                 for id in &ids {
@@ -639,6 +642,24 @@ impl App {
                                     ui.close();
                                 }
                             }
+                            if !masters.is_empty() {
+                                ui.menu_button("Aplicar a todas las páginas", |ui| {
+                                    for (mi, m) in masters.iter().enumerate() {
+                                        if ui.button(format!("«{m}»")).clicked() {
+                                            act = Some(Action::ApplyMasterAll(Some(mi)));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                            if !masters_view {
+                                ui.separator();
+                                if ui.button("Nueva maestra desde esta página").clicked() {
+                                    self.docs[ai].page = pi;
+                                    act = Some(Action::MasterFromPage);
+                                    ui.close();
+                                }
+                            }
                         });
                     }
                 });
@@ -668,7 +689,7 @@ impl App {
         *budget -= 1;
         let pg = tab.pages().get(pi)?;
         let scale = (200.0 / pg.w.max(pg.h)).min(1.0);
-        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(if tab.masters_view { None } else { Some(tab.doc.page_number(pi)) }) };
+        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(if tab.masters_view { None } else { Some(tab.doc.page_number(pi)) }), grid: None };
         let pm = crate::render::render_page_image(&rctx, pg, scale, false)?;
         let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
         let tex = ctx.load_texture(format!("thumb-{ai}-{pi}"), img, egui::TextureOptions::LINEAR);

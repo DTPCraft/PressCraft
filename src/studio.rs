@@ -464,7 +464,8 @@ impl App {
                     s.1 = crate::theme::from_c32(c32);
                 }
                 let mut t = s.0 * 100.0;
-                if ui.add(egui::Slider::new(&mut t, 0.0..=100.0).suffix(" %")).changed() {
+                let room = (ui.available_width() - 28.0).max(90.0);
+                if crate::theme::pslider_sized(ui, room, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
                     s.0 = t / 100.0;
                 }
                 if crate::theme::icon_button(ui, &pal, "minus", 20.0, false, "Quitar parada").clicked() {
@@ -620,12 +621,9 @@ impl App {
         ui.add_space(6.0);
         let t = &mut self.docs[ai];
         let mut z = (t.zoom * 100.0) as f32;
-        ui.horizontal(|ui| {
-            ui.label("Zoom");
-            if ui.add(egui::Slider::new(&mut z, 5.0..=1600.0).logarithmic(true).suffix(" %")).changed() {
-                crate::canvas::set_zoom_center(t, z as f64 / 100.0);
-            }
-        });
+        if crate::theme::pslider(ui, "Zoom", &mut z, 5.0..=1600.0, " %", 0, true).changed() {
+            crate::canvas::set_zoom_center(t, z as f64 / 100.0);
+        }
         let _ = pal;
     }
 
@@ -641,7 +639,7 @@ impl App {
         *budget = budget.saturating_sub(1);
         let pg = tab.pages().get(page)?;
         let scale = (420.0 / pg.w.max(pg.h)).min(2.0);
-        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(Some(tab.doc.page_number(page))) };
+        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(Some(tab.doc.page_number(page))), grid: None };
         let pm = crate::render::render_page_image(&rctx, pg, scale, false)?;
         let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
         let tex = ctx.load_texture(format!("nav-{ai}"), img, egui::TextureOptions::LINEAR);
@@ -656,9 +654,10 @@ impl App {
         let k = tab.doc.unit.pts(tab.doc.dpi);
         let u = tab.doc.unit.short();
         egui::Grid::new("info").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
-            if let Some((_, p)) = self.cursor_pt {
+            if let Some((pg, p)) = self.cursor_pt {
+                let z = tab.zero_of(pg);
                 ui.label(RichText::new("Puntero").color(pal.muted));
-                ui.label(format!("X {:.1}  Y {:.1} {u}", p.x / k, p.y / k));
+                ui.label(format!("X {:.1}  Y {:.1} {u}", (p.x - z.x) / k, (p.y - z.y) / k));
                 ui.end_row();
             }
             if let Some(b) = tab.sel_bounds() {

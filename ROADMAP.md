@@ -1,8 +1,8 @@
 # Hoja de ruta
 
-Los modos nuevos llegarán después de Pixel, con la misma ventana que el resto: capas a la
-izquierda y, a la derecha, las herramientas del modo con sus opciones debajo. Ya aparecen en
-**Modos** (los tres puntos de la barra superior) como «En preparación».
+Los modos nuevos llegarán después de Pixel, con la misma ventana que el resto: la barra de
+herramientas y las opciones de la herramienta a la izquierda, y las capas a la derecha. Ya
+aparecen en **Modos** (los tres puntos de la barra superior) como «En preparación».
 
 ## Trace — vectorizado de imágenes
 
@@ -41,7 +41,15 @@ Referencias: OmniGraffle y Lucidchart.
 
 ## Plataformas
 
-- macOS (Apple Silicon e Intel), Windows (x64 y ARM) y Linux (x64 y ARM64): compilan y se
-  comprueban en cada envío.
-- Android (x64 y ARM64) e iPhone/iPad: compilan; falta la adaptación táctil de la interfaz y
-  los selectores de archivos y el portapapeles del sistema.
+- macOS (Apple Silicon e Intel), Windows (x64 y ARM64) y Linux (amd64 y arm64): compilan en
+  cada envío y salen como un instalador universal por sistema (.dmg, instalador .exe y .deb) que
+  instala la versión del procesador del equipo. Cada instalador se prueba instalándolo.
+- Pendiente en escritorio: firmar los instaladores (Developer ID y notarización de Apple, firma de
+  código de Windows) para que se abran sin avisos la primera vez.
+- Android (x64 y ARM64) e iPhone/iPad: compilan y se abren. Probado en el emulador de Android
+  (Android 17) y en el simulador de iPad. Ocupan la pantalla completa y la interfaz se escala para
+  caber en pantallas pequeñas.
+- Pendiente en móviles:
+  - botones y tiradores más grandes para los dedos;
+  - selectores de archivos y portapapeles del sistema;
+  - un paquete de iPhone/iPad listo para la App Store (proyecto de Xcode).

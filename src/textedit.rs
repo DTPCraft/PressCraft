@@ -458,6 +458,65 @@ impl App {
         }
     }
 
+    /// Shows the text that would change with `family` and `style` before choosing them (the font
+    /// under the pointer in the font list), without touching the history; `end_font_preview`
+    /// puts the text back.
+    pub fn preview_font(&mut self, family: &str, style: &str) {
+        let targets = self.target_paras();
+        let active = self.active;
+        let Some(tab) = self.docs.get_mut(active) else { return };
+        if targets.is_empty() {
+            return;
+        }
+        match &self.font_preview {
+            Some((i, _, shown)) if *i == active && shown == family => return,
+            Some((i, saved, _)) if *i == active => tab.doc.stories = saved.clone(),
+            _ => self.font_preview = Some((active, tab.doc.stories.clone(), String::new())),
+        }
+        let te = tab.text.clone();
+        let (fam, sty) = (family.to_string(), style.to_string());
+        let f = |c: &mut CharFmt| {
+            c.family = fam.clone();
+            c.style = sty.clone();
+        };
+        for (sid, paras) in targets {
+            let Some(s) = tab.doc.story_mut(sid) else { continue };
+            match &te {
+                Some(e) if e.has_sel() => {
+                    let (a, b) = e.range();
+                    for pi in a.0..=b.0 {
+                        let Some(p) = s.paras.get_mut(pi) else { continue };
+                        let from = if pi == a.0 { a.1 } else { 0 };
+                        let to = if pi == b.0 { b.1 } else { p.len() };
+                        p.format_range(from, to, &f);
+                    }
+                }
+                _ => {
+                    for pi in paras {
+                        if let Some(p) = s.paras.get_mut(pi) {
+                            let n = p.len();
+                            p.format_range(0, n, &f);
+                        }
+                    }
+                }
+            }
+        }
+        tab.touch();
+        if let Some(p) = &mut self.font_preview {
+            p.2 = family.to_string();
+        }
+    }
+
+    /// Puts back the text shown with a font that wasn't chosen.
+    pub fn end_font_preview(&mut self) {
+        if let Some((i, saved, _)) = self.font_preview.take() {
+            if let Some(tab) = self.docs.get_mut(i) {
+                tab.doc.stories = saved;
+                tab.touch();
+            }
+        }
+    }
+
     pub fn format_para(&mut self, label: &str, f: &dyn Fn(&mut ParaFmt)) {
         let targets = self.target_paras();
         if targets.is_empty() {

@@ -135,11 +135,25 @@ impl App {
             A::InsertPages => self.dialog = Some(Dialog::InsertPages { count: 2 }),
             A::DuplicatePage => self.duplicate_page(),
             A::DeletePage => {
-                if self.tab().map(|t| t.pages().len() > 1).unwrap_or(false) {
+                // A master can go even when it's the last one (the pages keep their setup).
+                if self.tab().map(|t| t.pages().len() > 1 || t.masters_view).unwrap_or(false) {
                     self.edit("Eliminar página", |t| {
                         let i = t.page;
                         t.pages_mut().remove(i);
-                        t.page = i.saturating_sub(1).min(t.pages().len() - 1);
+                        if t.masters_view {
+                            for p in t.doc.pages.iter_mut() {
+                                p.master = match p.master {
+                                    Some(m) if m == i => None,
+                                    Some(m) if m > i => Some(m - 1),
+                                    m => m,
+                                };
+                            }
+                            if t.doc.masters.is_empty() {
+                                t.masters_view = false;
+                                t.need_fit = true;
+                            }
+                        }
+                        t.page = i.saturating_sub(1).min(t.pages().len().saturating_sub(1));
                         crate::ops::tidy_stories(&mut t.doc);
                         t.sel.clear();
                     });
@@ -156,13 +170,84 @@ impl App {
                     }
                 }
             }
+            // A master passes all its setup to the page (size, margins, columns, paper, zero
+            // point), its items and its guides; [Ninguna] leaves the page with what it has.
             A::ApplyMaster(m) => self.edit("Aplicar página maestra", |t| {
                 if !t.masters_view {
                     let i = t.page;
+                    let origin = m.and_then(|m| t.doc.masters.get(m)).map(|m| m.origin);
                     if let Some(p) = t.doc.pages.get_mut(i) {
                         p.master = m;
+                        p.own_setup = false;
+                        if let Some(o) = origin {
+                            p.origin = o;
+                        }
+                    }
+                    t.doc.sync_masters();
+                    t.need_fit = true;
+                }
+            }),
+            A::ApplyMasterAll(m) => self.edit("Aplicar la maestra a todas las páginas", |t| {
+                let origin = m.and_then(|m| t.doc.masters.get(m)).map(|m| m.origin);
+                for p in t.doc.pages.iter_mut() {
+                    p.master = m;
+                    p.own_setup = false;
+                    if let Some(o) = origin {
+                        p.origin = o;
                     }
                 }
+                t.doc.sync_masters();
+                t.need_fit = true;
+            }),
+            A::FollowMaster(follow) => self.edit(if follow { "Usar la configuración de la maestra" } else { "Configuración propia de la página" }, |t| {
+                if !t.masters_view {
+                    let i = t.page;
+                    if let Some(p) = t.doc.pages.get_mut(i) {
+                        p.own_setup = !follow;
+                    }
+                    t.doc.sync_masters();
+                }
+            }),
+            A::EditMaster => {
+                if let Some(t) = self.tab_mut() {
+                    if let Some(m) = (!t.masters_view).then(|| t.doc.pages.get(t.page).and_then(|p| p.master)).flatten() {
+                        t.masters_view = true;
+                        t.page = m;
+                        t.sel.clear();
+                        t.need_fit = true;
+                        t.touch();
+                    }
+                }
+            }
+            // A new master with the page's setup, guides and items (the page stays as it is).
+            A::MasterFromPage => self.edit("Nueva maestra desde la página", |t| {
+                if t.masters_view {
+                    return;
+                }
+                let Some(src) = t.doc.pages.get(t.page).cloned() else { return };
+                let id = t.doc.new_id();
+                let letter = (b'A' + t.doc.masters.len().min(25) as u8) as char;
+                let mut m = Page::new(id, &format!("{letter}-Maestra"), src.w, src.h);
+                m.margins = src.margins;
+                m.columns = src.columns;
+                m.gutter = src.gutter;
+                m.bg = src.bg;
+                m.origin = src.origin;
+                m.guides = src.guides.clone();
+                let mut next = t.doc.next_id + 1;
+                let mut layers = src.layers.clone();
+                for l in &mut layers {
+                    l.reassign_ids(&mut next);
+                }
+                t.doc.next_id = next;
+                let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
+                m.layers = layers;
+                if m.layers.is_empty() {
+                    let lid = t.doc.new_id();
+                    m.layers.push(Node::new(lid, "Capa 1", Kind::Group));
+                }
+                t.doc.masters.push(m);
+                crate::tools::duplicate_stories(&mut t.doc, &ids);
             }),
             A::NewMaster => self.edit("Nueva página maestra", |t| {
                 let (w, h) = t.doc.pages.first().map(|p| (p.w, p.h)).unwrap_or((595.0, 842.0));
@@ -252,7 +337,7 @@ impl App {
             }),
             A::TransparentBg => self.edit("Fondo transparente", |t| {
                 let make_clear = t.pages().get(t.page).map(|p| p.bg.is_some()).unwrap_or(false);
-                for p in t.doc.pages.iter_mut() {
+                for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
                     p.bg = if make_clear { None } else { Some(Rgba::WHITE) };
                 }
             }),
@@ -483,7 +568,16 @@ impl App {
             A::ToggleRulers => self.settings.rulers = !self.settings.rulers,
             A::ToggleGuides => self.settings.guides = !self.settings.guides,
             A::ToggleGrid => self.settings.grid = !self.settings.grid,
-            A::ToggleSnap => self.settings.snap = !self.settings.snap,
+            A::ToggleSnap => {
+                self.settings.snap = !self.settings.snap;
+                self.settings.save();
+            }
+            A::AddToShapes(lib) => self.add_selection_to_library(lib, now),
+            A::SnapOpt(i) => {
+                self.settings.snap_to.flip(i as usize);
+                self.settings.snap = true;
+                self.settings.save();
+            }
             A::ToggleFrameEdges => self.settings.frame_edges = !self.settings.frame_edges,
             A::ToggleTools => {
                 // The drawer: Layers shows or hides and the page is fitted, centred, to the room left.
@@ -493,9 +587,36 @@ impl App {
                 }
             }
             A::ToggleStudio => self.settings.right_open = !self.settings.right_open,
-            A::ToggleToolOptions => {
-                self.settings.tool_options = !self.settings.tool_options;
-                self.settings.right_open |= self.settings.tool_options;
+            A::TogglePanels => {
+                // The drawer: both side panels go (or come back) together, and the page is fitted
+                // to the room left.
+                let show = !(self.settings.left_open || self.settings.right_open);
+                self.settings.left_open = show;
+                self.settings.right_open = show;
+                if let Some(t) = self.tab_mut() {
+                    t.need_fit = true;
+                }
+            }
+            A::ToggleHideUi => {
+                // Nothing keeps the keyboard: the one-key shortcuts go on working.
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.hide_ui = !self.hide_ui;
+                if let Some(t) = self.tab_mut() {
+                    t.need_fit = true;
+                }
+                const HIDDEN: &str = "Interfaz oculta: pulsa Esc para mostrarla";
+                if self.hide_ui {
+                    self.flyout = None;
+                    self.spring = None;
+                    self.notify(HIDDEN, now);
+                } else if self.notice.as_ref().is_some_and(|(text, _)| text == HIDDEN) {
+                    // Back already: the hint has done its job.
+                    self.notice = None;
+                }
             }
             A::ToggleInfoBar => self.settings.info_bar = !self.settings.info_bar,
             A::ToggleToolsBar => self.settings.tools_bar = !self.settings.tools_bar,

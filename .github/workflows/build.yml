@@ -1,58 +1,127 @@
 name: Compilar
 
+# One universal installer per system, each with both processors inside; when installed it sees
+# which one the computer has and installs that one:
+#   macOS    PressCraft-<versión>-macOS.dmg            Apple Silicon and Intel in one app
+#   Windows  PressCraft-<versión>-Windows-Setup.exe    x64 and ARM64
+#   Linux    presscraft_<versión>_all.deb              amd64 and arm64
+#   Android  PressCraft-<versión>-Android.apk          ARM64 and x64
+# iPhone and iPad are built to check them; installing them needs Xcode and an Apple account.
+# A tag like v0.3.0 also publishes the installers as a GitHub release.
+
 on:
   push:
   pull_request:
   # The "Run workflow" button in the Actions tab.
   workflow_dispatch:
 
+# A newer push stops the build still running for the same branch (it saves minutes).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  escritorio:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # GitHub retires old macOS versions (macos-14 stopped with «The configuration
-        # 'macos-14-arm64-us-xl' is not supported»), so the Mac jobs ask for macos-latest: always
-        # a current Apple Silicon Mac, which also builds the Intel and iPhone/iPad versions.
-        include:
-          - { name: macOS Apple Silicon, os: macos-latest, target: aarch64-apple-darwin, selftest: true }
-          - { name: macOS Intel, os: macos-latest, target: x86_64-apple-darwin, selftest: false }
-          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, selftest: false }
-          - { name: Windows ARM, os: windows-latest, target: aarch64-pc-windows-msvc, selftest: false }
-          - { name: Linux x64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, selftest: false }
-          - { name: Linux ARM64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, selftest: false }
-          - { name: iPhone y iPad, os: macos-latest, target: aarch64-apple-ios, selftest: false }
+  macos:
+    name: macOS (Apple Silicon e Intel) · .dmg
+    # GitHub retires old macOS versions (macos-14 stopped with «The configuration
+    # 'macos-14-arm64-us-xl' is not supported»), so it asks for macos-latest: always a current
+    # Apple Silicon Mac, which also builds the Intel half.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      - name: Bibliotecas de Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
-      - name: Compilar
-        run: cargo build --release --target ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar la app universal y el .dmg
+        run: bash packaging/macos/build-dmg.sh
       - name: Comprobaciones
-        if: matrix.selftest
-        run: cargo run --release --target ${{ matrix.target }} -- --selftest
+        run: target/aarch64-apple-darwin/release/PressCraft --selftest
+      - name: Probar el .dmg
+        env:
+          CHECK_DMG_STRICT: "1"
+        run: bash packaging/macos/check-dmg.sh
       - uses: actions/upload-artifact@v4
-        if: matrix.target != 'aarch64-apple-ios'
         with:
-          name: PressCraft-${{ matrix.target }}
-          path: |
-            target/${{ matrix.target }}/release/PressCraft
-            target/${{ matrix.target }}/release/PressCraft.exe
+          name: PressCraft-macOS
+          path: target/dist/*.dmg
+
+  windows:
+    name: Windows (x64 y ARM64) · instalador
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar para x64 y ARM64
+        shell: bash
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc
+          cargo build --release --target aarch64-pc-windows-msvc
+      - name: Inno Setup
+        # 6.3 or later: the first that knows ARM64 PCs.
+        run: choco upgrade innosetup -y --no-progress
+      - name: Crear el instalador
+        run: ./packaging/windows/build-installer.ps1 -NoBuild
+      - name: Probar el instalador
+        run: ./packaging/windows/check-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PressCraft-Windows
+          path: target/dist/*.exe
+
+  linux:
+    name: Linux (x64 y ARM64) · .deb
+    # Ubuntu 22.04, so the programs also run on older systems (glibc 2.35: Ubuntu 22.04, Debian 12
+    # and later). Both programs are built here (the ARM64 one with a cross linker), so nothing
+    # waits for an ARM computer, which private repositories may not get.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Bibliotecas y compilador cruzado
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - name: Compilar los dos programas y el .deb
+        run: bash packaging/linux/build-deb.sh
+      - name: Probar la instalación en un PC (amd64)
+        run: sudo bash packaging/linux/check-deb.sh
+      - name: Emulador ARM64
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Probar la instalación en ARM64 (emulado)
+        run: docker run --rm --platform linux/arm64 -v "$PWD:/w" -w /w ubuntu:22.04 bash -c "apt-get update -qq > /dev/null && bash packaging/linux/check-deb.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PressCraft-Linux
+          path: target/dist/*.deb
+
+  ios:
+    name: iPhone y iPad (compilación)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar
+        run: cargo build --release --target aarch64-apple-ios
 
   android:
-    name: Android (ARM64 y x64)
+    name: Android (ARM64 y x64) · .apk
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
       - name: cargo-apk
         # The version that was checked to build PressCraft's APK.
         run: cargo install cargo-apk --version 0.10.0 --locked
@@ -82,9 +151,32 @@ jobs:
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
       - name: Compilar el APK
         # Without --target it builds every processor in mobile/Cargo.toml (ARM64 and x64) into
-        # one APK.
+        # one APK; Android installs the part for its own processor.
         run: cargo apk build -p presscraft-mobile --release
+      - name: Nombre con la versión
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          mkdir -p target/dist
+          cp target/release/apk/PressCraft.apk "target/dist/PressCraft-$VERSION-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: PressCraft-android
-          path: target/release/apk/PressCraft.apk
+          name: PressCraft-Android
+          path: target/dist/*.apk
+
+  publicar:
+    name: Publicar la versión
+    # Only for tags like v0.3.0 (GitHub Desktop: History, right-click a change, Create Tag…).
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, linux, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Crear la versión con los instaladores
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "PressCraft ${GITHUB_REF_NAME#v}" --generate-notes

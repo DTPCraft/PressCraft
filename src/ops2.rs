@@ -37,7 +37,7 @@ impl App {
         let items: Vec<Node> = tab.selected().iter().filter(|n| !matches!(n.kind, Kind::Pixel(_))).map(|n| (*n).clone()).collect();
         let mut outs = vec![];
         {
-            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) };
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
             for n in items {
                 let Some(b) = n.page_bounds() else { continue };
                 let b = b.inflate(2.0, 2.0);
@@ -76,7 +76,7 @@ impl App {
         let (w, h) = (((b.width() * scale).ceil() as u32).max(1), ((b.height() * scale).ceil() as u32).max(1));
         let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return };
         {
-            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) };
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
             let xf = Affine::scale(scale) * Affine::translate((-b.x0, -b.y0));
             crate::render::render_node(&ctx, &below, &mut pm, xf, None);
             crate::render::render_node(&ctx, &top, &mut pm, xf, None);
@@ -426,6 +426,15 @@ impl App {
             items.push(sub("Organizar", vec![a("Traer al frente", A::Arrange(2)), a("Hacia delante", A::Arrange(1)), a("Hacia atrás", A::Arrange(-1)), a("Enviar detrás", A::Arrange(-2))]));
             items.push(sub("Alinear", vec![a("Izquierda", A::AlignObjects(AlignTo::Left)), a("Centro horizontal", A::AlignObjects(AlignTo::HCenter)), a("Derecha", A::AlignObjects(AlignTo::Right)), a("Arriba", A::AlignObjects(AlignTo::Top)), a("Centro vertical", A::AlignObjects(AlignTo::VCenter)), a("Abajo", A::AlignObjects(AlignTo::Bottom))]));
             items.extend([a("Agrupar", A::Group), a("Desagrupar", A::Ungroup), a("Bloquear", A::Lock), a("Ocultar", A::Hide), MItem::Sep, a("Convertir en curvas", A::ConvertToCurves)]);
+            // Keep the shape in one of the person's libraries (Pixelmator's «Añadir a las formas»).
+            if shapes >= 1 {
+                let mut libs: Vec<MItem> = self.settings.shape_libs.iter().enumerate().map(|(i, l)| a(&l.name, A::AddToShapes(Some(i)))).collect();
+                if !libs.is_empty() {
+                    libs.push(MItem::Sep);
+                }
+                libs.push(a("Nueva biblioteca", A::AddToShapes(None)));
+                items.push(sub("Añadir a las formas", libs));
+            }
             if shapes >= 2 {
                 use crate::booleans::BoolOp as B;
                 items.push(sub("Geometría", vec![a("Añadir", A::Boolean(B::Add)), a("Sustraer", A::Boolean(B::Subtract)), a("Formar intersección", A::Boolean(B::Intersect)), a("Excluir superposición", A::Boolean(B::Xor)), a("Dividir", A::Boolean(B::Divide))]));

@@ -52,7 +52,8 @@ impl Pal {
                 hover: mix(panel, Color32::WHITE, 0.10),
                 sel: mix(panel, Color32::WHITE, 0.17),
                 field: Color32::from_rgb(0x1F, 0x1F, 0x22),
-                pasteboard: Color32::from_rgb(0x2E, 0x2E, 0x31),
+                // Pixelmator Pro's canvas: as dark as the window, so the lighter cards float on it.
+                pasteboard: Color32::from_rgb(0x1A, 0x1A, 0x1B),
                 warn: Color32::from_rgb(0xE8, 0x9A, 0x5A),
                 ok: Color32::from_rgb(0x32, 0xD1, 0x5A),
             }
@@ -72,7 +73,8 @@ impl Pal {
                 hover: Color32::from_rgb(0xEA, 0xEA, 0xEE),
                 sel: Color32::from_rgb(0xDE, 0xDE, 0xE3),
                 field: Color32::WHITE,
-                pasteboard: Color32::from_rgb(0xC9, 0xC9, 0xCE),
+                // Pixelmator Pro's light canvas: a pale grey under the white cards.
+                pasteboard: Color32::from_rgb(0xE2, 0xE2, 0xE7),
                 warn: Color32::from_rgb(0xC0, 0x6A, 0x2B),
                 ok: Color32::from_rgb(0x1E, 0x9E, 0x45),
             }
@@ -313,10 +315,15 @@ pub fn capsule_divider(p: &egui::Painter, x: f32, r: Rect, pal: &Pal) {
 /// track (Affinity's), the chosen one raised.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, options: &[(T, &str)], width: f32) -> bool {
     let h = 24.0;
+    let n = options.len().max(1) as f32;
+    // Never wider than the room it is in (a card never grows past its sidebar); the labels get
+    // smaller when the segments can't hold them.
+    let width = width.min(ui.available_width()).max(30.0 * n);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     capsule_track(ui.painter(), rect, pal);
-    let n = options.len().max(1) as f32;
     let w = rect.width() / n;
+    let widest = options.iter().filter(|(_, l)| !l.starts_with("icon:")).map(|(_, l)| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.0), pal.ink).size().x).fold(0.0, f32::max);
+    let size = if widest > w - 8.0 { (12.0 * (w - 8.0) / widest).max(9.0) } else { 12.0 };
     let mut changed = false;
     for (i, (v, label)) in options.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(rect.left() + w * i as f32, rect.top()), Vec2::new(w, h)).shrink(2.0);
@@ -331,7 +338,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, opt
             let col = if on { pal.ink } else { pal.muted };
             crate::icons::paint(ui, icon, Rect::from_center_size(r.center(), Vec2::splat(15.0)), col);
         } else {
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.0), if on { pal.ink } else { pal.muted });
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(size), if on { pal.ink } else { pal.muted });
         }
         if resp.clicked() && !on {
             *value = *v;
@@ -339,6 +346,83 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, opt
         }
     }
     changed
+}
+
+/// A group of options set apart as Pixelmator Pro does in its tool options: a rounded card a
+/// shade lighter than the panel, its title (and, when given, an on/off switch) at the top.
+/// Returns what `add` returns, or None when the switch is off (the content is then hidden).
+pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    ui.add_space(3.0);
+    section_frame(pal)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut on = true;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(title).font(semibold(12.0)).color(pal.ink));
+                if let Some(sw) = switch {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        toggle(ui, pal, sw);
+                    });
+                    on = *sw;
+                }
+            });
+            if on {
+                ui.add_space(3.0);
+                Some(add(ui))
+            } else {
+                None
+            }
+        })
+        .inner
+}
+
+/// The card every section of the sidebars is drawn in: a shade lighter than the sidebar, with a
+/// hairline edge. Each one spans the sidebar's whole width, so they all line up.
+pub fn section_frame(pal: &Pal) -> egui::Frame {
+    let fill = if pal.dark { Color32::from_white_alpha(9) } else { Color32::from_black_alpha(9) };
+    let edge = if pal.dark { Color32::from_white_alpha(14) } else { Color32::from_black_alpha(14) };
+    egui::Frame::NONE.fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10).inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 9 })
+}
+
+/// A section card whose title row folds it (the system's chevron at the right, pointing down
+/// when open), remembered under `id`. Returns what `add` returns while it is open.
+pub fn fold_section<R>(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let key = ui.id().with(("fold", id));
+    let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(default_open);
+    ui.add_space(3.0);
+    section_frame(pal)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
+            chevron(ui.painter(), Pos2::new(r.right() - 6.0, r.center().y), 8.0, if open { Dir::Down } else { Dir::Right }, if resp.hovered() { pal.ink } else { pal.muted });
+            if resp.clicked() {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(key, open));
+            }
+            if open {
+                ui.add_space(5.0);
+                Some(add(ui))
+            } else {
+                None
+            }
+        })
+        .inner
+}
+
+/// A small on/off switch (macOS's).
+pub fn toggle(ui: &mut Ui, pal: &Pal, on: &mut bool) -> Response {
+    let (r, mut resp) = ui.allocate_exact_size(Vec2::new(28.0, 16.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let track = if *on { pal.accent } else if pal.dark { Color32::from_rgb(0x48, 0x48, 0x4D) } else { Color32::from_rgb(0xD0, 0xD0, 0xD5) };
+    ui.painter().rect_filled(r, CornerRadius::same(8), track);
+    let x = r.left() + 8.0 + t * (r.width() - 16.0);
+    ui.painter().circle_filled(Pos2::new(x, r.center().y), 6.5, Color32::WHITE);
+    resp
 }
 
 /// A section title inside a card, FontCraft's style: small, muted, sentence case.
@@ -352,6 +436,11 @@ pub fn fold_header(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_open: 
     let key = ui.id().with(("fold", id));
     let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(default_open);
     let w = ui.available_width();
+    // Sections are set apart by a hairline, as Pixelmator Pro's tool options are.
+    ui.add_space(3.0);
+    let (line, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+    ui.painter().line_segment([line.left_center(), line.right_center()], Stroke::new(1.0, pal.line));
+    ui.add_space(2.0);
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);
@@ -378,21 +467,121 @@ pub fn num(ui: &mut Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::R
 
 /// A labelled slider with its value field (brushes, adjustments, effects).
 pub fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> Response {
-    ui.horizontal(|ui| {
-        ui.add_sized(Vec2::new(92.0, 20.0), egui::Label::new(egui::RichText::new(label).size(12.0)).truncate());
-        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
-        ui.add(egui::Slider::new(v, range).suffix(suffix).max_decimals(1))
+    pslider(ui, label, v, range, suffix, 1, false)
+}
+
+pub fn slider64(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str) -> Response {
+    pslider(ui, label, v, range, suffix, 1, false)
+}
+
+/// Every slider of PressCraft, drawn as Pixelmator Pro draws its sliders: the name at the left
+/// and the value at the right on one line (drag the value, or double-click it to type one), and
+/// below, the card's whole width for a thin track filled up to a round white knob. A click on the
+/// track sets the value there; `log` spaces it logarithmically (zoom). Returns the track's
+/// response, marked changed when the value changed either way.
+pub fn pslider<N: egui::emath::Numeric>(ui: &mut Ui, label: &str, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str, decimals: usize, log: bool) -> Response {
+    let w = ui.available_width().max(80.0);
+    pslider_sized(ui, w, label, v, range, suffix, decimals, log)
+}
+
+/// [`pslider`] `width` points wide, for a row that holds other controls too.
+#[allow(clippy::too_many_arguments)]
+pub fn pslider_sized<N: egui::emath::Numeric>(ui: &mut Ui, width: f32, label: &str, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str, decimals: usize, log: bool) -> Response {
+    ui.allocate_ui_with_layout(Vec2::new(width, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        pslider_body(ui, width, label, v, range, suffix, decimals, log)
     })
     .inner
 }
 
-pub fn slider64(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str) -> Response {
-    ui.horizontal(|ui| {
-        ui.add_sized(Vec2::new(92.0, 20.0), egui::Label::new(egui::RichText::new(label).size(12.0)).truncate());
-        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
-        ui.add(egui::Slider::new(v, range).suffix(suffix).max_decimals(1))
-    })
-    .inner
+#[allow(clippy::too_many_arguments)]
+fn pslider_body<N: egui::emath::Numeric>(ui: &mut Ui, w: f32, label: &str, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str, decimals: usize, log: bool) -> Response {
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let log = log && lo > 0.0 && hi > lo;
+    let ink = ui.visuals().text_color();
+    let mut changed = false;
+    // The name, and the value as plain text that drags or takes typing.
+    ui.allocate_ui_with_layout(Vec2::new(w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        if !label.is_empty() {
+            ui.label(egui::RichText::new(label).size(12.0).color(ink));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let wv = &mut ui.visuals_mut().widgets;
+            wv.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            wv.inactive.bg_fill = Color32::TRANSPARENT;
+            wv.inactive.bg_stroke = Stroke::NONE;
+            let speed = (hi - lo) / 400.0;
+            let dv = egui::DragValue::new(v).range(range.clone()).suffix(suffix).speed(if N::INTEGRAL { speed.max(0.05) } else { speed }).max_decimals(if N::INTEGRAL { 0 } else { decimals });
+            if ui.add(dv).changed() {
+                changed = true;
+            }
+        });
+    });
+    // The track and its knob.
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, 16.0), Sense::click_and_drag());
+    let to_t = |x: f64| -> f64 {
+        let t = if log { (x.max(lo) / lo).ln() / (hi / lo).ln() } else if hi > lo { (x - lo) / (hi - lo) } else { 0.0 };
+        t.clamp(0.0, 1.0)
+    };
+    let from_t = |t: f64| if log { lo * (hi / lo).powf(t) } else { lo + (hi - lo) * t };
+    let (l, r) = (rect.left() + 7.0, rect.right() - 7.0);
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let t = ((p.x - l) / (r - l).max(1.0)).clamp(0.0, 1.0) as f64;
+            let mut nv = from_t(t);
+            if N::INTEGRAL {
+                nv = nv.round();
+            }
+            let nv = N::from_f64(nv.clamp(lo, hi));
+            if nv.to_f64() != v.to_f64() {
+                *v = nv;
+                changed = true;
+            }
+        }
+    }
+    let dark = ui.visuals().dark_mode;
+    let cy = rect.center().y;
+    let x = l + (r - l) * to_t(v.to_f64()) as f32;
+    let p = ui.painter();
+    let track = if dark { Color32::from_white_alpha(46) } else { Color32::from_black_alpha(30) };
+    let fill = if dark { Color32::from_white_alpha(170) } else { Color32::from_black_alpha(110) };
+    p.rect_filled(Rect::from_min_max(Pos2::new(l, cy - 2.0), Pos2::new(r, cy + 2.0)), CornerRadius::same(2), track);
+    p.rect_filled(Rect::from_min_max(Pos2::new(l, cy - 2.0), Pos2::new(x, cy + 2.0)), CornerRadius::same(2), fill);
+    let rad = if resp.hovered() || resp.dragged() { 7.5 } else { 7.0 };
+    p.add(Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(Rect::from_center_size(Pos2::new(x, cy), Vec2::splat(rad * 2.0 - 2.0)), CornerRadius::same(rad as u8)));
+    p.circle(Pos2::new(x, cy), rad, Color32::WHITE, Stroke::new(0.5, Color32::from_black_alpha(50)));
+    if changed {
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// The same track and knob alone, `width` points wide, for a slider whose value shows elsewhere
+/// (the zoom). `t` goes from 0 to 1.
+pub fn track_slider(ui: &mut Ui, t: &mut f32, width: f32) -> Response {
+    let mut v = *t;
+    let resp = ui.allocate_ui(Vec2::new(width, 16.0), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::click_and_drag());
+        let (l, r) = (rect.left() + 7.0, rect.right() - 7.0);
+        if resp.dragged() || resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                v = ((p.x - l) / (r - l).max(1.0)).clamp(0.0, 1.0);
+                resp.mark_changed();
+            }
+        }
+        let dark = ui.visuals().dark_mode;
+        let cy = rect.center().y;
+        let x = l + (r - l) * v.clamp(0.0, 1.0);
+        let p = ui.painter();
+        p.rect_filled(Rect::from_min_max(Pos2::new(l, cy - 1.5), Pos2::new(r, cy + 1.5)), CornerRadius::same(2), if dark { Color32::from_white_alpha(46) } else { Color32::from_black_alpha(30) });
+        p.rect_filled(Rect::from_min_max(Pos2::new(l, cy - 1.5), Pos2::new(x, cy + 1.5)), CornerRadius::same(2), if dark { Color32::from_white_alpha(170) } else { Color32::from_black_alpha(110) });
+        p.add(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(80) }.as_shape(Rect::from_center_size(Pos2::new(x, cy), Vec2::splat(12.0)), CornerRadius::same(6)));
+        p.circle(Pos2::new(x, cy), 6.5, Color32::WHITE, Stroke::new(0.5, Color32::from_black_alpha(40)));
+        resp
+    });
+    *t = v;
+    resp.inner
 }
 
 /// Checkerboard behind transparent colours.

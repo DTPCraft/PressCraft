@@ -288,7 +288,9 @@ impl App {
     pub fn transform_selection(&mut self, label: &str, m: &dyn Fn(Point) -> Affine) {
         let Some(tab) = self.tab() else { return };
         let Some(b) = tab.sel_bounds() else { return };
-        let a = m(b.center());
+        // Turned and flipped about the selection's centre point, which stays where it is.
+        let c = tab.pivot_point().unwrap_or(b.center());
+        let a = m(c);
         let ids = tab.sel.clone();
         self.edit(label, |t| {
             for id in ids {
@@ -296,6 +298,7 @@ impl App {
                     n.transform_by(a);
                 }
             }
+            t.set_pivot(c);
         });
     }
 
@@ -793,6 +796,7 @@ impl App {
         self.edit("Recortar", |t| {
             let m = Affine::translate((-r.x0, -r.y0));
             if let Some(p) = t.pages_mut().get_mut(page) {
+                p.keep_own_setup();
                 p.w = r.width();
                 p.h = r.height();
                 for l in &mut p.layers {
@@ -821,6 +825,7 @@ impl App {
             if deg.abs() == 90 {
                 pg.w = h;
                 pg.h = w;
+                pg.keep_own_setup();
             }
             for l in &mut pg.layers {
                 l.transform_by(m);

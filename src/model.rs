@@ -271,14 +271,142 @@ pub struct StrokeStyle {
     /// A calligraphic pen: the width changes with the direction of the line.
     #[serde(default)]
     pub nib: Option<Nib>,
-    /// Variable width: the width at the start, middle and end, as fractions of `width`.
+    /// Variable width as saved before width points: start, middle and end (read as three points).
     #[serde(default)]
     pub profile: Option<[f64; 3]>,
+    /// Variable width: its control points along the line, as many as wanted.
+    #[serde(default)]
+    pub widths: Vec<WidthPoint>,
+}
+
+/// A control point of a variable-width line: where along it (0 its start, 1 its end) and how
+/// wide it is there, as a fraction of the line's width.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WidthPoint {
+    pub t: f64,
+    pub w: f64,
+}
+
+impl WidthPoint {
+    pub const fn new(t: f64, w: f64) -> WidthPoint {
+        WidthPoint { t, w }
+    }
+}
+
+/// The width between control points, eased from one to the next (a smooth swelling, as
+/// Illustrator's width tool draws it); before the first and after the last it stays.
+pub fn width_at(points: &[WidthPoint], t: f64) -> f64 {
+    let Some(first) = points.first() else { return 1.0 };
+    if t <= first.t {
+        return first.w;
+    }
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.t {
+            let u = if b.t - a.t > 1e-9 { (t - a.t) / (b.t - a.t) } else { 1.0 };
+            let s = u * u * (3.0 - 2.0 * u);
+            return a.w + (b.w - a.w) * s;
+        }
+    }
+    points.last().map(|p| p.w).unwrap_or(1.0)
+}
+
+impl StrokeStyle {
+    /// The variable width's control points in order along the line, or None for an even width
+    /// (an old three-value profile is read as three points).
+    pub fn width_points(&self) -> Option<Vec<WidthPoint>> {
+        if !self.widths.is_empty() {
+            let mut v = self.widths.clone();
+            v.sort_by(|a, b| a.t.total_cmp(&b.t));
+            return Some(v);
+        }
+        self.profile.map(|[s, m, e]| vec![WidthPoint::new(0.0, s), WidthPoint::new(0.5, m), WidthPoint::new(1.0, e)])
+    }
+}
+
+/// A named dash pattern of the document's library (dashes and gaps, in line widths).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NamedDash {
+    pub name: String,
+    pub dash: Vec<f64>,
+}
+
+/// A named width profile of the document's library.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NamedProfile {
+    pub name: String,
+    pub widths: Vec<WidthPoint>,
+}
+
+/// A brush for lines (CorelDRAW's artistic media, Illustrator's brushes): how the line swells,
+/// its pen, ends, corners and dashes; the colour and base width stay the line's own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrushPreset {
+    pub name: String,
+    pub widths: Vec<WidthPoint>,
+    pub nib: Option<Nib>,
+    pub cap: Cap,
+    pub join: Join,
+    pub dash: Vec<f64>,
+}
+
+impl BrushPreset {
+    /// This brush on a line style (colour and width kept).
+    pub fn apply(&self, st: &StrokeStyle) -> StrokeStyle {
+        StrokeStyle { widths: self.widths.clone(), profile: None, nib: self.nib, cap: self.cap, join: self.join, dash: self.dash.clone(), ..st.clone() }
+    }
+    /// A brush made from a line style.
+    pub fn from_stroke(name: &str, st: &StrokeStyle) -> BrushPreset {
+        BrushPreset { name: name.into(), widths: st.width_points().unwrap_or_default(), nib: st.nib, cap: st.cap, join: st.join, dash: st.dash.clone() }
+    }
+}
+
+/// The line styles, width profiles and brushes a document keeps besides the built-in ones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StrokeLibrary {
+    pub dashes: Vec<NamedDash>,
+    pub profiles: Vec<NamedProfile>,
+    pub brushes: Vec<BrushPreset>,
+}
+
+/// The built-in dash patterns (dashes and gaps in line widths; 0.01 draws a dot with round ends).
+pub fn builtin_dashes() -> Vec<NamedDash> {
+    [("Continuo", vec![]), ("Guiones", vec![4.0, 2.0]), ("Puntos", vec![0.01, 2.0]), ("Guion y punto", vec![5.0, 2.0, 0.01, 2.0]), ("Guion largo", vec![9.0, 3.0]), ("Puntos espaciados", vec![0.01, 4.0]), ("Guion, dos puntos", vec![6.0, 2.0, 0.01, 2.0, 0.01, 2.0])].into_iter().map(|(n, d)| NamedDash { name: n.into(), dash: d }).collect()
+}
+
+/// The built-in width profiles.
+pub fn builtin_profiles() -> Vec<NamedProfile> {
+    let p = |t: f64, w: f64| WidthPoint::new(t, w);
+    [
+        ("Uniforme", vec![p(0.0, 1.0), p(1.0, 1.0)]),
+        ("Afilado en los extremos", vec![p(0.0, 0.15), p(0.5, 1.0), p(1.0, 0.15)]),
+        ("Afilado al final", vec![p(0.0, 1.0), p(1.0, 0.08)]),
+        ("Afilado al inicio", vec![p(0.0, 0.08), p(1.0, 1.0)]),
+        ("Hinchado", vec![p(0.0, 0.35), p(0.5, 1.6), p(1.0, 0.35)]),
+        ("Cintura", vec![p(0.0, 1.2), p(0.5, 0.3), p(1.0, 1.2)]),
+        ("Pincelada", vec![p(0.0, 0.1), p(0.18, 1.15), p(0.7, 0.8), p(1.0, 0.05)]),
+    ]
+    .into_iter()
+    .map(|(n, w)| NamedProfile { name: n.into(), widths: w })
+    .collect()
+}
+
+/// The built-in brushes.
+pub fn builtin_brushes() -> Vec<BrushPreset> {
+    let p = |t: f64, w: f64| WidthPoint::new(t, w);
+    vec![
+        BrushPreset { name: "Pincel cónico".into(), widths: vec![p(0.0, 0.12), p(0.5, 1.0), p(1.0, 0.12)], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![] },
+        BrushPreset { name: "Tinta".into(), widths: vec![p(0.0, 0.3), p(0.15, 1.1), p(0.6, 0.7), p(1.0, 0.15)], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![] },
+        BrushPreset { name: "Rotulador".into(), widths: vec![], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![] },
+        BrushPreset { name: "Plumilla caligráfica".into(), widths: vec![], nib: Some(Nib { angle: 40.0, thin: 0.15 }), cap: Cap::Round, join: Join::Round, dash: vec![] },
+        BrushPreset { name: "Punteado".into(), widths: vec![], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![0.01, 2.0] },
+    ]
 }
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None }
+        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![] }
     }
 }
 
@@ -327,11 +455,14 @@ pub struct PNode {
     pub cin: [f64; 2],
     pub cout: [f64; 2],
     pub smooth: bool,
+    /// Symmetric (with `smooth`): both handles keep the same length, one mirroring the other.
+    #[serde(default)]
+    pub sym: bool,
 }
 
 impl PNode {
     pub fn corner(x: f64, y: f64) -> PNode {
-        PNode { p: [x, y], cin: [x, y], cout: [x, y], smooth: false }
+        PNode { p: [x, y], cin: [x, y], cout: [x, y], smooth: false, sym: false }
     }
 }
 
@@ -401,14 +532,14 @@ impl VPath {
                     if let Some(l) = s.nodes.last_mut() {
                         l.cout = c1;
                     }
-                    s.nodes.push(PNode { p: pt(p), cin: c2, cout: pt(p), smooth: true });
+                    s.nodes.push(PNode { p: pt(p), cin: c2, cout: pt(p), smooth: true, sym: false });
                 }
                 PathEl::CurveTo(c1, c2, p) => {
                     let s = cur.get_or_insert_with(SubPath::default);
                     if let Some(l) = s.nodes.last_mut() {
                         l.cout = pt(c1);
                     }
-                    s.nodes.push(PNode { p: pt(p), cin: pt(c2), cout: pt(p), smooth: true });
+                    s.nodes.push(PNode { p: pt(p), cin: pt(c2), cout: pt(p), smooth: true, sym: false });
                 }
                 PathEl::ClosePath => {
                     if let Some(mut s) = cur.take() {
@@ -482,6 +613,43 @@ pub enum ShapeKind {
     FlowDelay,
     FlowManualOp,
     FlowDisplay,
+    // Formas y figuras (2026-11-20): Affinity's range of shapes, in Pixelmator's collections.
+    RightTriangle,
+    Parallelogram,
+    Semicircle,
+    QuarterCircle,
+    Segment,
+    Arc,
+    Tear,
+    Leaf,
+    Frame,
+    Corner,
+    RoundCorner,
+    XMark,
+    Check,
+    Cylinder,
+    Cube,
+    DoubleStar,
+    SquareStar,
+    Seal,
+    Sun,
+    Flower,
+    Gem,
+    Chevron,
+    HomePlate,
+    QuadArrow,
+    CurvedArrow,
+    UTurnArrow,
+    CircularArrow,
+    CalloutEllipse,
+    Bookmark,
+    Tag,
+    Shield,
+    Flag,
+    Pin,
+    House,
+    Ribbon,
+    Cat,
 }
 
 const SHAPE_NAMES: [(&str, &str); ShapeKind::COUNT] = [
@@ -518,6 +686,42 @@ const SHAPE_NAMES: [(&str, &str); ShapeKind::COUNT] = [
     ("Retraso", "shape:flow-delay"),
     ("Operación manual", "shape:flow-manual-op"),
     ("Pantalla", "shape:flow-display"),
+    ("Triángulo rectángulo", "shape:right-triangle"),
+    ("Paralelogramo", "shape:parallelogram"),
+    ("Semicírculo", "shape:semicircle"),
+    ("Cuarto de círculo", "shape:quarter-circle"),
+    ("Segmento circular", "shape:segment"),
+    ("Arco", "shape:arc"),
+    ("Lágrima", "shape:tear"),
+    ("Hoja", "shape:leaf"),
+    ("Marco", "shape:frame"),
+    ("Esquina", "shape:corner"),
+    ("Esquina redondeada", "shape:round-corner"),
+    ("Aspa", "shape:x-mark"),
+    ("Visto", "shape:check"),
+    ("Cilindro", "shape:cylinder"),
+    ("Cubo", "shape:cube"),
+    ("Estrella doble", "shape:double-star"),
+    ("Estrella cuadrada", "shape:square-star"),
+    ("Sello", "shape:seal"),
+    ("Sol", "shape:sun"),
+    ("Flor", "shape:flower"),
+    ("Gema", "shape:gem"),
+    ("Galón", "shape:chevron"),
+    ("Pentágono de flecha", "shape:home-plate"),
+    ("Flecha de cuatro puntas", "shape:quad-arrow"),
+    ("Flecha curva", "shape:curved-arrow"),
+    ("Flecha en U", "shape:u-turn-arrow"),
+    ("Flecha circular", "shape:circular-arrow"),
+    ("Bocadillo elíptico", "shape:callout-ellipse"),
+    ("Marcador", "shape:bookmark"),
+    ("Etiqueta", "shape:tag"),
+    ("Escudo", "shape:shield"),
+    ("Bandera", "shape:flag"),
+    ("Marcador de mapa", "shape:pin"),
+    ("Casa", "shape:house"),
+    ("Cinta", "shape:ribbon"),
+    ("Gato", "shape:cat"),
 ];
 
 /// A shape's setting: label, default, smallest, largest, unit, whole numbers only.
@@ -531,7 +735,7 @@ pub struct ShapeParam {
 }
 
 impl ShapeKind {
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 69;
     pub const ALL: [ShapeKind; ShapeKind::COUNT] = [
         ShapeKind::Triangle,
         ShapeKind::Diamond,
@@ -566,6 +770,42 @@ impl ShapeKind {
         ShapeKind::FlowDelay,
         ShapeKind::FlowManualOp,
         ShapeKind::FlowDisplay,
+        ShapeKind::RightTriangle,
+        ShapeKind::Parallelogram,
+        ShapeKind::Semicircle,
+        ShapeKind::QuarterCircle,
+        ShapeKind::Segment,
+        ShapeKind::Arc,
+        ShapeKind::Tear,
+        ShapeKind::Leaf,
+        ShapeKind::Frame,
+        ShapeKind::Corner,
+        ShapeKind::RoundCorner,
+        ShapeKind::XMark,
+        ShapeKind::Check,
+        ShapeKind::Cylinder,
+        ShapeKind::Cube,
+        ShapeKind::DoubleStar,
+        ShapeKind::SquareStar,
+        ShapeKind::Seal,
+        ShapeKind::Sun,
+        ShapeKind::Flower,
+        ShapeKind::Gem,
+        ShapeKind::Chevron,
+        ShapeKind::HomePlate,
+        ShapeKind::QuadArrow,
+        ShapeKind::CurvedArrow,
+        ShapeKind::UTurnArrow,
+        ShapeKind::CircularArrow,
+        ShapeKind::CalloutEllipse,
+        ShapeKind::Bookmark,
+        ShapeKind::Tag,
+        ShapeKind::Shield,
+        ShapeKind::Flag,
+        ShapeKind::Pin,
+        ShapeKind::House,
+        ShapeKind::Ribbon,
+        ShapeKind::Cat,
     ];
     pub fn idx(self) -> usize {
         self as usize
@@ -584,7 +824,7 @@ impl ShapeKind {
     }
     /// A flowchart shape (the Flowchart tool's).
     pub fn is_flow(self) -> bool {
-        self.idx() >= ShapeKind::FlowProcess.idx()
+        (ShapeKind::FlowProcess.idx()..=ShapeKind::FlowDisplay.idx()).contains(&self.idx())
     }
     pub fn param(self) -> Option<ShapeParam> {
         let p = |label, default, min, max, suffix, whole| Some(ShapeParam { label, default, min, max, suffix, whole });
@@ -606,6 +846,20 @@ impl ShapeKind {
             ShapeKind::Callout => p("Cola", 28.0, 15.0, 85.0, " %", false),
             ShapeKind::Cloud => p("Ondas", 7.0, 4.0, 14.0, "", true),
             ShapeKind::Spiral => p("Vueltas", 3.0, 1.0, 12.0, "", false),
+            ShapeKind::Parallelogram => p("Inclinación", 25.0, 0.0, 80.0, " %", false),
+            ShapeKind::Segment => p("Ángulo", 140.0, 20.0, 340.0, "°", false),
+            ShapeKind::Arc => p("Ángulo", 180.0, 20.0, 350.0, "°", false),
+            ShapeKind::Frame => p("Grosor", 15.0, 2.0, 45.0, " %", false),
+            ShapeKind::Corner | ShapeKind::RoundCorner => p("Grosor", 30.0, 5.0, 90.0, " %", false),
+            ShapeKind::XMark => p("Grosor", 24.0, 8.0, 60.0, " %", false),
+            ShapeKind::DoubleStar => p("Puntas", 8.0, 3.0, 30.0, "", true),
+            ShapeKind::SquareStar => p("Puntas", 6.0, 3.0, 30.0, "", true),
+            ShapeKind::Seal => p("Ondas", 14.0, 6.0, 40.0, "", true),
+            ShapeKind::Sun => p("Rayos", 12.0, 6.0, 36.0, "", true),
+            ShapeKind::Flower => p("Pétalos", 6.0, 3.0, 16.0, "", true),
+            ShapeKind::Chevron => p("Punta", 40.0, 10.0, 90.0, " %", false),
+            ShapeKind::HomePlate => p("Punta", 30.0, 5.0, 90.0, " %", false),
+            ShapeKind::CalloutEllipse => p("Cola", 30.0, 15.0, 85.0, " %", false),
             _ => None,
         }
     }
@@ -780,11 +1034,30 @@ fn fit_unit(mut b: BezPath) -> BezPath {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geom {
-    /// A rectangle from (0,0) to (w,h) with rounded corners.
-    Rect { w: f64, h: f64, r: f64 },
+    /// A rectangle from (0,0) to (w,h) with rounded corners: `r` all of them, or `rc` each one
+    /// (top left, top right, bottom right, bottom left), as Affinity's corners.
+    Rect {
+        w: f64,
+        h: f64,
+        r: f64,
+        #[serde(default)]
+        rc: Option<[f64; 4]>,
+    },
     Ellipse { w: f64, h: f64 },
-    /// A regular polygon or star inside (0,0)-(w,h); `inner` is the star's inner radius ratio.
-    Polygon { w: f64, h: f64, sides: u32, star: bool, inner: f64 },
+    /// A regular polygon or star inside (0,0)-(w,h); `inner` is the star's inner radius ratio
+    /// (how sharp its points are), `round` how far along each side its corners are rounded
+    /// (0..0.5) and `twist` how far its inner points turn towards the next point (-1..1).
+    Polygon {
+        w: f64,
+        h: f64,
+        sides: u32,
+        star: bool,
+        inner: f64,
+        #[serde(default)]
+        round: f64,
+        #[serde(default)]
+        twist: f64,
+    },
     /// One of the Shape tool's other shapes inside (0,0)-(w,h), with its setting `a`.
     Preset { kind: ShapeKind, w: f64, h: f64, a: f64 },
     Path(VPath),
@@ -819,29 +1092,41 @@ impl Geom {
 
     fn to_bez_raw(&self) -> BezPath {
         match self {
-            Geom::Rect { w, h, r } => {
-                let rr = r.min(w.abs() / 2.0).min(h.abs() / 2.0).max(0.0);
+            Geom::Rect { w, h, .. } => {
                 let rect = Rect::new(0.0, 0.0, *w, *h);
-                if rr > 0.0 {
-                    kurbo::RoundedRect::from_rect(rect, rr).to_path(0.1)
+                let [tl, tr, br, bl] = self.rect_radii().unwrap_or([0.0; 4]);
+                if tl + tr + br + bl > 0.0 {
+                    kurbo::RoundedRect::from_rect(rect.abs(), kurbo::RoundedRectRadii::new(tl, tr, br, bl)).to_path(0.1)
                 } else {
                     rect.to_path(0.1)
                 }
             }
             Geom::Ellipse { w, h } => kurbo::Ellipse::from_rect(Rect::new(0.0, 0.0, *w, *h)).to_path(0.05),
-            Geom::Polygon { w, h, sides, star, inner } => {
-                let n = (*sides).max(3) as usize;
-                let (cx, cy, rx, ry) = (w / 2.0, h / 2.0, w / 2.0, h / 2.0);
+            Geom::Polygon { round, .. } => {
+                let pts = self.polygon_points();
+                let n = pts.len();
                 let mut b = BezPath::new();
-                let count = if *star { n * 2 } else { n };
-                for i in 0..count {
-                    let a = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::TAU / count as f64;
-                    let k = if *star && i % 2 == 1 { *inner } else { 1.0 };
-                    let p = (cx + rx * k * a.cos(), cy + ry * k * a.sin());
-                    if i == 0 {
-                        b.move_to(p);
-                    } else {
-                        b.line_to(p);
+                let round = round.clamp(0.0, 0.5);
+                if round <= 1e-6 {
+                    for (i, p) in pts.iter().enumerate() {
+                        if i == 0 {
+                            b.move_to(*p);
+                        } else {
+                            b.line_to(*p);
+                        }
+                    }
+                } else {
+                    // Each corner cut `round` of the way along its sides and curved through it.
+                    for i in 0..n {
+                        let (prev, v, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+                        let a = v + (prev - v) * round;
+                        let z = v + (next - v) * round;
+                        if i == 0 {
+                            b.move_to(a);
+                        } else {
+                            b.line_to(a);
+                        }
+                        b.quad_to(v, z);
                     }
                 }
                 b.close_path();
@@ -856,6 +1141,30 @@ impl Geom {
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1),
             Geom::Connector(c) => c.path(),
         }
+    }
+    /// A rectangle's corner radii (top left, top right, bottom right, bottom left), each no more
+    /// than half the shorter side.
+    pub fn rect_radii(&self) -> Option<[f64; 4]> {
+        let Geom::Rect { w, h, r, rc } = self else { return None };
+        let most = (w.abs() / 2.0).min(h.abs() / 2.0).max(0.0);
+        Some(rc.unwrap_or([*r; 4]).map(|v| v.clamp(0.0, most)))
+    }
+    /// A polygon's or star's corners, from the top clockwise (a star's inner points turned by
+    /// its twist).
+    pub fn polygon_points(&self) -> Vec<kurbo::Point> {
+        let Geom::Polygon { w, h, sides, star, inner, twist, .. } = self else { return vec![] };
+        let n = (*sides).max(3) as usize;
+        let (cx, cy, rx, ry) = (w / 2.0, h / 2.0, w / 2.0, h / 2.0);
+        let count = if *star { n * 2 } else { n };
+        let step = std::f64::consts::TAU / count as f64;
+        (0..count)
+            .map(|i| {
+                let inner_pt = *star && i % 2 == 1;
+                let a = -std::f64::consts::FRAC_PI_2 + i as f64 * step + if inner_pt { twist.clamp(-1.0, 1.0) * step } else { 0.0 };
+                let k = if inner_pt { *inner } else { 1.0 };
+                kurbo::Point::new(cx + rx * k * a.cos(), cy + ry * k * a.sin())
+            })
+            .collect()
     }
     pub fn kind_name(&self) -> &'static str {
         match self {
@@ -1692,6 +2001,26 @@ impl Node {
             _ => None,
         }
     }
+    /// Its box with its outline: out to the outline's outer edge (a centred 6 pt outline adds
+    /// 3 pt all round), mitred corners, caps and arrowheads included (its own units).
+    pub fn outline_bounds(&self) -> Option<Rect> {
+        match &self.kind {
+            Kind::Shape(s) if s.stroke.visible() && !matches!(s.geom, Geom::Table(_)) => Some(crate::strokes::stroke_bounds(&s.geom.to_bez(), &s.stroke)),
+            Kind::Text(t) if t.stroke.visible() => Some(crate::strokes::stroke_bounds(&kurbo::Shape::to_path(&Rect::new(0.0, 0.0, t.w, t.h), 0.1), &t.stroke)),
+            _ => self.local_bounds(),
+        }
+    }
+    /// The box of its geometry alone (no outline), on the page.
+    pub fn geom_page_bounds(&self) -> Option<Rect> {
+        match &self.kind {
+            Kind::Group => self.children.iter().filter_map(|c| c.geom_page_bounds()).reduce(|a, b| a.union(b)),
+            Kind::Adjust(_) => None,
+            _ => {
+                let lb = self.local_bounds()?;
+                Some(self.xf()?.transform_rect_bbox(self.vfx.warped_box(lb)))
+            }
+        }
+    }
     /// Bounds on the page (axis-aligned), including children for groups.
     pub fn page_bounds(&self) -> Option<Rect> {
         match &self.kind {
@@ -1706,7 +2035,8 @@ impl Node {
             }
             Kind::Adjust(_) => None,
             _ => {
-                let lb = self.local_bounds()?;
+                // The outline counts: the box reaches its outer edge.
+                let lb = self.outline_bounds()?;
                 let xf = self.xf()?;
                 // Envelopes and perspective move the outline; an extrusion adds its sides.
                 let mut b = xf.transform_rect_bbox(self.vfx.warped_box(lb));
@@ -1760,6 +2090,34 @@ pub struct Guide {
     pub pos: f64,
 }
 
+/// How the guides, the margins, the columns with their gutters and the grid look on screen,
+/// set in the page options and kept with the document.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuideLook {
+    /// RGBA colours.
+    pub guide: [u8; 4],
+    pub margin: [u8; 4],
+    pub column: [u8; 4],
+    pub grid: [u8; 4],
+    /// The grid: spacing (points), kind (see GRID_KINDS) and every how many spacings a stronger
+    /// line falls (0: none).
+    pub grid_size: f64,
+    pub grid_kind: u8,
+    pub grid_major: u32,
+    /// Guides made, moved or deleted on one page do the same on every page.
+    pub guides_all: bool,
+}
+
+/// The grid's kinds, as the page options name them.
+pub const GRID_KINDS: [&str; 3] = ["Líneas", "Puntos", "Cruces"];
+
+impl Default for GuideLook {
+    fn default() -> Self {
+        GuideLook { guide: [0x00, 0xB4, 0xE6, 255], margin: [0xC0, 0x4B, 0xD6, 255], column: [0x8E, 0x6B, 0xF0, 255], grid: [90, 135, 240, 70], grid_size: 12.0, grid_kind: 0, grid_major: 0, guides_all: false }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub id: u64,
@@ -1776,11 +2134,31 @@ pub struct Page {
     pub columns: u32,
     pub gutter: f64,
     pub guides: Vec<Guide>,
+    /// Where the rulers' zero is on this page (points from its top-left corner); None: the
+    /// corner itself. Each page keeps its own.
+    #[serde(default)]
+    pub origin: Option<(f64, f64)>,
+    /// With a master: the page keeps its own size, margins, columns, paper and zero point
+    /// instead of taking the master's (InDesign's page override). Off, the master passes all of
+    /// its setup to the page and every change to it.
+    #[serde(default)]
+    pub own_setup: bool,
 }
 
 impl Page {
     pub fn new(id: u64, name: &str, w: f64, h: f64) -> Page {
-        Page { id, name: name.into(), w, h, layers: vec![], master: None, bg: Some(Rgba::WHITE), margins: [36.0; 4], columns: 1, gutter: 12.0, guides: vec![] }
+        Page { id, name: name.into(), w, h, layers: vec![], master: None, bg: Some(Rgba::WHITE), margins: [36.0; 4], columns: 1, gutter: 12.0, guides: vec![], origin: None, own_setup: false }
+    }
+    /// The page's own setup was changed by hand: with a master, it keeps it from now on
+    /// (InDesign's override) instead of taking the master's again.
+    pub fn keep_own_setup(&mut self) {
+        if self.master.is_some() {
+            self.own_setup = true;
+        }
+    }
+    /// The rulers' zero on this page.
+    pub fn zero(&self) -> Point {
+        self.origin.map(|(x, y)| Point::new(x, y)).unwrap_or(Point::ZERO)
     }
     pub fn rect(&self) -> Rect {
         Rect::new(0.0, 0.0, self.w, self.h)
@@ -1865,6 +2243,12 @@ pub struct Document {
     pub swatches: Vec<Swatch>,
     pub next_id: u64,
     pub start_number: u32,
+    /// Guides, margins, columns and grid on screen (page options).
+    #[serde(default)]
+    pub look: GuideLook,
+    /// The document's own dash patterns, width profiles and line brushes.
+    #[serde(default)]
+    pub library: StrokeLibrary,
 }
 
 /// Where a node lives: a page (or master) and the index path down the layer tree.
@@ -2027,6 +2411,36 @@ impl Document {
     /// The page number shown for page `i`.
     pub fn page_number(&self, i: usize) -> u32 {
         self.start_number + i as u32
+    }
+    /// Every page with a master takes the master's whole setup (size, margins, columns,
+    /// gutter and paper colour), unless it keeps its own; its items and guides show on the page
+    /// as they are drawn. (The rulers' zero passes when the master is applied, and then each
+    /// page can move its own.) True when a page changed.
+    pub fn sync_masters(&mut self) -> bool {
+        if self.masters.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for p in self.pages.iter_mut() {
+            if p.own_setup {
+                continue;
+            }
+            let Some(m) = p.master.and_then(|m| self.masters.get(m)) else { continue };
+            if p.w != m.w || p.h != m.h || p.margins != m.margins || p.columns != m.columns || p.gutter != m.gutter || p.bg != m.bg {
+                p.w = m.w;
+                p.h = m.h;
+                p.margins = m.margins;
+                p.columns = m.columns;
+                p.gutter = m.gutter;
+                p.bg = m.bg;
+                changed = true;
+            }
+        }
+        changed
+    }
+    /// How many pages use master `m`.
+    pub fn master_users(&self, m: usize) -> usize {
+        self.pages.iter().filter(|p| p.master == Some(m)).count()
     }
     pub fn all_nodes(&self, f: &mut dyn FnMut(&Node)) {
         for p in self.pages.iter().chain(self.masters.iter()) {

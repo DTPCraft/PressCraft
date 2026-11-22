@@ -113,6 +113,87 @@ pub fn app_icon(ctx: &egui::Context, px: u32) -> Option<TextureHandle> {
     made
 }
 
+/// The app's icon as PNG bytes, `px` wide.
+fn icon_png(px: u32) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder as _;
+    let pm = rasterize(APP_ICON_SVG, px).ok_or("no se pudo dibujar el icono")?;
+    let rgba = pm.take_demultiplied();
+    let mut out = vec![];
+    image::codecs::png::PngEncoder::new(&mut out).write_image(&rgba, px, px, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The app's icon at every size the installers use (`--write-icons <folder>`):
+/// `presscraft-<n>.png` from 16 to 1024 pixels (Linux's icon theme), `presscraft.icns` (the Mac)
+/// and `presscraft.ico` from 16 to 256 (Windows: the small sizes as 32-bit bitmaps, which every
+/// Windows tool reads, and 256 as PNG).
+pub fn write_app_icons(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for px in [16, 32, 48, 64, 128, 256, 512, 1024] {
+        std::fs::write(dir.join(format!("presscraft-{px}.png")), icon_png(px)?).map_err(|e| e.to_string())?;
+    }
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256];
+    let mut images: Vec<Vec<u8>> = vec![];
+    for &px in &sizes {
+        if px == 256 {
+            images.push(icon_png(px)?);
+            continue;
+        }
+        let rgba = rasterize(APP_ICON_SVG, px).ok_or("no se pudo dibujar el icono")?.take_demultiplied();
+        // BITMAPINFOHEADER (the height counts the colour rows and the mask's), the pixels in BGRA
+        // from the bottom row up, then the 1-bit mask (empty: the alpha channel says it all).
+        let mask_row = px.div_ceil(32) * 4;
+        let mut b = vec![];
+        for v in [40u32, px, px * 2] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(1u16.to_le_bytes());
+        b.extend(32u16.to_le_bytes());
+        for v in [0u32, px * px * 4 + mask_row * px, 0, 0, 0, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        for y in (0..px).rev() {
+            for x in 0..px {
+                let i = ((y * px + x) * 4) as usize;
+                b.extend([rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
+            }
+        }
+        b.resize(b.len() + (mask_row * px) as usize, 0);
+        images.push(b);
+    }
+    let mut ico = vec![];
+    for v in [0u16, 1, sizes.len() as u16] {
+        ico.extend(v.to_le_bytes());
+    }
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (px, data) in sizes.iter().zip(&images) {
+        let d = if *px >= 256 { 0 } else { *px as u8 };
+        ico.extend([d, d, 0, 0]);
+        ico.extend(1u16.to_le_bytes());
+        ico.extend(32u16.to_le_bytes());
+        ico.extend((data.len() as u32).to_le_bytes());
+        ico.extend(offset.to_le_bytes());
+        offset += data.len() as u32;
+    }
+    for data in &images {
+        ico.extend(data);
+    }
+    std::fs::write(dir.join("presscraft.ico"), ico).map_err(|e| e.to_string())?;
+    // The Mac's .icns, written here because `iconutil` refuses every icon set on macOS 26: one PNG
+    // per size, each under the code the Mac reads it by (16 to 512 points at 1× and 2×).
+    let mut entries = vec![];
+    for (code, px) in [(b"icp4", 16u32), (b"icp5", 32), (b"ic11", 32), (b"ic12", 64), (b"ic07", 128), (b"ic13", 256), (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024)] {
+        let png = icon_png(px)?;
+        entries.extend(code);
+        entries.extend((png.len() as u32 + 8).to_be_bytes());
+        entries.extend(png);
+    }
+    let mut icns = b"icns".to_vec();
+    icns.extend((entries.len() as u32 + 8).to_be_bytes());
+    icns.extend(entries);
+    std::fs::write(dir.join("presscraft.icns"), icns).map_err(|e| e.to_string())
+}
+
 /// The window icon (straight RGBA).
 pub fn window_icon() -> egui::IconData {
     match rasterize(APP_ICON_SVG, 256) {

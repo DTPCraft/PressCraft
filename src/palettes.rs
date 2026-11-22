@@ -8,6 +8,45 @@ use crate::model::*;
 use crate::tools::Tool;
 use eframe::egui::{self, RichText, Vec2};
 
+/// What the Outline options add to or take from the document's library.
+#[derive(Clone)]
+enum LibOp {
+    AddDash(NamedDash),
+    AddProfile(NamedProfile),
+    AddBrush(BrushPreset),
+    RemoveDash(usize),
+    RemoveProfile(usize),
+    RemoveBrush(usize),
+}
+
+/// A button that opens a small pop-up to name what is saved; the name when «Guardar» is
+/// pressed (an empty one isn't taken).
+fn name_popup(ui: &mut egui::Ui, id: &str, label: &str, suggestion: &str) -> Option<String> {
+    let key = egui::Id::new(("name-popup", id));
+    let resp = ui.button(label);
+    let mut out = None;
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let mut name: String = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| suggestion.to_string());
+        ui.label("Nombre");
+        let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal(|ui| {
+            if (ui.button("Guardar").clicked() || enter) && !name.trim().is_empty() {
+                out = Some(name.trim().to_string());
+                ui.close();
+            }
+            if ui.button("Cancelar").clicked() {
+                ui.close();
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(key, name));
+    });
+    if out.is_some() {
+        ui.data_mut(|d| d.remove::<String>(key));
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NodeOp {
     Cusp,
@@ -21,10 +60,11 @@ pub enum NodeOp {
     Break,
     Close,
     Reverse,
+    SetStart,
 }
 
 impl NodeOp {
-    pub const ALL: [(NodeOp, &'static str, &'static str); 11] = [
+    pub const ALL: [(NodeOp, &'static str, &'static str); 12] = [
         (NodeOp::Cusp, "Cúspide", "Los manejadores se mueven por separado"),
         (NodeOp::Smooth, "Suavizado", "Manejadores alineados, cada uno con su largo"),
         (NodeOp::Symmetric, "Simétrico", "Manejadores alineados y del mismo largo"),
@@ -35,7 +75,8 @@ impl NodeOp {
         (NodeOp::Join, "Unir nodos", "Une los dos extremos del trayecto en un nodo"),
         (NodeOp::Break, "Separar nodo", "Abre el trayecto en el nodo"),
         (NodeOp::Close, "Cerrar con línea", "Une los extremos con un tramo recto"),
-        (NodeOp::Reverse, "Invertir dirección", "El trayecto empieza por el otro extremo"),
+        (NodeOp::Reverse, "Invertir dirección", "El trayecto empieza por el otro extremo (las flechas muestran su dirección)"),
+        (NodeOp::SetStart, "Punto inicial", "El trayecto empieza en el nodo elegido (si está cerrado) o por ese extremo (si está abierto)"),
     ];
 }
 
@@ -85,8 +126,12 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
         let nd = &mut sub.nodes[k];
         let p = v(nd.p);
         match op {
-            NodeOp::Cusp => nd.smooth = false,
+            NodeOp::Cusp => {
+                nd.smooth = false;
+                nd.sym = false;
+            }
             NodeOp::Smooth | NodeOp::Symmetric => {
+                nd.sym = op == NodeOp::Symmetric;
                 let (mut lin, mut lout) = (p.sub(v(nd.cin)).len(), v(nd.cout).sub(p).len());
                 let mut dir = v(nd.cout).sub(v(nd.cin));
                 if dir.len() < 1e-9 || lin < 1e-9 || lout < 1e-9 {
@@ -144,7 +189,7 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
             let m = mid(r0, r1);
             sub.nodes[k].cout = q0.arr();
             sub.nodes[j].cin = q2.arr();
-            let node = PNode { p: m.arr(), cin: r0.arr(), cout: r1.arr(), smooth: true };
+            let node = PNode { p: m.arr(), cin: r0.arr(), cout: r1.arr(), smooth: true, sym: false };
             let at = k + 1;
             sub.nodes.insert(at, node);
             Some(at)
@@ -204,6 +249,21 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
                 std::mem::swap(&mut nd.cin, &mut nd.cout);
             }
             i.map(|k| n - 1 - k.min(n - 1))
+        }
+        NodeOp::SetStart => {
+            let k = i?.min(n - 1);
+            if sub.closed {
+                sub.nodes.rotate_left(k);
+                Some(0)
+            } else if k + 1 == n {
+                sub.nodes.reverse();
+                for nd in &mut sub.nodes {
+                    std::mem::swap(&mut nd.cin, &mut nd.cout);
+                }
+                Some(0)
+            } else {
+                i
+            }
         }
     }
 }
@@ -414,8 +474,8 @@ impl App {
                         ui.horizontal(|ui| {
                             color_button(ui, &mut s.1);
                             let mut t = s.0 * 100.0;
-                            ui.spacing_mut().slider_width = 120.0;
-                            if ui.add(egui::Slider::new(&mut t, 0.0..=100.0).suffix(" %")).changed() {
+                            let room = (ui.available_width() - 28.0).max(90.0);
+                            if crate::theme::pslider_sized(ui, room, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
                                 s.0 = t / 100.0;
                             }
                             if n > 2 && crate::theme::icon_button(ui, &pal, "minus", 20.0, false, "Quitar el color").clicked() {
@@ -464,6 +524,13 @@ impl App {
         let pal = self.pal;
         let (ids, st0) = self.current_stroke();
         let mut st = st0.clone();
+        // The document's own line styles, width profiles and brushes, and what is added to or
+        // taken from them here.
+        let lib = self.tab().map(|t| t.doc.library.clone()).unwrap_or_default();
+        let mut lib_op: Option<LibOp> = None;
+        let mut dashes = builtin_dashes();
+        let own_dashes = dashes.len();
+        dashes.extend(lib.dashes.iter().cloned());
         egui::Grid::new("outline-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Color");
             ui.horizontal(|ui| {
@@ -483,16 +550,22 @@ impl App {
             ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).max_decimals(2).suffix(" pt"));
             ui.end_row();
             ui.label("Estilo");
-            let dashes: [(&str, Vec<f64>); 6] = [("Continuo", vec![]), ("Guiones", vec![4.0, 2.0]), ("Puntos", vec![0.01, 2.0]), ("Guion y punto", vec![5.0, 2.0, 0.01, 2.0]), ("Guion largo", vec![9.0, 3.0]), ("Puntos espaciados", vec![0.01, 4.0])];
-            let cur = dashes.iter().find(|(_, d)| *d == st.dash).map(|(n, _)| *n).unwrap_or("Personalizado");
+            // Each style with a picture of it; the document's own ones can be taken away.
+            let cur = dashes.iter().find(|d| d.dash == st.dash).map(|d| d.name.clone()).unwrap_or_else(|| "Personalizado".into());
             crate::theme::combo("outline-dash").selected_text(cur).show_ui(ui, |ui| {
-                for (n, d) in &dashes {
-                    if ui.selectable_label(st.dash == *d, *n).clicked() {
-                        st.dash = d.clone();
-                        if d.first() == Some(&0.01) {
-                            st.cap = Cap::Round;
+                for (i, d) in dashes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let pic = crate::widths::dash_preview(ui, &pal, &d.dash, Vec2::new(56.0, 16.0));
+                        if ui.selectable_label(st.dash == d.dash, &d.name).clicked() || pic.clicked() {
+                            st.dash = d.dash.clone();
+                            if d.dash.first() == Some(&0.01) {
+                                st.cap = Cap::Round;
+                            }
                         }
-                    }
+                        if i >= own_dashes && ui.small_button("×").on_hover_text("Quitar este estilo del documento").clicked() {
+                            lib_op = Some(LibOp::RemoveDash(i - own_dashes));
+                        }
+                    });
                 }
             });
             ui.end_row();
@@ -531,18 +604,157 @@ impl App {
                 }
             });
         }
-        let mut var = st.profile.is_some();
-        if ui.checkbox(&mut var, "Grosor variable").changed() {
-            st.profile = var.then_some([0.2, 1.0, 0.2]);
+        // Dashes: up to three dash-and-gap pairs, in line widths, and the pattern added to the
+        // document's styles (CorelDRAW's line style editor, Illustrator's dashed line).
+        if crate::theme::fold_header(ui, &pal, "dash-edit", "Editar los guiones", false) {
+            let mut pairs = [(0.0f64, 0.0f64); 3];
+            for (i, v) in st.dash.chunks(2).take(3).enumerate() {
+                pairs[i] = (v[0], v.get(1).copied().unwrap_or(v[0]));
+            }
+            let mut edited = false;
+            egui::Grid::new("dash-pairs").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                for (i, (d, g)) in pairs.iter_mut().enumerate() {
+                    ui.label(format!("{}", i + 1));
+                    edited |= ui.add(egui::DragValue::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×")).changed();
+                    edited |= ui.add(egui::DragValue::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×")).changed();
+                    ui.end_row();
+                }
+            });
+            if edited {
+                st.dash = pairs.iter().filter(|(d, g)| *d > 0.0 || *g > 0.0).flat_map(|(d, g)| [d.max(0.01), g.max(0.0)]).collect();
+            }
+            let w = ui.available_width();
+            crate::widths::dash_preview(ui, &pal, &st.dash, Vec2::new(w, 14.0));
+            ui.label(RichText::new("En grosores de línea: «Guion 0» dibuja un punto redondo.").size(11.0).color(pal.muted));
+            if !st.dash.is_empty() {
+                if let Some(name) = name_popup(ui, "dash-save", "Añadir a los estilos del documento…", "Mi estilo") {
+                    lib_op = Some(LibOp::AddDash(NamedDash { name, dash: st.dash.clone() }));
+                }
+            }
         }
-        if let Some(pr) = &mut st.profile {
-            ui.horizontal(|ui| {
-                for (i, l) in ["Inicio", "Centro", "Final"].iter().enumerate() {
-                    ui.label(*l);
-                    let mut t = pr[i] * 100.0;
-                    if ui.add(egui::DragValue::new(&mut t).range(0.0..=300.0).suffix(" %")).changed() {
-                        pr[i] = t / 100.0;
+        // Variable width: control points along the line (Illustrator's width tool, CorelDRAW's
+        // variable outline), the built-in and the document's profiles.
+        let mut var = st.width_points().is_some();
+        if ui.checkbox(&mut var, "Grosor variable").changed() {
+            st.widths = if var { builtin_profiles()[1].widths.clone() } else { vec![] };
+            st.profile = None;
+        }
+        if var {
+            let mut pts = st.width_points().unwrap_or_default();
+            let sel_key = egui::Id::new("width-point-sel");
+            let mut sel: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(sel_key)).flatten();
+            let mut edited = crate::widths::width_editor(ui, &pal, egui::Id::new("width-editor"), &mut pts, &mut sel);
+            if let Some(i) = sel.filter(|i| *i < pts.len()) {
+                ui.horizontal(|ui| {
+                    let mut t = pts[i].t * 100.0;
+                    let mut w = pts[i].w * 100.0;
+                    ui.label("Punto");
+                    if ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %")).changed() {
+                        pts[i].t = t / 100.0;
+                        edited = true;
                     }
+                    if ui.add(egui::DragValue::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %")).changed() {
+                        pts[i].w = w / 100.0;
+                        edited = true;
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Añadir punto").on_hover_text("En el tramo más largo sin puntos (también con un clic en la franja)").clicked() {
+                    let gap = pts.windows(2).enumerate().max_by(|a, b| (a.1[1].t - a.1[0].t).total_cmp(&(b.1[1].t - b.1[0].t))).map(|(i, w)| (i, (w[0].t + w[1].t) / 2.0));
+                    if let Some((i, t)) = gap {
+                        pts.insert(i + 1, WidthPoint::new(t, width_at(&pts, t)));
+                        sel = Some(i + 1);
+                        edited = true;
+                    }
+                }
+                if ui.add_enabled(sel.is_some() && pts.len() > 2, egui::Button::new("Quitar punto")).on_hover_text("El punto elegido (también con doble clic)").clicked() {
+                    if let Some(i) = sel.filter(|i| *i < pts.len()) {
+                        pts.remove(i);
+                        sel = None;
+                        edited = true;
+                    }
+                }
+                if ui.button("Invertir").on_hover_text("El principio de la línea pasa al final").clicked() {
+                    for q in pts.iter_mut() {
+                        q.t = 1.0 - q.t;
+                    }
+                    pts.sort_by(|a, b| a.t.total_cmp(&b.t));
+                    edited = true;
+                }
+            });
+            if edited {
+                st.widths = pts.clone();
+                st.profile = None;
+            }
+            ui.data_mut(|d| d.insert_temp(sel_key, sel));
+            // Profiles: built-in and the document's own, each with a picture.
+            let mut profiles = builtin_profiles();
+            let own_profiles = profiles.len();
+            profiles.extend(lib.profiles.iter().cloned());
+            ui.horizontal(|ui| {
+                ui.label("Perfil");
+                crate::theme::combo("width-profile").selected_text(profiles.iter().find(|p| p.widths == pts).map(|p| p.name.clone()).unwrap_or_else(|| "Personalizado".into())).show_ui(ui, |ui| {
+                    for (i, p) in profiles.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let pic = crate::widths::profile_preview(ui, &pal, &p.widths, Vec2::new(60.0, 18.0));
+                            if ui.selectable_label(p.widths == pts, &p.name).clicked() || pic.clicked() {
+                                st.widths = p.widths.clone();
+                                st.profile = None;
+                            }
+                            if i >= own_profiles && ui.small_button("×").on_hover_text("Quitar este perfil del documento").clicked() {
+                                lib_op = Some(LibOp::RemoveProfile(i - own_profiles));
+                            }
+                        });
+                    }
+                });
+            });
+            if let Some(name) = name_popup(ui, "profile-save", "Guardar el perfil en el documento…", "Mi perfil") {
+                lib_op = Some(LibOp::AddProfile(NamedProfile { name, widths: st.width_points().unwrap_or_default() }));
+            }
+        }
+        // Brushes: how the line swells, its pen, ends, corners and dashes, kept apart from its
+        // colour and width; the document can keep its own.
+        if crate::theme::fold_header(ui, &pal, "line-brushes", "Pinceles", false) {
+            let mut brushes = builtin_brushes();
+            let own_brushes = brushes.len();
+            brushes.extend(lib.brushes.iter().cloned());
+            for (i, b) in brushes.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let pic = if !b.dash.is_empty() {
+                        crate::widths::dash_preview(ui, &pal, &b.dash, Vec2::new(70.0, 20.0))
+                    } else {
+                        let pts = if b.widths.is_empty() { vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)] } else { b.widths.clone() };
+                        crate::widths::profile_preview(ui, &pal, &pts, Vec2::new(70.0, 20.0))
+                    };
+                    let on = b.apply(&st) == st;
+                    if ui.selectable_label(on, &b.name).clicked() || pic.clicked() {
+                        st = b.apply(&st);
+                    }
+                    if i >= own_brushes && ui.small_button("×").on_hover_text("Quitar este pincel del documento").clicked() {
+                        lib_op = Some(LibOp::RemoveBrush(i - own_brushes));
+                    }
+                });
+            }
+            if let Some(name) = name_popup(ui, "brush-save", "Guardar esta línea como pincel…", "Mi pincel") {
+                lib_op = Some(LibOp::AddBrush(BrushPreset::from_stroke(&name, &st)));
+            }
+        }
+        if let Some(op) = lib_op {
+            let label = match &op {
+                LibOp::AddDash(_) | LibOp::AddProfile(_) | LibOp::AddBrush(_) => "Añadir a la biblioteca del documento",
+                _ => "Quitar de la biblioteca del documento",
+            };
+            self.edit(label, |t| {
+                let l = &mut t.doc.library;
+                match op.clone() {
+                    LibOp::AddDash(d) => l.dashes.push(d),
+                    LibOp::AddProfile(p) => l.profiles.push(p),
+                    LibOp::AddBrush(b) => l.brushes.push(b),
+                    LibOp::RemoveDash(i) if i < l.dashes.len() => drop(l.dashes.remove(i)),
+                    LibOp::RemoveProfile(i) if i < l.profiles.len() => drop(l.profiles.remove(i)),
+                    LibOp::RemoveBrush(i) if i < l.brushes.len() => drop(l.brushes.remove(i)),
+                    _ => {}
                 }
             });
         }
@@ -666,10 +878,91 @@ impl App {
         }
     }
 
+    /// A live shape's own settings in the Node tool, Affinity's way: a rectangle's corners (all
+    /// together or each one, the chosen ones marked), a polygon's or star's sides, how sharp its
+    /// points are, how round its corners and how far its inner points turn.
+    fn live_shape_options(&mut self, ui: &mut egui::Ui, id: u64, geom: Geom) {
+        use crate::theme::pslider;
+        let pal = self.pal;
+        let mut g = geom.clone();
+        match &mut g {
+            Geom::Rect { r, rc, .. } => {
+                let radii = geom.rect_radii().unwrap_or([0.0; 4]);
+                let mut each = rc.is_some();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Esquinas").font(crate::theme::semibold(12.0)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::theme::toggle(ui, &pal, &mut each).changed() {
+                            *rc = if each { Some(radii) } else { None };
+                            *r = radii[0];
+                        }
+                        ui.label(RichText::new("Cada una").size(11.5).color(pal.muted));
+                    });
+                });
+                if let Some(c) = rc {
+                    // The four corners where they are: top left and right, then bottom left and right.
+                    let chosen: Vec<usize> = self.corner_sel.iter().filter(|k| k.0 == id).map(|k| k.1).collect();
+                    egui::Grid::new("rect-corners").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                        for row in [[0usize, 1], [3, 2]] {
+                            for i in row {
+                                let name = ["Arriba izq.", "Arriba der.", "Abajo der.", "Abajo izq."][i];
+                                let on = chosen.contains(&i);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(name).size(11.5).color(if on { pal.accent } else { pal.muted }));
+                                    ui.add(egui::DragValue::new(&mut c[i]).range(0.0..=10000.0).speed(0.5).max_decimals(1).suffix(" pt"));
+                                });
+                            }
+                            ui.end_row();
+                        }
+                    });
+                } else {
+                    pslider(ui, "Radio", r, 0.0..=200.0, " pt", 1, false);
+                }
+                ui.label(RichText::new("Arrastra los rombos naranjas de las esquinas; ⇧ clic elige esquinas para cambiar solo esas, ⌥ arrastra solo una.").size(11.0).color(pal.muted));
+            }
+            Geom::Polygon { sides, star, inner, round, twist, .. } => {
+                pslider(ui, if *star { "Puntas" } else { "Lados" }, sides, 3..=40, "", 0, false);
+                if *star {
+                    pslider(ui, "Radio interior (nitidez)", inner, 0.02..=1.5, "", 2, false);
+                    let mut t = *twist * 100.0;
+                    if pslider(ui, "Desplazamiento de los nodos", &mut t, -100.0..=100.0, " %", 0, false).changed() {
+                        *twist = t / 100.0;
+                    }
+                }
+                let mut rd = *round * 200.0;
+                if pslider(ui, "Redondeo de las esquinas", &mut rd, 0.0..=100.0, " %", 0, false).changed() {
+                    *round = rd / 200.0;
+                }
+                ui.label(RichText::new("Arrastra los rombos naranjas: la punta exterior cambia el tamaño, la interior la nitidez y el giro, el del lado el redondeo.").size(11.0).color(pal.muted));
+            }
+            _ => {}
+        }
+        if g != geom {
+            self.live_edit("Ajustar la forma", |t| {
+                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                    s.geom = g;
+                }
+            });
+        }
+        if ui.add_sized(Vec2::new(ui.available_width(), 24.0), egui::Button::new("Convertir en curvas para editar sus nodos")).clicked() {
+            let ctx = ui.ctx().clone();
+            self.action(crate::menus::Action::ConvertToCurves, &ctx);
+        }
+    }
+
     /// Node editing: the node types and path operations, for the Node tool.
     fn node_options(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let Some(tab) = self.tab() else { return };
+        // A rectangle, polygon or star: its own settings, as its handles on the canvas change them.
+        let live = tab.selected().iter().find_map(|n| match &n.kind {
+            Kind::Shape(s) if crate::tools::has_shape_handles(&s.geom) => Some((n.id, s.geom.clone())),
+            _ => None,
+        });
+        if let Some((id, geom)) = live {
+            self.live_shape_options(ui, id, geom);
+            return;
+        }
         let path_id = tab.selected().iter().find(|n| matches!(&n.kind, Kind::Shape(s) if matches!(s.geom, Geom::Path(_)))).map(|n| n.id);
         let Some(id) = path_id else {
             ui.label(RichText::new("Elige una curva para editar sus nodos. Las formas se convierten en curvas con «Convertir en curvas».").color(pal.muted));
@@ -680,25 +973,51 @@ impl App {
             return;
         };
         let sel = self.node_sel.filter(|(nid, _, _)| *nid == id);
-        ui.label(RichText::new(if sel.is_some() { "Nodo elegido" } else { "Sin nodo elegido: los tipos se aplican a todos" }).size(11.5).color(pal.muted));
+        let chosen = self.nodes_chosen(id);
+        ui.label(RichText::new(match chosen.len() {
+            0 => "Sin nodo elegido: los tipos se aplican a todos. ⇧ clic o un recuadro eligen varios.".to_string(),
+            1 => "Nodo elegido (⇧ clic o un recuadro eligen más)".to_string(),
+            n => format!("{n} nodos elegidos"),
+        }).size(11.5).color(pal.muted));
         let mut op: Option<NodeOp> = None;
         ui.horizontal_wrapped(|ui| {
             for (o, name, tip) in NodeOp::ALL {
-                let needs_node = matches!(o, NodeOp::ToLine | NodeOp::ToCurve | NodeOp::Add | NodeOp::Delete | NodeOp::Break);
+                let needs_node = matches!(o, NodeOp::ToLine | NodeOp::ToCurve | NodeOp::Add | NodeOp::Delete | NodeOp::Break | NodeOp::SetStart);
                 if ui.add_enabled(!needs_node || sel.is_some(), egui::Button::new(name)).on_hover_text(tip).clicked() {
                     op = Some(o);
                 }
             }
         });
         if let Some(o) = op {
-            let (s, i) = sel.map(|(_, s, i)| (s, Some(i))).unwrap_or((0, None));
-            let mut keep = None;
-            self.edit("Editar nodos", |t| {
-                if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Path(p), .. }), .. }) = t.doc.get_mut(id) {
-                    keep = node_op(p, s, i, o);
+            let many = chosen.len() > 1 && matches!(o, NodeOp::Cusp | NodeOp::Smooth | NodeOp::Symmetric | NodeOp::ToLine | NodeOp::ToCurve | NodeOp::Delete);
+            if many {
+                // The same change on every node chosen (from the last, so deleting keeps the
+                // others where they are).
+                let mut list = chosen.clone();
+                list.sort();
+                list.reverse();
+                self.edit("Editar nodos", |t| {
+                    if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Path(p), .. }), .. }) = t.doc.get_mut(id) {
+                        for (s, i) in list {
+                            node_op(p, s, Some(i), o);
+                        }
+                    }
+                });
+                if o == NodeOp::Delete {
+                    self.node_sel = None;
+                    self.node_more.clear();
                 }
-            });
-            self.node_sel = keep.map(|k| (id, s, k));
+            } else {
+                let (s, i) = sel.map(|(_, s, i)| (s, Some(i))).unwrap_or((0, None));
+                let mut keep = None;
+                self.edit("Editar nodos", |t| {
+                    if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Path(p), .. }), .. }) = t.doc.get_mut(id) {
+                        keep = node_op(p, s, i, o);
+                    }
+                });
+                self.node_sel = keep.map(|k| (id, s, k));
+                self.node_more.clear();
+            }
         }
         // The chosen node's position.
         if let Some((_, s, i)) = sel {
@@ -835,37 +1154,263 @@ impl App {
         }
     }
 
+    /// The page options: size, the rulers' zero point, guides, the colours of guides, margins and
+    /// columns, and the grid (size, kind, stronger lines, colour), each in its card.
     fn page_options(&mut self, ui: &mut egui::Ui) {
+        use crate::theme::section;
+        let pal = self.pal;
         let ctx = ui.ctx().clone();
         let Some(tab) = self.tab() else { return };
         let page = tab.page;
         let Some(pg) = tab.pages().get(page).cloned() else { return };
         let (unit, dpi) = (tab.doc.unit, tab.doc.dpi);
-        ui.label(RichText::new(format!("Página {}", page + 1)).font(crate::theme::semibold(12.5)));
-        let (mut w, mut h) = (pg.w, pg.h);
-        let changed = ui.horizontal(|ui| crate::dialogs_ui::unit_field(ui, &mut w, unit, dpi) | crate::dialogs_ui::unit_field(ui, &mut h, unit, dpi)).inner;
-        if changed {
-            self.live_edit("Tamaño de página", |t| {
-                if let Some(p) = t.pages_mut().get_mut(page) {
-                    p.w = w.max(8.0);
-                    p.h = h.max(8.0);
+        let k = unit.pts(dpi);
+        let look0 = tab.doc.look;
+        let n_pages = tab.pages().len();
+        let masters_view = tab.masters_view;
+        let master_names: Vec<String> = tab.doc.masters.iter().map(|m| m.name.clone()).collect();
+        let users = if masters_view { tab.doc.master_users(page) } else { 0 };
+        let mut act = None;
+        let title = if masters_view { format!("Maestra «{}»", pg.name) } else { format!("Página {}", page + 1) };
+        let follows = !masters_view && pg.master.is_some() && !pg.own_setup;
+        section(ui, &pal, &title, None, |ui| {
+            let (mut w, mut h) = (pg.w, pg.h);
+            let changed = ui.horizontal(|ui| crate::dialogs_ui::unit_field(ui, &mut w, unit, dpi) | crate::dialogs_ui::unit_field(ui, &mut h, unit, dpi)).inner;
+            if changed {
+                self.live_edit("Tamaño de página", |t| {
+                    if let Some(p) = t.pages_mut().get_mut(page) {
+                        p.w = w.max(8.0);
+                        p.h = h.max(8.0);
+                        p.keep_own_setup();
+                    }
+                });
+            }
+            // The paper: its colour, or none (transparent).
+            ui.horizontal(|ui| {
+                let mut clear = pg.bg.is_none();
+                let c = pg.bg.unwrap_or(Rgba::WHITE);
+                let mut col = egui::Color32::from_rgba_unmultiplied((c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8, 255);
+                let mut new_bg = None;
+                if ui.color_edit_button_srgba(&mut col).changed() {
+                    let [r, g, b, _] = col.to_srgba_unmultiplied();
+                    new_bg = Some(Some(Rgba::rgb(r, g, b)));
+                }
+                ui.label("Papel");
+                if ui.checkbox(&mut clear, "Transparente").changed() {
+                    new_bg = Some(if clear { None } else { Some(Rgba::WHITE) });
+                }
+                if let Some(bg) = new_bg {
+                    self.live_edit("Color del papel", |t| {
+                        if let Some(p) = t.pages_mut().get_mut(page) {
+                            p.bg = bg;
+                            p.keep_own_setup();
+                        }
+                    });
                 }
             });
-        }
-        let mut act = None;
-        ui.horizontal_wrapped(|ui| {
-            use crate::menus::Action as A;
-            for (label, a) in [("Añadir", A::AddPage), ("Duplicar", A::DuplicatePage), ("Borrar", A::DeletePage), ("Girar 90°", A::RotateCanvas(90)), ("Encajar", A::FitPage)] {
-                if ui.button(label).clicked() {
-                    act = Some(a);
-                }
+            if follows {
+                let name = pg.master.and_then(|m| master_names.get(m)).cloned().unwrap_or_default();
+                ui.label(RichText::new(format!("El tamaño, los márgenes, las columnas y el papel vienen de «{name}»; si los cambias aquí, la página guarda los suyos.")).size(11.0).color(pal.muted));
             }
+            ui.horizontal_wrapped(|ui| {
+                use crate::menus::Action as A;
+                for (label, a) in [("Añadir", A::AddPage), ("Duplicar", A::DuplicatePage), ("Borrar", A::DeletePage), ("Girar 90°", A::RotateCanvas(90)), ("Encajar", A::FitPage)] {
+                    if ui.button(label).clicked() {
+                        act = Some(a);
+                    }
+                }
+            });
         });
+        // The master: which one the page uses, whether it takes all its setup, and making one.
+        section(ui, &pal, "Página maestra", None, |ui| {
+            use crate::menus::Action as A;
+            if masters_view {
+                ui.label(RichText::new(match users {
+                    0 => "Ninguna página la usa todavía.".to_string(),
+                    1 => "La usa 1 página.".to_string(),
+                    n => format!("La usan {n} páginas."),
+                }).color(pal.ink));
+                ui.label(RichText::new("Lo que cambies en ella (tamaño, márgenes, columnas, papel, guías y objetos) pasa a todas las páginas que la usan.").size(11.0).color(pal.muted));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Aplicar a todas las páginas").clicked() {
+                        act = Some(A::ApplyMasterAll(Some(page)));
+                    }
+                    if ui.button("Volver a las páginas").clicked() {
+                        act = Some(A::MasterView);
+                    }
+                });
+                return;
+            }
+            let current = pg.master.and_then(|m| master_names.get(m)).cloned().unwrap_or("Ninguna".into());
+            ui.horizontal(|ui| {
+                ui.label("Maestra");
+                crate::theme::combo("page-master").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
+                    if ui.selectable_label(pg.master.is_none(), "Ninguna").clicked() {
+                        act = Some(A::ApplyMaster(None));
+                    }
+                    for (i, m) in master_names.iter().enumerate() {
+                        if ui.selectable_label(pg.master == Some(i), m).clicked() {
+                            act = Some(A::ApplyMaster(Some(i)));
+                        }
+                    }
+                });
+            });
+            let mut follow = !pg.own_setup;
+            if ui.add_enabled(pg.master.is_some(), egui::Checkbox::new(&mut follow, "Toda la configuración de la maestra")).on_hover_text("Tamaño, márgenes, columnas, medianil y papel; sus guías y objetos se ven siempre").changed() {
+                act = Some(A::FollowMaster(follow));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(pg.master.is_some(), egui::Button::new("Aplicar a todas las páginas")).clicked() {
+                    act = Some(A::ApplyMasterAll(pg.master));
+                }
+                if ui.add_enabled(pg.master.is_some(), egui::Button::new("Editar la maestra")).clicked() {
+                    act = Some(A::EditMaster);
+                }
+                if ui.button("Nueva maestra desde esta página").clicked() {
+                    act = Some(A::MasterFromPage);
+                }
+            });
+        });
+        // The rulers' zero point of this page (also dragged out of the rulers' corner).
+        section(ui, &pal, "Punto cero de las reglas", None, |ui| {
+            let z = pg.zero();
+            let (mut x, mut y) = (z.x / k, z.y / k);
+            let changed = ui.horizontal(|ui| {
+                ui.label("X");
+                let a = ui.add(egui::DragValue::new(&mut x).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short()))).changed();
+                ui.label("Y");
+                a | ui.add(egui::DragValue::new(&mut y).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short()))).changed()
+            });
+            if changed.inner {
+                self.live_edit("Punto cero", |t| {
+                    if let Some(p) = t.pages_mut().get_mut(page) {
+                        p.origin = Some((x * k, y * k));
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("A la esquina").on_hover_text("Devuelve el punto cero a la esquina de la página (doble clic en la esquina de las reglas)").clicked() {
+                    self.edit("Restablecer el punto cero", |t| {
+                        if let Some(p) = t.pages_mut().get_mut(page) {
+                            p.origin = None;
+                        }
+                    });
+                }
+                if ui.add_enabled(n_pages > 1, egui::Button::new("En todas las páginas")).on_hover_text("Usa este punto cero en cada página").clicked() {
+                    let o = pg.origin;
+                    self.edit("Punto cero en todas las páginas", |t| {
+                        for p in t.pages_mut().iter_mut() {
+                            p.origin = o;
+                        }
+                    });
+                }
+            });
+            ui.label(RichText::new("Arrástralo desde la esquina de las reglas a cualquier sitio; se ajusta a objetos, guías, márgenes y sangrado.").size(11.0).color(pal.muted));
+        });
+        let mut look = look0;
+        let color = |ui: &mut egui::Ui, label: &str, c: &mut [u8; 4]| {
+            ui.horizontal(|ui| {
+                let mut col = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+                if ui.color_edit_button_srgba(&mut col).changed() {
+                    *c = col.to_srgba_unmultiplied();
+                }
+                ui.label(label);
+            });
+        };
+        section(ui, &pal, "Guías", None, |ui| {
+            color(ui, "Color de las guías", &mut look.guide);
+            ui.checkbox(&mut look.guides_all, "Las guías van a todas las páginas").on_hover_text("Las que crees, muevas o borres en una página lo hacen en todas (también con ⌥)");
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!pg.guides.is_empty() && n_pages > 1, egui::Button::new("Copiar a todas las páginas")).clicked() {
+                    let guides = pg.guides.clone();
+                    self.edit("Copiar guías a todas las páginas", |t| {
+                        for p in t.pages_mut().iter_mut() {
+                            for g in &guides {
+                                if !p.guides.iter().any(|h| h.vertical == g.vertical && (h.pos - g.pos).abs() < 1e-9) {
+                                    p.guides.push(*g);
+                                }
+                            }
+                        }
+                    });
+                }
+                if ui.add_enabled(!pg.guides.is_empty(), egui::Button::new("Borrar las de esta página")).clicked() {
+                    self.edit("Borrar guías", |t| {
+                        if let Some(p) = t.pages_mut().get_mut(page) {
+                            p.guides.clear();
+                        }
+                    });
+                }
+                if ui.button("Borrar todas").clicked() {
+                    self.edit("Borrar todas las guías", |t| {
+                        for p in t.pages_mut().iter_mut() {
+                            p.guides.clear();
+                        }
+                    });
+                }
+            });
+            ui.label(RichText::new("Arrástralas desde las reglas; con Mover se desplazan, y soltadas sobre una regla se borran.").size(11.0).color(pal.muted));
+        });
+        section(ui, &pal, "Márgenes y columnas", None, |ui| {
+            let (mut m, mut cols, mut gut) = (pg.margins.map(|v| v / k), pg.columns, pg.gutter / k);
+            let mut changed = false;
+            let suffix = format!(" {}", unit.short());
+            egui::Grid::new("page-margins").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
+                let facing = self.tab().map(|t| t.doc.facing).unwrap_or(false);
+                let names = if facing { ["Superior", "Interior", "Inferior", "Exterior"] } else { ["Superior", "Izquierdo", "Inferior", "Derecho"] };
+                for (i, name) in names.iter().enumerate() {
+                    ui.label(*name);
+                    changed |= ui.add(egui::DragValue::new(&mut m[i]).range(0.0..=10000.0).speed(0.5).max_decimals(2).suffix(suffix.clone())).changed();
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+                ui.label("Columnas");
+                changed |= ui.add(egui::DragValue::new(&mut cols).range(1..=24)).changed();
+                ui.label("Medianil");
+                changed |= ui.add(egui::DragValue::new(&mut gut).range(0.0..=10000.0).speed(0.2).max_decimals(2).suffix(suffix.clone())).changed();
+                ui.end_row();
+            });
+            if changed {
+                self.live_edit("Márgenes y columnas", |t| {
+                    if let Some(p) = t.pages_mut().get_mut(page) {
+                        p.margins = m.map(|v| v * k);
+                        p.columns = cols.max(1);
+                        p.gutter = gut * k;
+                        p.keep_own_setup();
+                    }
+                });
+            }
+            color(ui, "Color de los márgenes", &mut look.margin);
+            color(ui, "Color de las columnas y medianiles", &mut look.column);
+        });
+        section(ui, &pal, "Cuadrícula", None, |ui| {
+            let mut show = self.settings.grid;
+            if ui.checkbox(&mut show, "Mostrar la cuadrícula (al fondo de la página)").changed() {
+                self.settings.grid = show;
+                self.settings.save();
+            }
+            let w = ui.available_width();
+            crate::theme::segmented(ui, &pal, &mut look.grid_kind, &[(0, GRID_KINDS[0]), (1, GRID_KINDS[1]), (2, GRID_KINDS[2])], w);
+            egui::Grid::new("grid-opts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label("Tamaño");
+                let mut s = look.grid_size / k;
+                if ui.add(egui::DragValue::new(&mut s).range(0.01..=10000.0).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.short()))).changed() {
+                    look.grid_size = (s * k).max(0.5);
+                }
+                ui.end_row();
+                ui.label("Línea principal cada");
+                ui.add(egui::DragValue::new(&mut look.grid_major).range(0..=50).custom_formatter(|v, _| if v < 2.0 { "ninguna".into() } else { format!("{v:.0}") }));
+                ui.end_row();
+            });
+            color(ui, "Color de la cuadrícula", &mut look.grid);
+        });
+        if look != look0 {
+            self.live_edit("Guías y cuadrícula", |t| t.doc.look = look);
+        }
         if let Some(a) = act {
             self.action(a, &ctx);
         }
-        ui.add_space(4.0);
-        self.pages_panel(ui);
+        section(ui, &pal, "Páginas", None, |ui| self.pages_panel(ui));
     }
 
     /// The tools sidebar's options: what the chosen tool and the selection call for.
@@ -887,82 +1432,87 @@ impl App {
         let table = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Table(_)))).map(|n| n.id);
         let connector = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Connector(_)))).map(|n| n.id);
         let text_sel = sel.iter().any(|n| matches!(n.kind, Kind::Text(_)));
-        let fold = |ui: &mut egui::Ui, id: &str, title: &str, open: bool| crate::theme::fold_header(ui, &pal, id, title, open);
+        // Every group of options is a card as wide as the sidebar, as Pixelmator Pro's sections
+        // (Rellenar, Trazo...) are; the style ones fold.
+        use crate::theme::{fold_section, section};
         match tool {
-            Tool::Node => self.node_options(ui),
-            Tool::Gradient | Tool::Mesh | Tool::Fill => self.panel_fill(ui),
-            Tool::Outline => self.panel_outline(ui),
-            Tool::Transparency | Tool::Shadow | Tool::Extrude | Tool::Envelope | Tool::Perspective => self.panel_vfx(ui),
-            Tool::PageTool => self.page_options(ui),
-            Tool::Table if table.is_some() => self.table_options(ui, table.unwrap()),
-            Tool::ArtText | Tool::FrameText => {
-                self.panel_character(ui);
-                ui.separator();
-                self.panel_paragraph(ui);
+            Tool::Node => {
+                section(ui, &pal, "Nodos", None, |ui| self.node_options(ui));
             }
-            _ if editing_text || (tool == Tool::Move && text_sel) => {
-                self.panel_character(ui);
-                ui.separator();
-                self.panel_paragraph(ui);
+            Tool::Gradient | Tool::Mesh | Tool::Fill => {
+                section(ui, &pal, "Relleno", None, |ui| self.panel_fill(ui));
             }
-            Tool::Move if table.is_some() => self.table_options(ui, table.unwrap()),
+            Tool::Outline => {
+                section(ui, &pal, "Contorno", None, |ui| self.panel_outline(ui));
+            }
+            Tool::Transparency | Tool::Shadow | Tool::Extrude | Tool::Envelope | Tool::Perspective => {
+                section(ui, &pal, "Efectos", None, |ui| self.panel_vfx(ui));
+            }
+            Tool::PageTool => {
+                // Its own cards: page, zero point, guides, margins and columns, grid, pages.
+                self.page_options(ui);
+            }
+            Tool::Table if table.is_some() => {
+                section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
+            }
+            _ if matches!(tool, Tool::ArtText | Tool::FrameText) || editing_text || (tool == Tool::Move && text_sel) => {
+                section(ui, &pal, "Carácter", None, |ui| self.panel_character(ui));
+                section(ui, &pal, "Párrafo", None, |ui| self.panel_paragraph(ui));
+            }
+            Tool::Move if table.is_some() => {
+                section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
+            }
             Tool::Move if connector.is_some() => {
-                self.connector_options(ui, connector.unwrap());
-                if fold(ui, "conn-outline", "Contorno y flechas", true) {
-                    self.panel_outline(ui);
-                }
+                section(ui, &pal, "Conector", None, |ui| self.connector_options(ui, connector.unwrap()));
+                fold_section(ui, &pal, "conn-outline", "Contorno y flechas", true, |ui| self.panel_outline(ui));
             }
             Tool::Move if !sel.is_empty() => {
                 // Pixelmator's Arrange, with the style below.
-                self.panel_transform(ui);
-                self.panel_align(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                section(ui, &pal, "Alinear", None, |ui| self.panel_align(ui));
                 if sel.len() >= 2 {
-                    ui.horizontal_wrapped(|ui| {
-                        use crate::menus::Action as A;
-                        let ctx = ui.ctx().clone();
-                        let mut act = None;
-                        for (label, a) in [("Agrupar", A::Group), ("Combinar", A::CompoundPath), ("Añadir", A::Boolean(crate::booleans::BoolOp::Add)), ("Sustraer", A::Boolean(crate::booleans::BoolOp::Subtract)), ("Intersecar", A::Boolean(crate::booleans::BoolOp::Intersect)), ("Excluir", A::Boolean(crate::booleans::BoolOp::Xor)), ("Dividir", A::Boolean(crate::booleans::BoolOp::Divide))] {
-                            if ui.button(label).clicked() {
-                                act = Some(a);
+                    section(ui, &pal, "Combinar", None, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            use crate::menus::Action as A;
+                            let ctx = ui.ctx().clone();
+                            let mut act = None;
+                            for (label, a) in [("Agrupar", A::Group), ("Combinar", A::CompoundPath), ("Añadir", A::Boolean(crate::booleans::BoolOp::Add)), ("Sustraer", A::Boolean(crate::booleans::BoolOp::Subtract)), ("Intersecar", A::Boolean(crate::booleans::BoolOp::Intersect)), ("Excluir", A::Boolean(crate::booleans::BoolOp::Xor)), ("Dividir", A::Boolean(crate::booleans::BoolOp::Divide))] {
+                                if ui.button(label).clicked() {
+                                    act = Some(a);
+                                }
                             }
-                        }
-                        if let Some(a) = act {
-                            self.action(a, &ctx);
-                        }
+                            if let Some(a) = act {
+                                self.action(a, &ctx);
+                            }
+                        });
                     });
                 }
-                if fold(ui, "prop-fill", "Relleno", false) {
-                    self.panel_fill(ui);
-                }
-                if fold(ui, "prop-outline", "Contorno", false) {
-                    self.panel_outline(ui);
-                }
-                if fold(ui, "prop-fx", "Efectos", false) {
-                    self.panel_vfx(ui);
-                }
+                fold_section(ui, &pal, "prop-fill", "Relleno", false, |ui| self.panel_fill(ui));
+                fold_section(ui, &pal, "prop-outline", "Contorno", false, |ui| self.panel_outline(ui));
+                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
+            t if crate::tools::is_form_tool(t) => self.forms_options(ui),
             t if crate::tools::is_pixel_brush(t) => {
-                self.context_bar(ui);
-                if fold(ui, "prop-brushes", "Pinceles", true) {
-                    self.panel_brushes(ui);
-                }
+                section(ui, &pal, "Pincel", None, |ui| self.context_bar(ui));
+                fold_section(ui, &pal, "prop-brushes", "Pinceles", true, |ui| self.panel_brushes(ui));
             }
             _ => {
-                self.context_bar(ui);
-                if matches!(tool, Tool::Rect | Tool::Rect3 | Tool::Ellipse | Tool::Ellipse3 | Tool::Polygon | Tool::Star | Tool::Shape(_)) && fold(ui, "shape-style", "Estilo", true) {
-                    self.panel_fill(ui);
-                    self.panel_outline(ui);
+                // The tools whose bar has nothing to show get no empty card.
+                if !matches!(tool, Tool::Calligraphic | Tool::Table | Tool::Connector(_)) {
+                    section(ui, &pal, "Ajustes", None, |ui| self.context_bar(ui));
                 }
                 if let Tool::Connector(_) = tool {
-                    if fold(ui, "conn-style", "Contorno y flechas", true) {
-                        self.panel_outline(ui);
-                    }
+                    fold_section(ui, &pal, "conn-style", "Contorno y flechas", true, |ui| self.panel_outline(ui));
+                }
+                if tool == Tool::Calligraphic {
+                    fold_section(ui, &pal, "cal-style", "Contorno", true, |ui| self.panel_outline(ui));
                 }
                 if tool == Tool::Table {
-                    ui.horizontal(|ui| {
-                        ui.label("Tablas nuevas");
-                        ui.add(egui::DragValue::new(&mut self.shape_opts.table_rows).range(1..=200).suffix(" filas"));
-                        ui.add(egui::DragValue::new(&mut self.shape_opts.table_cols).range(1..=50).suffix(" col."));
+                    section(ui, &pal, "Tablas nuevas", None, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.shape_opts.table_rows).range(1..=200).suffix(" filas"));
+                            ui.add(egui::DragValue::new(&mut self.shape_opts.table_cols).range(1..=50).suffix(" columnas"));
+                        });
                     });
                 }
             }

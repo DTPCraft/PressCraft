@@ -69,25 +69,76 @@ fn cap_button(ui: &mut egui::Ui, pal: &Pal, r: Rect, id: &str, icon: &str, tip: 
     }
 }
 
+/// The magnet's list, Pixelmator's look: snapping on or off, what snaps (the page, the objects)
+/// and how precisely, and how near it has to come. Saved as it changes.
+fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
+    ui.set_width(270.0);
+    let before = (st.snap, st.snap_to);
+    ui.horizontal(|ui| {
+        crate::icons::paint(ui, "magnet", Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(15.0)), pal.accent);
+        ui.add_space(20.0);
+        ui.label(egui::RichText::new("Ajuste").font(crate::theme::semibold(13.0)).color(pal.ink));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::theme::toggle(ui, pal, &mut st.snap);
+        });
+    });
+    ui.add_enabled_ui(st.snap, |ui| {
+        let groups: [(&str, std::ops::Range<usize>); 3] = [("La página", 0..4), ("Los objetos", 4..7), ("Precisión", 7..9)];
+        for (title, range) in groups {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(title).font(crate::theme::semibold(11.5)).color(pal.muted));
+            for i in range {
+                let (name, help) = crate::tools::SnapOpts::NAMES[i];
+                let mut v = st.snap_to.get(i);
+                if ui.checkbox(&mut v, name).on_hover_text(help).changed() {
+                    st.snap_to.flip(i);
+                }
+            }
+        }
+        ui.add_space(4.0);
+        crate::theme::pslider(ui, "Distancia", &mut st.snap_to.radius, 2.0..=30.0, " pt", 0, false).on_hover_text("Lo cerca que tiene que llegar, en puntos de la pantalla");
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if ui.button("Todo").on_hover_text("Se ajusta a todo").clicked() {
+                st.snap_to = crate::tools::SnapOpts { pixels: st.snap_to.pixels, radius: st.snap_to.radius, ..Default::default() };
+            }
+            if ui.button("Solo página y guías").on_hover_text("Como Affinity con las guías y la página: ni objetos ni nodos").clicked() {
+                st.snap_to.bounds = false;
+                st.snap_to.centers = false;
+                st.snap_to.nodes = false;
+                st.snap_to.page = true;
+                st.snap_to.margins = true;
+                st.snap_to.guides = true;
+            }
+        });
+        ui.label(egui::RichText::new("Mantén ⌘ mientras arrastras para no ajustar en ese momento.").size(11.0).color(pal.muted));
+    });
+    if (st.snap, st.snap_to) != before {
+        st.save();
+    }
+}
+
 /// What the drawer's chevron lists: the bars and panels, and what the canvas shows.
 fn view_items(app: &App) -> Vec<MItem> {
     let st = &app.settings;
     vec![
         ck("Barra de herramientas", Action::ToggleToolsBar, Some("Ctrl+Cmd+T"), st.tools_bar),
+        ck("Opciones de herramientas", Action::ToggleStudio, Some("Ctrl+Cmd+O"), st.right_open),
         ck("Capas", Action::ToggleTools, Some("Ctrl+Cmd+S"), st.left_open),
-        ck("Opciones y paneles", Action::ToggleStudio, Some("Ctrl+Cmd+O"), st.right_open),
-        ck("Opciones de herramientas", Action::ToggleToolOptions, None, st.tool_options),
         S(),
         ck("Reglas", Action::ToggleRulers, Some("Cmd+R"), st.rulers),
         ck("Guías, márgenes y columnas", Action::ToggleGuides, Some("Cmd+;"), st.guides),
         ck("Cuadrícula", Action::ToggleGrid, Some("Cmd+'"), st.grid),
         ck("Bordes de marco", Action::ToggleFrameEdges, Some("Ctrl+Cmd+H"), st.frame_edges),
-        ck("Ajustar a guías y objetos", Action::ToggleSnap, Some("Shift+Cmd+;"), st.snap),
+        crate::menus::sub("Ajuste", crate::menus::snap_items(st)),
         S(),
         ck("Vista de contorno", Action::ToggleViewMode(ViewMode::Outline), Some("Cmd+Y"), app.view_mode == ViewMode::Outline),
         ck("Barra de información", Action::ToggleInfoBar, None, st.info_bar),
         ck("Información emergente", Action::ToggleTooltips, None, st.tooltips),
         S(),
+        // Shown with its key here only: Tab is not given to the system menu, so it keeps
+        // working in text fields.
+        a("Ocultar la interfaz (Esc la muestra)", Action::ToggleHideUi, Some("Tab")),
         a("Pantalla completa", Action::Fullscreen, Some("Ctrl+Cmd+F")),
     ]
 }
@@ -113,23 +164,24 @@ fn zoom_items(zoom: f64) -> Vec<MItem> {
 /// The Insert menu: text, shapes, tables, layers and pictures.
 fn insert_items() -> Vec<MItem> {
     let t = |t: Tool| Action::Insert(InsertKind::Tool(t));
-    let shapes = |flow: bool| ShapeKind::ALL.iter().filter(|k| k.is_flow() == flow).map(|k| a(k.name(), t(Tool::Shape(*k)), None)).collect::<Vec<_>>();
+    // «Formas y figuras» by collection, each a short submenu (one list of 69 shapes ran off the
+    // screen). The 3-point rectangle and ellipse are ways of drawing, not shapes to insert.
+    let mut figure = vec![
+        a("Rectángulo", t(Tool::Rect), None),
+        a("Rectángulo redondeado", Action::Insert(InsertKind::RoundedRect), None),
+        a("Elipse", t(Tool::Ellipse), None),
+        a("Polígono", t(Tool::Polygon), None),
+        a("Estrella", t(Tool::Star), None),
+        a("Línea", t(Tool::Line), None),
+        S(),
+    ];
+    for c in crate::tools::COLLECTIONS {
+        let items: Vec<MItem> = c.tools.iter().filter(|x| !matches!(x, Tool::Rect3 | Tool::Ellipse3)).map(|x| a(crate::tools::info(*x).name, t(*x), None)).collect();
+        figure.push(sub(c.name, items));
+    }
     vec![
         a("Texto", t(Tool::FrameText), None),
-        sub(
-            "Figura",
-            vec![
-                a("Rectángulo", t(Tool::Rect), None),
-                a("Rectángulo redondeado", Action::Insert(InsertKind::RoundedRect), None),
-                a("Elipse", t(Tool::Ellipse), None),
-                a("Polígono", t(Tool::Polygon), None),
-                a("Estrella", t(Tool::Star), None),
-                a("Línea", t(Tool::Line), None),
-                S(),
-                sub("Más figuras", shapes(false)),
-                sub("Diagrama de flujo", shapes(true)),
-            ],
-        ),
+        sub("Formas y figuras", figure),
         a("Tabla", t(Tool::Table), None),
         S(),
         a("Capa vacía", Action::NewLayer, None),
@@ -221,8 +273,8 @@ impl App {
         capsule_track(ui.painter(), drawer, &pal);
         let split = drawer.left() + 33.0;
         let dr = inner(Rect::from_min_max(drawer.min, egui::pos2(split, drawer.bottom())));
-        if cap_button(ui, &pal, dr, "drawer", "panel-left", "Mostrar u ocultar las capas (⌃⌘S); la página se encaja en la ventana", false).clicked() {
-            act = Some(Action::ToggleTools);
+        if cap_button(ui, &pal, dr, "drawer", "panel-left", "Mostrar u ocultar los paneles de opciones y capas (⇧⇥); la página se encaja en la ventana", false).clicked() {
+            act = Some(Action::TogglePanels);
         }
         capsule_divider(ui.painter(), split, drawer, &pal);
         let vr = inner(Rect::from_min_max(egui::pos2(split, drawer.top()), drawer.max));
@@ -238,8 +290,71 @@ impl App {
         let test = std::env::var("PRESSCRAFT_TEST").ok();
         match (test.as_deref(), self.frame_no) {
             (Some("view"), 215) => egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&vresp)),
-            (Some("print"), 200) => act = Some(Action::Print),
+            (Some("print" | "printscreens" | "printimpose" | "printbig" | "printgrid" | "printgridgap" | "printtools"), 200) => act = Some(Action::Print),
+            // «Ajuste avanzado» with a 2 × 2 imposition: one set of sheet marks, crop marks per
+            // page (shared with no gutter), a page picked with the pointer and turned 180°.
+            (Some(v @ ("printgrid" | "printgridgap" | "printtools")), 205) => {
+                if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
+                    ps.paper = 2;
+                    ps.imposition = 4;
+                    ps.cols = 2;
+                    ps.rows = 2;
+                    let gap = if v == "printgridgap" { 8.0 } else { 0.0 };
+                    ps.gap_x = gap;
+                    ps.gap_y = gap;
+                    ps.bleed = 3.0;
+                    ps.crop_marks = true;
+                    ps.reg_marks = true;
+                    ps.color_bars = true;
+                    ps.densitometer = true;
+                    ps.file_info = true;
+                    ps.page_numbers = true;
+                    ps.big = true;
+                    ps.sync_choices();
+                    if v != "printtools" {
+                        ps.cell_rot.insert((crate::print::ALL_SHEETS, 1), 2);
+                        ps.pick = Some((0, 1));
+                    }
+                }
+            }
+            // The wide preview, on A4 with the sheet's marks and plates in their ink.
+            (Some("printbig"), 205) => {
+                if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
+                    ps.paper = 1;
+                    ps.color = 2;
+                    ps.ink_in_color = true;
+                    ps.crop_marks = true;
+                    ps.reg_marks = true;
+                    ps.color_bars = true;
+                    ps.plate_info = true;
+                    ps.big = true;
+                }
+            }
+            (Some("printscreens"), 205) => {
+                if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
+                    ps.tab = 2;
+                    ps.color = 2;
+                    ps.halftone = true;
+                    ps.ink_in_color = true;
+                    ps.crop_marks = true;
+                    ps.reg_marks = true;
+                    ps.plate_info = true;
+                }
+            }
+            (Some("printimpose"), 205) => {
+                if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
+                    ps.tab = 3;
+                    ps.paper = 2;
+                    ps.imposition = 4;
+                    ps.cols = 2;
+                    ps.rows = 1;
+                    ps.gap_x = 6.0;
+                    ps.crop_marks = true;
+                }
+            }
             (Some("tabs"), 150) => act = Some(Action::Sample),
+            (Some("forms"), 150) => self.set_tool(Tool::Shape(ShapeKind::Sun)),
+            (Some("hideui"), 200) => act = Some(Action::ToggleHideUi),
             _ => {}
         }
         let items = view_items(self);
@@ -331,6 +446,39 @@ impl App {
             let items = zoom_items(zoom);
             egui::Popup::menu(&zresp).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
             x = zc.right() + 12.0;
+
+            // Snapping, Affinity's way: the magnet turns it on and off, its chevron opens what
+            // snaps (Inkscape's and Affinity's choices) and how near it has to come.
+            let sc = capsule(x, 60.0);
+            capsule_track(ui.painter(), sc, &pal);
+            let split = sc.left() + 32.0;
+            let mr = inner(Rect::from_min_max(sc.min, egui::pos2(split, sc.bottom())));
+            let on = self.settings.snap;
+            let mresp = ui.interact(mr, ui.id().with("snap-magnet"), Sense::click());
+            if on {
+                capsule_knob(ui.painter(), mr, &pal, false);
+            } else if mresp.hovered() {
+                ui.painter().rect_filled(mr, CornerRadius::same((mr.height() / 2.0) as u8), pal.hover);
+            }
+            crate::icons::paint(ui, "magnet", Rect::from_center_size(mr.center(), Vec2::splat(15.0)), if on { pal.accent } else if mresp.hovered() { pal.ink } else { pal.muted });
+            if mresp.on_hover_text(if on { "Ajuste activado: los objetos se ajustan a lo que eliges en la lista (⇧⌘;). Mantén ⌘ al arrastrar para no ajustar" } else { "Ajuste desactivado (⇧⌘;)" }).clicked() {
+                act = Some(Action::ToggleSnap);
+            }
+            capsule_divider(ui.painter(), split, sc, &pal);
+            let cr = inner(Rect::from_min_max(egui::pos2(split, sc.top()), sc.max));
+            let cresp = ui.interact(cr, ui.id().with("snap-chevron"), Sense::click());
+            let sopen = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&cresp));
+            if sopen || cresp.hovered() {
+                ui.painter().rect_filled(cr, CornerRadius::same((cr.height() / 2.0) as u8), if sopen { pal.sel } else { pal.hover });
+            }
+            chevron(ui.painter(), cr.center() + Vec2::new(0.0, 0.5), 8.0, Dir::Down, if sopen || cresp.hovered() { pal.ink } else { pal.muted });
+            let cresp = if sopen { cresp } else { cresp.on_hover_text("Qué se ajusta y a qué distancia") };
+            if test.as_deref() == Some("snap") && self.frame_no == 215 {
+                egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&cresp));
+            }
+            let settings = &mut self.settings;
+            egui::Popup::menu(&cresp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| snap_popover(ui, &pal, settings));
+            x = sc.right() + 12.0;
         }
 
         // From the right: actions, then the views.
@@ -525,8 +673,9 @@ impl App {
             let k = tab.doc.unit.pts(tab.doc.dpi);
             let mut text = if tab.masters_view { "Maestras".to_string() } else { format!("Página {} de {}", tab.page + 1, tab.pages().len()) };
             text.push_str(&format!("  ·  {:.0} %", tab.zoom * 100.0));
-            if let Some((_, p)) = self.cursor_pt {
-                text.push_str(&format!("  ·  X {:.1}  Y {:.1} {}", p.x / k, p.y / k, tab.doc.unit.short()));
+            if let Some((pg, p)) = self.cursor_pt {
+                let z = tab.zero_of(pg);
+                text.push_str(&format!("  ·  X {:.1}  Y {:.1} {}", (p.x - z.x) / k, (p.y - z.y) / k, tab.doc.unit.short()));
             }
             let g = p.layout_no_wrap(text, FontId::proportional(11.0), pal.muted);
             let r = Rect::from_min_size(egui::pos2(view.left() + 10.0, view.bottom() - 28.0), g.size() + Vec2::new(16.0, 8.0));

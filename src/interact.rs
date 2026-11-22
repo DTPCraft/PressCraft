@@ -66,7 +66,10 @@ impl App {
         }
         let pos = resp.interact_pointer_pos().or(hover);
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            if let Some(p) = pos {
+            // Where the button went down: egui only calls it a drag once the pointer has moved a
+            // few points, and from there small targets (nodes, handles, the page's edges) would
+            // be missed.
+            if let Some(p) = ctx.input(|i| i.pointer.press_origin()).or(pos) {
                 self.press(&ctx, tool, p, mods);
             }
         } else if resp.clicked() {
@@ -138,9 +141,20 @@ impl App {
             Tool::Zoom => self.drag = Drag::ZoomRect { start: pos, cur: pos },
             Tool::Move => self.press_move(page, pt, pos, mods),
             Tool::Node => self.press_node(page, pt, pos, mods),
-            Tool::Pen => self.press_pen(page, pt, pos),
+            Tool::Pen => {
+                let pt = self.snapped(page, pt, &[], mods);
+                self.press_pen(page, pt, pos)
+            }
             Tool::Pencil | Tool::VBrush | Tool::Calligraphic => self.drag = Drag::Free { page, tool, pts: vec![pt] },
-            Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::RectFrame | Tool::EllipseFrame => {
+            // Every shape of «Formas y figuras» is dragged out like the rectangle (a click makes it
+            // 100 points wide).
+            Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Shape(_) | Tool::Line | Tool::RectFrame | Tool::EllipseFrame => {
+                // What was just drawn keeps its box: its handles resize it, its corners turn it,
+                // and its own handles (corners, points) change it.
+                if self.press_shape_handle(pt, pos, mods) || self.press_handles(page, pt, pos) {
+                    return;
+                }
+                let pt = self.snapped(page, pt, &[], mods);
                 self.drag = Drag::Create { page, tool, start: pt, node: None };
             }
             Tool::FrameText | Tool::ArtText => {
@@ -253,34 +267,76 @@ impl App {
         }
     }
 
-    fn press_move(&mut self, page: usize, pt: Point, pos: Pos2, mods: egui::Modifiers) {
+    /// The page's own guide within 3 points of the pointer (guides shown), as (page, index).
+    pub(crate) fn guide_at(&self, pos: Pos2) -> Option<(usize, usize)> {
+        if !self.settings.guides {
+            return None;
+        }
+        let tab = self.docs.get(self.active)?;
+        let (page, _) = self.page_point(tab, pos);
+        let a = crate::canvas::xf_to_screen(tab, self.canvas_rect, page);
+        let pg = tab.pages().get(page)?;
+        let i = pg.guides.iter().position(|g| {
+            let s = a * if g.vertical { Point::new(g.pos, 0.0) } else { Point::new(0.0, g.pos) };
+            if g.vertical { (s.x as f32 - pos.x).abs() <= 3.0 } else { (s.y as f32 - pos.y).abs() <= 3.0 }
+        })?;
+        Some((page, i))
+    }
+
+    /// The selection's box under the pointer (Move and the drawing tools show it): its centre
+    /// point moves, a handle scales, just outside a corner turns it about the centre point. True
+    /// when one was taken.
+    fn press_handles(&mut self, page: usize, pt: Point, pos: Pos2) -> bool {
         let rect = self.canvas_rect;
         let tab = &self.docs[self.active];
-        let tol = 4.0 / tab.zoom;
-        if let (Some(b), Some(sp)) = (tab.sel_bounds(), tab.sel_page()) {
-            if sp == page {
-                let r = crate::canvas::page_rect_to_screen(tab, rect, sp, b);
-                let hs = handle_points(r);
-                let orig: Vec<(u64, Node)> = tab.sel.iter().filter_map(|id| tab.doc.get(*id).map(|n| (*id, n.clone()))).collect();
-                for (i, h) in hs.iter().enumerate() {
-                    if h.distance(pos) <= 7.0 {
-                        self.docs[self.active].snapshot("Escalar");
-                        self.drag = Drag::Scale { page, handle: i, bounds: b, orig };
-                        return;
-                    }
-                }
-                for c in [hs[0], hs[2], hs[4], hs[6]] {
-                    let d = c.distance(pos);
-                    if d > 7.0 && d <= 24.0 && !r.contains(pos) {
-                        let center = b.center();
-                        let a = (pt.y - center.y).atan2(pt.x - center.x);
-                        self.docs[self.active].snapshot("Rotar");
-                        self.drag = Drag::Rotate { page, center, start_angle: a, orig };
-                        return;
-                    }
-                }
+        let (Some(b), Some(sp)) = (tab.sel_bounds(), tab.sel_page()) else { return false };
+        if sp != page || tab.text.is_some() {
+            return false;
+        }
+        let r = crate::canvas::page_rect_to_screen(tab, rect, sp, b);
+        let center = tab.pivot_point().unwrap_or(b.center());
+        if crate::canvas::page_to_screen(tab, rect, sp, center).distance(pos) <= 7.0 {
+            self.drag = Drag::Pivot { page };
+            return true;
+        }
+        let hs = handle_points(r);
+        let orig: Vec<(u64, Node)> = tab.sel.iter().filter_map(|id| tab.doc.get(*id).map(|n| (*id, n.clone()))).collect();
+        for (i, h) in hs.iter().enumerate() {
+            if h.distance(pos) <= 7.0 {
+                self.docs[self.active].snapshot("Escalar");
+                self.drag = Drag::Scale { page, handle: i, bounds: b, orig };
+                return true;
             }
         }
+        for c in [hs[0], hs[2], hs[4], hs[6]] {
+            let d = c.distance(pos);
+            if d > 7.0 && d <= 24.0 && !r.contains(pos) {
+                let a = (pt.y - center.y).atan2(pt.x - center.x);
+                self.docs[self.active].snapshot("Rotar");
+                self.drag = Drag::Rotate { page, center, start_angle: a, orig };
+                return true;
+            }
+        }
+        false
+    }
+
+    fn press_move(&mut self, page: usize, pt: Point, pos: Pos2, mods: egui::Modifiers) {
+        // A guide under the pointer is moved (on every page with ⌥ or when the page options link
+        // them); dropped on a ruler it goes away.
+        if let Some((gp, i)) = self.guide_at(pos) {
+            let tab = &mut self.docs[self.active];
+            if let Some(g) = tab.pages().get(gp).and_then(|p| p.guides.get(i)).copied() {
+                let all = mods.alt || tab.doc.look.guides_all;
+                tab.snapshot("Mover guía");
+                self.drag = Drag::Guide { page: gp, vertical: g.vertical, pos: g.pos, all };
+                return;
+            }
+        }
+        if self.press_handles(page, pt, pos) {
+            return;
+        }
+        let tab = &self.docs[self.active];
+        let tol = 4.0 / tab.zoom;
         let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, mods.command));
         let tab = &mut self.docs[self.active];
         match hit {
@@ -333,13 +389,79 @@ impl App {
         }
     }
 
+    /// The nodes of object `id` chosen with the Node tool (sub-path, node), the last clicked first.
+    pub(crate) fn nodes_chosen(&self, id: u64) -> Vec<(usize, usize)> {
+        let mut v: Vec<(usize, usize)> = vec![];
+        for (n, s, i) in self.node_sel.iter().chain(self.node_more.iter()) {
+            if *n == id && !v.contains(&(*s, *i)) {
+                v.push((*s, *i));
+            }
+        }
+        v
+    }
+
+    fn node_chosen(&self, key: (u64, usize, usize)) -> bool {
+        self.node_sel == Some(key) || self.node_more.contains(&key)
+    }
+
+    /// A live shape's own handle under the pointer (a rectangle's corner, a star's points): its
+    /// drag starts. ⇧ on a corner adds it to the corners chosen (or takes it out).
+    pub(crate) fn press_shape_handle(&mut self, pt: Point, pos: Pos2, mods: egui::Modifiers) -> bool {
+        let rect = self.canvas_rect;
+        let tab = &self.docs[self.active];
+        for id in tab.sel.clone() {
+            let Some(n) = tab.doc.get(id) else { continue };
+            let Kind::Shape(s) = &n.kind else { continue };
+            if !crate::tools::has_shape_handles(&s.geom) {
+                continue;
+            }
+            let Some(sp) = tab.page_of(id) else { continue };
+            let a = s.xf.a();
+            let scale = a.determinant().abs().sqrt().max(1e-6) * tab.zoom;
+            for (h, lp) in crate::tools::shape_handles(s, 12.0 / scale) {
+                let sq = crate::canvas::page_to_screen(tab, rect, sp, a * lp);
+                if sq.distance(pos) > 7.0 {
+                    continue;
+                }
+                if let crate::tools::ShapeHandle::Corner(i) = h {
+                    let key = (id, i);
+                    self.corner_sel.retain(|k| k.0 == id);
+                    if mods.shift {
+                        if let Some(k) = self.corner_sel.iter().position(|k| *k == key) {
+                            self.corner_sel.remove(k);
+                        } else {
+                            self.corner_sel.push(key);
+                        }
+                        return true;
+                    } else if !self.corner_sel.contains(&key) {
+                        self.corner_sel.clear();
+                    }
+                }
+                let orig = n.clone();
+                let tab = &mut self.docs[self.active];
+                tab.snapshot("Ajustar la forma");
+                self.drag = Drag::ShapeHandle { node: id, handle: h, start: pt, orig };
+                return true;
+            }
+        }
+        false
+    }
+
     fn press_node(&mut self, page: usize, pt: Point, pos: Pos2, mods: egui::Modifiers) {
+        if self.press_shape_handle(pt, pos, mods) {
+            return;
+        }
         let rect = self.canvas_rect;
         let tab = &self.docs[self.active];
         let tol = 4.0 / tab.zoom;
         for id in tab.sel.clone() {
             let Some(n) = tab.doc.get(id) else { continue };
             let Kind::Shape(s) = &n.kind else { continue };
+            // Rectangles, polygons and stars keep their own handles (convert them to curves for
+            // their nodes).
+            if crate::tools::has_shape_handles(&s.geom) {
+                continue;
+            }
             let Some(sp) = tab.page_of(id) else { continue };
             let path = match &s.geom {
                 Geom::Path(p) => p.clone(),
@@ -358,7 +480,36 @@ impl App {
                             if let Kind::Shape(s2) = &mut orig.kind {
                                 s2.geom = Geom::Path(path.clone());
                             }
-                            self.node_sel = Some((id, si, ni));
+                            let key = (id, si, ni);
+                            if part != NodePart::Anchor {
+                                self.node_sel = Some(key);
+                            } else if mods.shift {
+                                // ⇧ adds the node to the ones chosen, or takes it out.
+                                if self.node_sel == Some(key) {
+                                    self.node_sel = self.node_more.pop();
+                                } else if let Some(k) = self.node_more.iter().position(|x| *x == key) {
+                                    self.node_more.remove(k);
+                                } else {
+                                    if let Some(p) = self.node_sel {
+                                        self.node_more.push(p);
+                                    }
+                                    self.node_sel = Some(key);
+                                }
+                            } else if self.node_chosen(key) {
+                                // One of those chosen: they all move together.
+                                if let Some(p) = self.node_sel.filter(|p| *p != key) {
+                                    self.node_more.push(p);
+                                }
+                                self.node_more.retain(|x| *x != key);
+                                self.node_sel = Some(key);
+                            } else {
+                                self.node_sel = Some(key);
+                                self.node_more.clear();
+                            }
+                            self.node_more.retain(|x| x.0 == id);
+                            if !self.node_chosen(key) && part == NodePart::Anchor {
+                                return;
+                            }
                             let tab = &mut self.docs[self.active];
                             tab.snapshot("Editar nodos");
                             replace_node(&mut tab.doc, id, orig.clone());
@@ -370,7 +521,18 @@ impl App {
             }
         }
         let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, true));
+        // Off the nodes and off any object, with a shape chosen: a box picks nodes.
+        let editing = tab.sel.iter().any(|id| matches!(tab.doc.get(*id).map(|n| &n.kind), Some(Kind::Shape(_))));
+        if hit.is_none() && editing && tab.sel_page() == Some(page) {
+            if !mods.shift {
+                self.node_sel = None;
+                self.node_more.clear();
+            }
+            self.drag = Drag::NodeMarquee { page, start: pt, cur: pt, add: mods.shift };
+            return;
+        }
         self.node_sel = None;
+        self.node_more.clear();
         let tab = &mut self.docs[self.active];
         match hit {
             Some(id) => {
@@ -435,6 +597,26 @@ impl App {
         }
     }
 
+    /// A point on page `page` snapped with the person's snapping choices (⌘ held turns snapping
+    /// off for the moment), the objects in `skip` left out; what it hit is remembered to show.
+    pub(crate) fn snapped(&mut self, page: usize, p: Point, skip: &[u64], mods: egui::Modifiers) -> Point {
+        self.snap_lines.clear();
+        self.snap_node = None;
+        if !self.settings.snap || mods.command {
+            return p;
+        }
+        let Some(tab) = self.docs.get(self.active) else { return p };
+        let o = self.settings.snap_to;
+        let t = crate::tools::snap_targets(tab, page, skip, &o, self.settings.grid);
+        let (q, lines, node) = t.point(p, o.radius as f64 / tab.zoom);
+        if o.show {
+            self.snap_lines = lines;
+            self.snap_node = node.map(|n| (page, n));
+            self.snap_at = Some(page);
+        }
+        q
+    }
+
     fn drag_to(&mut self, pos: Pos2, mods: egui::Modifiers) {
         if self.drag_extra(pos, mods) {
             return;
@@ -443,11 +625,63 @@ impl App {
         let ai = self.active;
         let zoom = self.docs[ai].zoom;
         match &mut drag {
+            Drag::Guide { page, vertical, pos: at, all } => {
+                // It snaps to everything else that snaps (not to itself).
+                let p = self.to_page(*page, pos);
+                let (xs, ys) = snap_lines(&self.docs[ai], *page, &[]);
+                let raw = if *vertical { p.x } else { p.y };
+                let tol = 6.0 / zoom;
+                let new = (if *vertical { xs } else { ys }).into_iter().filter(|c| (c - *at).abs() > 1e-9 && (c - raw).abs() <= tol).min_by(|a, b| (a - raw).abs().total_cmp(&(b - raw).abs())).unwrap_or(raw);
+                let (v, from, every, pg_i) = (*vertical, *at, *all, *page);
+                let tab = &mut self.docs[ai];
+                for (i, pg) in tab.pages_mut().iter_mut().enumerate() {
+                    if every || i == pg_i {
+                        for g in pg.guides.iter_mut().filter(|g| g.vertical == v && (g.pos - from).abs() < 1e-9) {
+                            g.pos = new;
+                        }
+                    }
+                }
+                *at = new;
+                tab.touch();
+            }
             Drag::Pan { start_pan, start } => {
                 self.docs[ai].pan = *start_pan + (pos - *start);
             }
+            Drag::ShapeHandle { node, handle, start, orig } => {
+                // From the shape as it was when pressed, in its own units.
+                let corners: Vec<usize> = if mods.alt {
+                    match handle {
+                        crate::tools::ShapeHandle::Corner(i) => vec![*i],
+                        _ => vec![],
+                    }
+                } else {
+                    self.corner_sel.iter().filter(|k| k.0 == *node).map(|k| k.1).collect()
+                };
+                if let Some(sp) = self.docs[ai].page_of(*node) {
+                    let p = self.to_page(sp, pos);
+                    let mut n = orig.clone();
+                    if let Kind::Shape(s) = &mut n.kind {
+                        let inv = s.xf.a().inverse();
+                        let (lp, ls) = (inv * p, inv * *start);
+                        let mut xf = s.xf;
+                        crate::tools::drag_shape_handle(&mut s.geom, *handle, ls, lp, &corners, &mut xf);
+                        s.xf = xf;
+                    }
+                    let tab = &mut self.docs[ai];
+                    replace_node(&mut tab.doc, *node, n);
+                    tab.touch();
+                }
+            }
+            Drag::Pivot { page } => {
+                // It snaps like everything else, to the selection's own corners, middle and nodes too.
+                let page = *page;
+                let raw = self.to_page(page, pos);
+                let p = self.snapped(page, raw, &[], mods);
+                self.docs[ai].set_pivot(p);
+            }
             Drag::ZoomRect { cur, .. } => *cur = pos,
             Drag::Marquee { page, cur, .. } => *cur = self.to_page(*page, pos),
+            Drag::NodeMarquee { page, cur, .. } => *cur = self.to_page(*page, pos),
             Drag::MoveSel { page, start, orig, bounds, moved } => {
                 let pt = self.to_page(*page, pos);
                 let mut d = pt - *start;
@@ -460,10 +694,17 @@ impl App {
                 }
                 let skip: Vec<u64> = orig.iter().map(|(i, _)| *i).collect();
                 self.snap_lines.clear();
+                self.snap_node = None;
                 if self.settings.snap && !mods.command {
-                    let (sd, l) = snap(&self.docs[ai], *page, *bounds, d, 6.0 / zoom, &skip);
+                    let o = self.settings.snap_to;
+                    let t = crate::tools::snap_targets(&self.docs[ai], *page, &skip, &o, self.settings.grid);
+                    let (sd, l, q) = t.moved(*bounds, d, o.radius as f64 / zoom);
                     d = sd;
-                    self.snap_lines = l;
+                    if o.show {
+                        self.snap_lines = l;
+                        self.snap_node = q.map(|q| (*page, q));
+                        self.snap_at = Some(*page);
+                    }
                 }
                 if d.hypot() > 0.0 {
                     *moved = true;
@@ -477,7 +718,9 @@ impl App {
                 tab.touch();
             }
             Drag::Scale { page, handle, bounds, orig } => {
-                let pt = self.to_page(*page, pos);
+                let skip: Vec<u64> = orig.iter().map(|(i, _)| *i).collect();
+                let raw = self.to_page(*page, pos);
+                let pt = self.snapped(*page, raw, &skip, mods);
                 let b = *bounds;
                 let (mut x0, mut y0, mut x1, mut y1) = (b.x0, b.y0, b.x1, b.y1);
                 match handle {
@@ -522,24 +765,26 @@ impl App {
                     y1 = ay.max(ny);
                 }
                 if mods.alt {
-                    let c = b.center();
-                    let hw = if matches!(handle, 1 | 5) { b.width() / 2.0 } else { (pt.x - c.x).abs() };
-                    let hh = if matches!(handle, 3 | 7) { b.height() / 2.0 } else { (pt.y - c.y).abs() };
-                    x0 = c.x - hw;
-                    x1 = c.x + hw;
-                    y0 = c.y - hh;
-                    y1 = c.y + hh;
+                    // From the centre point: it stays where it is and the box grows round it.
+                    let c = self.docs[ai].pivot_in(b);
+                    let h = handle_points(Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32)))[*handle];
+                    let (hx, hy) = (h.x as f64, h.y as f64);
+                    let mut sx = if matches!(handle, 1 | 5) || (hx - c.x).abs() < 1e-6 { 1.0 } else { (pt.x - c.x) / (hx - c.x) };
+                    let mut sy = if matches!(handle, 3 | 7) || (hy - c.y).abs() < 1e-6 { 1.0 } else { (pt.y - c.y) / (hy - c.y) };
+                    if corner && (mods.shift != proportional_default) {
+                        let s = sx.abs().max(sy.abs());
+                        sx = s * sx.signum();
+                        sy = s * sy.signum();
+                    }
+                    x0 = c.x + (b.x0 - c.x) * sx;
+                    x1 = c.x + (b.x1 - c.x) * sx;
+                    y0 = c.y + (b.y0 - c.y) * sy;
+                    y1 = c.y + (b.y1 - c.y) * sy;
                 }
-                let (w0, h0) = (b.width().max(1e-6), b.height().max(1e-6));
-                let mut sx = (x1 - x0) / w0;
-                let mut sy = (y1 - y0) / h0;
-                if sx.abs() < 1e-3 {
-                    sx = 1e-3;
-                }
-                if sy.abs() < 1e-3 {
-                    sy = 1e-3;
-                }
-                let m = Affine::translate((x0, y0)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-b.x0, -b.y0));
+                // The box reaches the outline's outer edge, and the outline keeps its width: the
+                // geometry fills the new box less the outline, so the box ends exactly where dragged.
+                let gb = orig.iter().filter_map(|(_, n)| n.geom_page_bounds()).reduce(|a, c| a.union(c)).unwrap_or(b);
+                let m = crate::tools::outline_resize(gb, b, kurbo::Rect { x0, y0, x1, y1 });
                 let tab = &mut self.docs[ai];
                 for (id, n) in orig.iter() {
                     let mut c = n.clone();
@@ -568,7 +813,9 @@ impl App {
                 self.hint = format!("Rotación {:.1}°", a.to_degrees());
             }
             Drag::Create { page, tool, start, node } => {
-                let pt = self.to_page(*page, pos);
+                let raw = self.to_page(*page, pos);
+                let skip: Vec<u64> = node.iter().copied().collect();
+                let pt = self.snapped(*page, raw, &skip, mods);
                 let (r, end) = if *tool == Tool::Line {
                     let mut e = pt;
                     if mods.shift {
@@ -580,18 +827,32 @@ impl App {
                 } else {
                     (constrain(*start, pt, mods.shift, mods.alt), pt)
                 };
+                // One of the person's shapes: ⇧ keeps its own proportions.
+                let user = if matches!(*tool, Tool::Shape(_)) { self.user_shape().cloned() } else { None };
+                let r = match &user {
+                    Some(us) if mods.shift => crate::shapelib::keep_aspect(*start, pt, us.aspect, mods.alt),
+                    _ => r,
+                };
                 let (fill, stroke, opts) = (self.fill.clone(), self.stroke.clone(), self.shape_opts);
                 let tab = &mut self.docs[ai];
                 if node.is_none() && (pt - *start).hypot() * zoom > 3.0 {
                     tab.snapshot(info(*tool).name);
                     let id = tab.doc.new_id();
-                    let n = new_shape_node(id, *tool, r, &fill, &stroke, &opts, &mut tab.doc);
+                    let mut n = new_shape_node(id, *tool, r, &fill, &stroke, &opts, &mut tab.doc);
+                    if let Some(us) = &user {
+                        n.name = us.name.clone();
+                    }
                     tab.insert(*page, n);
                     *node = Some(id);
                 }
                 if let Some(id) = node {
                     if let Some(n) = tab.doc.get_mut(*id) {
                         update_created(n, *tool, end, r);
+                        if let (Some(us), Kind::Shape(s)) = (&user, &mut n.kind) {
+                            let (g, xf) = crate::shapelib::shape_geom(us, r);
+                            s.geom = g;
+                            s.xf = xf;
+                        }
                     }
                     tab.touch();
                 }
@@ -620,13 +881,46 @@ impl App {
             }
             Drag::NodeEdit { node, sub, idx, part, start, orig } => {
                 if let Some(sp) = self.docs[ai].page_of(*node) {
-                    let pt = self.to_page(sp, pos);
+                    let raw = self.to_page(sp, pos);
+                    // The anchor lands where it snaps: its offset from the press point is kept.
+                    let pt = if *part == NodePart::Anchor {
+                        let anchor = if let Kind::Shape(s) = &orig.kind {
+                            if let Geom::Path(p) = &s.geom {
+                                p.subs.get(*sub).and_then(|s| s.nodes.get(*idx)).map(|n| s.xf.a() * Point::new(n.p[0], n.p[1]))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        match anchor {
+                            Some(a) => {
+                                let off = a - *start;
+                                self.snapped(sp, raw + off, &[*node], mods) - off
+                            }
+                            None => raw,
+                        }
+                    } else {
+                        raw
+                    };
+                    // The other nodes chosen with it move along.
+                    let more: Vec<(usize, usize)> = self.node_more.iter().filter(|k| k.0 == *node && (k.1, k.2) != (*sub, *idx)).map(|k| (k.1, k.2)).collect();
                     let mut n = orig.clone();
                     if let Kind::Shape(s) = &mut n.kind {
                         let inv = s.xf.a().inverse();
                         let lp = inv * pt;
                         let d = lp - inv * *start;
                         if let Geom::Path(p) = &mut s.geom {
+                            if *part == NodePart::Anchor {
+                                for (si, ni) in more {
+                                    if let Some(nd) = p.subs.get_mut(si).and_then(|s| s.nodes.get_mut(ni)) {
+                                        for q in [&mut nd.p, &mut nd.cin, &mut nd.cout] {
+                                            q[0] += d.x;
+                                            q[1] += d.y;
+                                        }
+                                    }
+                                }
+                            }
                             if let Some(nd) = p.subs.get_mut(*sub).and_then(|s| s.nodes.get_mut(*idx)) {
                                 match part {
                                     NodePart::Anchor => {
@@ -636,15 +930,22 @@ impl App {
                                         }
                                     }
                                     NodePart::In | NodePart::Out => {
+                                        // Smooth: the other handle stays in line (its own length);
+                                        // symmetric: it mirrors this one; ⌥ breaks them apart.
                                         let center = nd.p;
                                         let smooth = nd.smooth && !mods.alt;
+                                        let sym = nd.sym;
                                         let (mine, other) = if *part == NodePart::In { (&mut nd.cin, &mut nd.cout) } else { (&mut nd.cout, &mut nd.cin) };
                                         *mine = [lp.x, lp.y];
                                         if smooth {
                                             let v = (lp.x - center[0], lp.y - center[1]);
                                             let len = v.0.hypot(v.1).max(1e-9);
-                                            let olen = (other[0] - center[0]).hypot(other[1] - center[1]);
+                                            let olen = if sym { len } else { (other[0] - center[0]).hypot(other[1] - center[1]) };
                                             *other = [center[0] - v.0 / len * olen, center[1] - v.1 / len * olen];
+                                        }
+                                        if mods.alt {
+                                            nd.smooth = false;
+                                            nd.sym = false;
                                         }
                                     }
                                 }
@@ -728,12 +1029,72 @@ impl App {
         }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.snap_lines.clear();
+        self.snap_node = None;
         if self.docs.get(self.active).is_none() {
             return;
         }
         let rect = self.canvas_rect;
         let ai = self.active;
         match drag {
+            // Turned about the centre point, which stays where it was (in the new box).
+            Drag::Rotate { center, .. } => self.docs[ai].set_pivot(center),
+            // The nodes inside the box are chosen; a click off everything lets the shape go.
+            Drag::NodeMarquee { start, cur, add, .. } => {
+                let tab = &self.docs[ai];
+                let r = kurbo::Rect::from_points(start, cur);
+                if r.width() * tab.zoom < 3.0 && r.height() * tab.zoom < 3.0 {
+                    if !add {
+                        self.docs[ai].sel.clear();
+                        self.node_sel = None;
+                        self.node_more.clear();
+                    }
+                } else {
+                    let mut found = vec![];
+                    for id in &tab.sel {
+                        let Some(Node { kind: Kind::Shape(s), .. }) = tab.doc.get(*id) else { continue };
+                        let path = match &s.geom {
+                            Geom::Path(p) => p.clone(),
+                            g => VPath::from_bez(&g.to_bez()),
+                        };
+                        let xf = s.xf.a();
+                        for (si, sub) in path.subs.iter().enumerate() {
+                            for (ni, nd) in sub.nodes.iter().enumerate() {
+                                if r.contains(xf * Point::new(nd.p[0], nd.p[1])) {
+                                    found.push((*id, si, ni));
+                                }
+                            }
+                        }
+                    }
+                    // The nodes of one shape at a time (the first that has any).
+                    if let Some(first) = found.first().map(|f| f.0) {
+                        found.retain(|f| f.0 == first);
+                        if !add || self.node_sel.map(|n| n.0 != first).unwrap_or(false) {
+                            self.node_sel = None;
+                            self.node_more.clear();
+                        }
+                        for k in found {
+                            if !self.node_chosen(k) {
+                                if let Some(p) = self.node_sel {
+                                    self.node_more.push(p);
+                                }
+                                self.node_sel = Some(k);
+                            }
+                        }
+                    }
+                }
+            }
+            // A guide dropped outside the canvas (on a ruler) goes away.
+            Drag::Guide { page, vertical, pos: at, all } => {
+                if !rect.contains(pos) {
+                    let tab = &mut self.docs[ai];
+                    for (i, pg) in tab.pages_mut().iter_mut().enumerate() {
+                        if all || i == page {
+                            pg.guides.retain(|g| !(g.vertical == vertical && (g.pos - at).abs() < 1e-9));
+                        }
+                    }
+                    tab.touch();
+                }
+            }
             Drag::ZoomRect { start, cur } => {
                 let tab = &mut self.docs[ai];
                 if (cur - start).length() < 4.0 {
@@ -798,13 +1159,27 @@ impl App {
                 let id = match node {
                     Some(id) => Some(id),
                     None if t != Tool::Line => {
-                        let size = if t == Tool::FrameText { (240.0, 120.0) } else { (100.0, 100.0) };
+                        // One of the person's shapes keeps its proportions (100 points across).
+                        let user = if matches!(t, Tool::Shape(_)) { self.user_shape().cloned() } else { None };
+                        let size = if t == Tool::FrameText {
+                            (240.0, 120.0)
+                        } else if let Some(us) = &user {
+                            if us.aspect >= 1.0 { (100.0, 100.0 / us.aspect.max(1e-6)) } else { (100.0 * us.aspect, 100.0) }
+                        } else {
+                            (100.0, 100.0)
+                        };
                         let r = kurbo::Rect::new(start.x, start.y, start.x + size.0, start.y + size.1);
                         let (fill, stroke, opts) = (self.fill.clone(), self.stroke.clone(), self.shape_opts);
                         let tab = &mut self.docs[ai];
                         tab.snapshot(info(t).name);
                         let id = tab.doc.new_id();
-                        let n = new_shape_node(id, t, r, &fill, &stroke, &opts, &mut tab.doc);
+                        let mut n = new_shape_node(id, t, r, &fill, &stroke, &opts, &mut tab.doc);
+                        if let (Some(us), Kind::Shape(s)) = (&user, &mut n.kind) {
+                            let (g, xf) = crate::shapelib::shape_geom(us, r);
+                            s.geom = g;
+                            s.xf = xf;
+                            n.name = us.name.clone();
+                        }
                         tab.insert(page, n);
                         Some(id)
                     }
@@ -827,7 +1202,7 @@ impl App {
                     let ink = if stroke0.paint.is_none() { fill0 } else { stroke0.paint.clone() };
                     let stroke = if t == Tool::VBrush {
                         // A brush line tapers at both ends (CorelDRAW's artistic media).
-                        StrokeStyle { cap: Cap::Round, join: Join::Round, paint: ink, width: vw, profile: Some([0.12, 1.0, 0.12]), ..Default::default() }
+                        StrokeStyle { cap: Cap::Round, join: Join::Round, paint: ink, width: vw, widths: vec![WidthPoint::new(0.0, 0.12), WidthPoint::new(0.5, 1.0), WidthPoint::new(1.0, 0.12)], ..Default::default() }
                     } else if t == Tool::Calligraphic {
                         StrokeStyle { cap: Cap::Round, join: Join::Round, paint: ink, width: vw, nib: Some(Nib { angle: 40.0, thin: 0.15 }), ..Default::default() }
                     } else if stroke0.visible() {
@@ -880,6 +1255,15 @@ impl App {
 
     fn double_click(&mut self, tool: Tool, pos: Pos2) {
         let Some(tab) = self.docs.get(self.active) else { return };
+        // A double click on the centre point puts it back in the middle of the selection.
+        if crate::tools::shows_handles(tool) {
+            if let (Some(c), Some(sp)) = (tab.pivot_point(), tab.sel_page()) {
+                if crate::canvas::page_to_screen(tab, self.canvas_rect, sp, c).distance(pos) <= 7.0 {
+                    self.docs[self.active].pivot = None;
+                    return;
+                }
+            }
+        }
         let (page, pt) = self.page_point(tab, pos);
         let tol = 4.0 / tab.zoom;
         match tool {
@@ -891,6 +1275,14 @@ impl App {
                             let tt = if t.kind == TextKind::Artistic { Tool::ArtText } else { Tool::FrameText };
                             self.set_tool(tt);
                             self.begin_text_edit(id, Some(pt), false);
+                        }
+                        // A double click on a shape edits its nodes (and a live shape's own
+                        // handles: corners, points, sides), as in Affinity and Illustrator.
+                        Some(Kind::Shape(s)) if !matches!(s.geom, Geom::Table(_)) => {
+                            self.docs[self.active].sel = vec![id];
+                            self.node_sel = None;
+                            self.node_more.clear();
+                            self.set_tool(Tool::Node);
                         }
                         _ => self.docs[self.active].sel = vec![id],
                     }
@@ -917,6 +1309,9 @@ impl App {
             }
             Tool::FrameText | Tool::ArtText => self.select_word(),
             Tool::PolyLasso => self.close_poly_lasso(),
+            Tool::Outline => {
+                self.remove_width_point_at(pos);
+            }
             _ => {}
         }
     }
@@ -932,7 +1327,7 @@ impl App {
     // ------------------------------------------------------------------------------------------
     // Text
 
-    fn create_art_text(&mut self, page: usize, pt: Point) {
+    pub(crate) fn create_art_text(&mut self, page: usize, pt: Point) {
         let fmt = CharFmt { color: self.fill.main_color().unwrap_or(Rgba::BLACK), ..self.text_fmt.clone() };
         let tab = &mut self.docs[self.active];
         tab.snapshot("Texto artístico");
@@ -975,14 +1370,31 @@ impl App {
     // ------------------------------------------------------------------------------------------
     // Pixels
 
-    /// The pixel layer brushes work on: the selected one, or (when `create`) a new one covering
-    /// the page.
+    /// The pixel layer brushes work on: the selected one; with none selected, the top visible pixel
+    /// layer of the page (an opened photo's), which becomes the selected one, as in Pixelmator;
+    /// else (when `create`) a new one covering the page.
     pub fn ensure_pixel_layer(&mut self, page: usize, create: bool) -> Option<u64> {
         let tab = &mut self.docs[self.active];
         if let Some(id) = tab.active_pixel() {
             if tab.page_of(id) == Some(page) {
                 return Some(id);
             }
+        }
+        let top = tab.pages().get(page).and_then(|pg| {
+            pg.layers.iter().rev().find_map(|l| {
+                let usable = |n: &Node| n.visible && !n.locked && matches!(n.kind, Kind::Pixel(_));
+                if usable(l) {
+                    Some(l.id)
+                } else if l.visible && !l.locked {
+                    l.children.iter().rev().find(|c| usable(c)).map(|c| c.id)
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(id) = top {
+            tab.sel = vec![id];
+            return Some(id);
         }
         if !create {
             return None;
@@ -1132,7 +1544,7 @@ impl App {
                 return Some(pm.clone());
             }
         }
-        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None) };
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
         let pm = std::sync::Arc::new(crate::render::composite_at(&ctx, &tab.pages()[page], scale)?);
         self.composite_cache = Some((tab.rev, page, pm.clone()));
         Some(pm)
@@ -1173,9 +1585,19 @@ impl App {
             });
             return;
         }
-        let ids = tab.sel.clone();
+        // With nothing selected, the object the drag starts on (it becomes the selection).
+        let ids = if tab.sel.is_empty() {
+            let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, start, 4.0 / tab.zoom, false));
+            hit.into_iter().collect::<Vec<_>>()
+        } else {
+            tab.sel.clone()
+        };
+        if ids.is_empty() {
+            return;
+        }
         let cur = self.fill.clone();
         self.edit("Degradado", |tab| {
+            tab.sel = ids.clone();
             for id in ids {
                 if let Some(Node { kind: Kind::Shape(s), .. }) = tab.doc.get_mut(id) {
                     let bb = s.local_bounds();

@@ -14,8 +14,9 @@ pub fn draw(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, 
         return;
     }
     let scale = a.determinant().abs().sqrt().max(1e-6) as f32;
-    let area: Option<BezPath> = if st.profile.is_some() || st.nib.is_some() {
-        Some(variable_outline(local, st.width, st.profile, st.nib))
+    let points = st.width_points();
+    let area: Option<BezPath> = if points.is_some() || st.nib.is_some() {
+        Some(variable_outline(local, st.width, points.as_deref(), st.nib))
     } else {
         let Some(sp) = to_skia_path(local) else { return };
         let mut stroke = skia_stroke(st);
@@ -181,9 +182,9 @@ pub fn arrow_head(kind: ArrowHead, tip: Point, dir: Vec2, w: f64) -> BezPath {
 }
 
 /// The area a variable-width or calligraphic line covers: its sides offset by half the width
-/// at every point, the width following the profile (start, middle, end) and, for a nib, the
-/// direction of the line.
-pub fn variable_outline(path: &BezPath, width: f64, profile: Option<[f64; 3]>, nib: Option<Nib>) -> BezPath {
+/// at every point, the width following the control points along the line (eased between
+/// them) and, for a nib, the direction of the line.
+pub fn variable_outline(path: &BezPath, width: f64, profile: Option<&[WidthPoint]>, nib: Option<Nib>) -> BezPath {
     let tol = (width * 0.05).clamp(0.05, 0.5);
     let mut subs: Vec<(Vec<Point>, bool)> = vec![];
     kurbo::flatten(path.elements().iter().copied(), tol, |el| match el {
@@ -210,6 +211,22 @@ pub fn variable_outline(path: &BezPath, width: f64, profile: Option<[f64; 3]>, n
         if pts.len() < 2 {
             continue;
         }
+        // With width points, straight stretches are sampled along their length too (a straight
+        // line has only its two ends otherwise, and the points between would do nothing).
+        let pts = if profile.is_some() {
+            let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+            let step = (total / 160.0).max(tol);
+            let mut dense = vec![pts[0]];
+            for w in pts.windows(2) {
+                let n = (w[0].distance(w[1]) / step).ceil().max(1.0) as usize;
+                for k in 1..=n {
+                    dense.push(w[0].lerp(w[1], k as f64 / n as f64));
+                }
+            }
+            dense
+        } else {
+            pts
+        };
         let mut acc = vec![0.0];
         for i in 1..pts.len() {
             acc.push(acc[i - 1] + pts[i].distance(pts[i - 1]));
@@ -222,16 +239,7 @@ pub fn variable_outline(path: &BezPath, width: f64, profile: Option<[f64; 3]>, n
             let d = if d.hypot() < 1e-9 { Vec2::new(1.0, 0.0) } else { d.normalize() };
             let n = Vec2::new(-d.y, d.x);
             let t = acc[i] / total;
-            let f = match profile {
-                Some([s, m, e]) => {
-                    if t < 0.5 {
-                        s + (m - s) * t * 2.0
-                    } else {
-                        m + (e - m) * (t - 0.5) * 2.0
-                    }
-                }
-                None => 1.0,
-            };
+            let f = profile.map(|p| width_at(p, t)).unwrap_or(1.0);
             let mut w = width * f.max(0.0);
             if let Some(nb) = nib {
                 let rel = d.y.atan2(d.x) - nb.angle.to_radians();
@@ -250,4 +258,134 @@ pub fn variable_outline(path: &BezPath, width: f64, profile: Option<[f64; 3]>, n
         out.close_path();
     }
     out
+}
+
+/// The box an outline covers when drawn with `st` along `path` (local units): the path's own box
+/// out to the outline's outer edge (half the width for a centred outline, all of it outside,
+/// none inside), with the tips of mitred corners, square caps and arrowheads — what Affinity and
+/// Illustrator show as the object's box.
+pub fn stroke_bounds(path: &BezPath, st: &StrokeStyle) -> Rect {
+    if path.elements().is_empty() {
+        return Rect::ZERO;
+    }
+    let g = path.bounding_box();
+    if !st.visible() {
+        return g;
+    }
+    let closed = matches!(path.elements().last(), Some(PathEl::ClosePath));
+    let points = st.width_points();
+    let peak = points.as_ref().map(|p| p.iter().map(|w| w.w).fold(0.0f64, f64::max)).unwrap_or(1.0);
+    let w = st.width * peak.max(0.0);
+    let reach = if closed {
+        match st.align {
+            StrokeAlign::Inside => 0.0,
+            StrokeAlign::Outside => w,
+            StrokeAlign::Center => w / 2.0,
+        }
+    } else {
+        w / 2.0
+    };
+    let mut b = g.inflate(reach, reach);
+    if reach <= 0.0 {
+        return b;
+    }
+    let (corners, ends) = joins(path);
+    // A mitred corner reaches out to its tip (where the miter limit allows it).
+    if st.join == Join::Miter && points.is_none() && st.nib.is_none() {
+        for (v, din, dout) in &corners {
+            let cos = (-*din).dot(*dout).clamp(-1.0, 1.0);
+            let half = cos.acos() / 2.0;
+            let bis = *din - *dout;
+            if half.sin() < 1e-6 || bis.hypot() < 1e-9 {
+                continue;
+            }
+            let ratio = 1.0 / half.sin();
+            if ratio > st.miter.max(1.0) {
+                continue;
+            }
+            b = b.union_pt(*v + bis.normalize() * reach * ratio);
+        }
+    }
+    if !closed {
+        for (tip, dir, start) in &ends {
+            // Square caps stick out past the end by half the width.
+            if st.cap == Cap::Square {
+                let n = Vec2::new(-dir.y, dir.x);
+                for s in [-1.0, 1.0] {
+                    b = b.union_pt(*tip + *dir * reach + n * reach * s);
+                }
+            }
+            let kind = if *start { st.start_arrow } else { st.end_arrow };
+            if kind != ArrowHead::None {
+                b = b.union(arrow_head(kind, *tip, *dir, st.width).bounding_box());
+            }
+        }
+    }
+    b
+}
+
+/// The corners of a path (point, the direction coming in, the direction going out) and the ends
+/// of its open parts (point, the direction pointing out of the line, whether it's a start).
+fn joins(path: &BezPath) -> (Vec<(Point, Vec2, Vec2)>, Vec<(Point, Vec2, bool)>) {
+    let unit = |v: Vec2| if v.hypot() > 1e-9 { Some(v.normalize()) } else { None };
+    let mut corners = vec![];
+    let mut ends = vec![];
+    // Each segment of the current part: its start, end, and the directions at both.
+    let mut segs: Vec<(Point, Point, Vec2, Vec2)> = vec![];
+    let mut start = Point::ZERO;
+    let mut cur = Point::ZERO;
+    let flush = |segs: &mut Vec<(Point, Point, Vec2, Vec2)>, closed: bool, corners: &mut Vec<(Point, Vec2, Vec2)>, ends: &mut Vec<(Point, Vec2, bool)>| {
+        for w in segs.windows(2) {
+            corners.push((w[0].1, w[0].3, w[1].2));
+        }
+        if let (Some(f), Some(l)) = (segs.first().copied(), segs.last().copied()) {
+            if closed {
+                corners.push((f.0, l.3, f.2));
+            } else {
+                ends.push((f.0, -f.2, true));
+                ends.push((l.1, l.3, false));
+            }
+        }
+        segs.clear();
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                flush(&mut segs, false, &mut corners, &mut ends);
+                start = p;
+                cur = p;
+            }
+            PathEl::LineTo(p) => {
+                if let Some(d) = unit(p - cur) {
+                    segs.push((cur, p, d, d));
+                }
+                cur = p;
+            }
+            PathEl::QuadTo(c, p) => {
+                let a = unit(c - cur).or(unit(p - cur));
+                let z = unit(p - c).or(unit(p - cur));
+                if let (Some(a), Some(z)) = (a, z) {
+                    segs.push((cur, p, a, z));
+                }
+                cur = p;
+            }
+            PathEl::CurveTo(c1, c2, p) => {
+                let a = unit(c1 - cur).or(unit(c2 - cur)).or(unit(p - cur));
+                let z = unit(p - c2).or(unit(p - c1)).or(unit(p - cur));
+                if let (Some(a), Some(z)) = (a, z) {
+                    segs.push((cur, p, a, z));
+                }
+                cur = p;
+            }
+            PathEl::ClosePath => {
+                if let Some(d) = unit(start - cur) {
+                    segs.push((cur, start, d, d));
+                }
+                flush(&mut segs, true, &mut corners, &mut ends);
+                cur = start;
+            }
+        }
+    }
+    flush(&mut segs, false, &mut corners, &mut ends);
+    (corners, ends)
 }

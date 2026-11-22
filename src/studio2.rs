@@ -144,7 +144,11 @@ impl App {
             }
         }
         ui.add_space(6.0);
+        // The eight buttons share the card's width.
+        let gap = 2.0;
+        let size = ((ui.available_width() - gap * 7.0) / 8.0).floor().clamp(18.0, 26.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             for (icon, tip, a) in [
                 ("layers-2", "Nueva capa", Action::NewLayer),
                 ("image-plus", "Nueva capa de píxeles", Action::NewPixelLayer),
@@ -155,7 +159,7 @@ impl App {
                 ("arrow-down", "Hacia atrás", Action::Arrange(-1)),
                 ("trash-2", "Eliminar", Action::Delete),
             ] {
-                if icon_button(ui, &pal, icon, 26.0, false, tip).clicked() {
+                if icon_button(ui, &pal, icon, size, false, tip).clicked() {
                     act = Some(a);
                 }
             }
@@ -308,23 +312,29 @@ impl App {
         };
         let k = tab.doc.unit.pts(tab.doc.dpi);
         let u = format!(" {}", tab.doc.unit.short());
-        let (mut x, mut y, mut w, mut h) = (b.x0 / k, b.y0 / k, b.width() / k, b.height() / k);
+        // X and Y count from the rulers' zero of the selection's page.
+        let z = tab.zero_of(tab.sel_page().unwrap_or(tab.page));
+        let (mut x, mut y, mut w, mut h) = ((b.x0 - z.x) / k, (b.y0 - z.y) / k, b.width() / k, b.height() / k);
         let mut changed = false;
-        egui::Grid::new("xf").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("X");
-            changed |= ui.add(egui::DragValue::new(&mut x).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
-            ui.label("Y");
-            changed |= ui.add(egui::DragValue::new(&mut y).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
-            ui.end_row();
-            ui.label("An");
-            changed |= ui.add(egui::DragValue::new(&mut w).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
-            ui.label("Al");
-            changed |= ui.add(egui::DragValue::new(&mut h).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
-            ui.end_row();
+        // The four fields share the card's width (labels in a narrow column), so the card never
+        // grows past the sidebar.
+        let (lw, gap) = (20.0, 6.0);
+        let fw = ((ui.available_width() - 2.0 * lw - 3.0 * gap) / 2.0).max(56.0);
+        egui::Grid::new("xf").num_columns(4).spacing([gap, 6.0]).min_col_width(0.0).show(ui, |ui| {
+            let mut row = |ui: &mut egui::Ui, a: &str, va: &mut f64, b: &str, vb: &mut f64| {
+                ui.add_sized([lw, 20.0], egui::Label::new(a));
+                changed |= ui.add_sized([fw, 20.0], egui::DragValue::new(va).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
+                ui.add_sized([lw, 20.0], egui::Label::new(b));
+                changed |= ui.add_sized([fw, 20.0], egui::DragValue::new(vb).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
+                ui.end_row();
+            };
+            row(ui, "X", &mut x, "Y", &mut y);
+            row(ui, "An", &mut w, "Al", &mut h);
         });
         if changed && w > 0.0 && h > 0.0 {
-            let nb = kurbo::Rect::new(x * k, y * k, x * k + w * k, y * k + h * k);
-            let m = kurbo::Affine::translate((nb.x0, nb.y0)) * kurbo::Affine::scale_non_uniform(nb.width() / b.width().max(1e-6), nb.height() / b.height().max(1e-6)) * kurbo::Affine::translate((-b.x0, -b.y0));
+            let nb = kurbo::Rect::new(x * k + z.x, y * k + z.y, x * k + z.x + w * k, y * k + z.y + h * k);
+            let gb = tab.sel.iter().filter_map(|id| tab.doc.get(*id).and_then(|n| n.geom_page_bounds())).reduce(|a, c| a.union(c)).unwrap_or(b);
+            let m = crate::tools::outline_resize(gb, b, nb);
             let ids = tab.sel.clone();
             self.live_edit("Transformar", |t| {
                 for id in &ids {
@@ -391,24 +401,247 @@ impl App {
     }
 
     /// Family and style pickers (system fonts, searchable).
+    /// A family's usual style (Regular, Roman or Book, else its first).
+    fn plain_style(&self, fam: &str) -> String {
+        let styles = self.fonts.styles(fam);
+        styles.iter().find(|s| *s == "Regular" || *s == "Roman" || *s == "Book").cloned().or_else(|| styles.first().cloned()).unwrap_or_else(|| "Regular".into())
+    }
+
+    /// A family's name drawn in its own type (white, tinted when shown), made `budget` at a time.
+    fn font_sample(&mut self, ctx: &egui::Context, fam: &str, budget: &mut usize) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.font_samples.get(fam) {
+            return t.clone();
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let style = self.plain_style(fam);
+        let tex = (|| {
+            let font = self.fonts.face(fam, &style)?;
+            let ppp = ctx.pixels_per_point() as f64;
+            let size = 15.0 * ppp;
+            let glyphs = font.shape(fam);
+            // A font without the name's letters (symbols, other scripts) shows it in the
+            // interface's type instead of empty boxes.
+            if glyphs.iter().filter(|g| g.gid == 0).count() * 3 > glyphs.len() {
+                return None;
+            }
+            let width: f64 = glyphs.iter().map(|g| g.adv).sum::<f64>() * size;
+            let (w, h) = ((width.ceil() as u32 + 4).clamp(4, 1600), (size * 1.45).ceil() as u32);
+            let mut pm = tiny_skia::Pixmap::new(w, h)?;
+            let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+            paint.set_color_rgba8(255, 255, 255, 255);
+            let mut x = 2.0;
+            for g in glyphs.iter() {
+                if let Some(p) = font.glyph_path(g.gid) {
+                    let a = kurbo::Affine::translate((x + g.dx * size, size * 1.08)) * kurbo::Affine::scale(size);
+                    pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, crate::render::skia_xf(a), None);
+                }
+                x += g.adv * size;
+            }
+            let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pm.data());
+            Some(ctx.load_texture(format!("font-sample-{fam}"), img, egui::TextureOptions::LINEAR))
+        })();
+        self.font_samples.insert(fam.to_string(), tex.clone());
+        tex
+    }
+
+    /// The families that answer what was typed: those starting with it first, then those with a
+    /// word starting with it, then those whose initials it is (`tnr`: Times New Roman), then
+    /// those holding it.
+    fn find_fonts(&self, q: &str) -> Vec<String> {
+        let q = q.trim().to_lowercase();
+        let fams: Vec<&String> = self.fonts.families.keys().collect();
+        if q.is_empty() {
+            return fams.into_iter().cloned().collect();
+        }
+        let initials = |f: &str| f.split(|c: char| c.is_whitespace() || c == '-').filter_map(|w| w.chars().next()).collect::<String>().to_lowercase();
+        let mut out: Vec<String> = vec![];
+        let mut add = |f: &String| {
+            if !out.contains(f) {
+                out.push(f.clone());
+            }
+        };
+        for f in &fams {
+            if f.to_lowercase().starts_with(&q) {
+                add(f);
+            }
+        }
+        for f in &fams {
+            if f.to_lowercase().split_whitespace().any(|w| w.starts_with(&q)) {
+                add(f);
+            }
+        }
+        for f in &fams {
+            if q.chars().count() >= 2 && initials(f).starts_with(&q) {
+                add(f);
+            }
+        }
+        for f in &fams {
+            if f.to_lowercase().contains(&q) {
+                add(f);
+            }
+        }
+        out
+    }
+
+    /// The fonts, Affinity's way: the family is a field to type in (a few letters or the
+    /// initials find it at once; ↑ ↓ move, ↩ chooses, Esc leaves it as it was), its list shows
+    /// each family in its own type, and the text shows the family under the pointer before it's
+    /// chosen; then the styles.
     fn font_picker(&mut self, ui: &mut egui::Ui, cf: &CharFmt) -> Option<(String, String)> {
         let mut out = None;
-        let fam_text = if self.fonts.has_family(&cf.family) { cf.family.clone() } else { format!("{} (falta)", cf.family) };
-        crate::theme::combo("font-family").width(150.0).height(360.0).selected_text(fam_text).show_ui(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.font_search).hint_text("Buscar fuente").desired_width(180.0));
-            let q = self.font_search.to_lowercase();
-            for fam in self.fonts.families.keys() {
-                if !q.is_empty() && !fam.to_lowercase().contains(&q) {
-                    continue;
+        let shown = if self.fonts.has_family(&cf.family) { cf.family.clone() } else { format!("{} (falta)", cf.family) };
+        // The two pickers share the row's width; the family list is as tall as the window allows.
+        let row = ui.available_width() - ui.spacing().item_spacing.x - 8.0;
+        let (fw, sw) = ((row * 0.6).max(100.0), (row * 0.4).max(70.0));
+        let tall = (ui.ctx().content_rect().height() - 220.0).clamp(200.0, 560.0);
+        let id = ui.id().with("font-field");
+        let (typed_id, open_id, hi_id, rect_id) = (id.with("typed"), id.with("open"), id.with("hi"), id.with("list-rect"));
+        let mut typed: Option<String> = ui.data(|d| d.get_temp(typed_id));
+        let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
+        let mut hi: usize = ui.data(|d| d.get_temp(hi_id)).unwrap_or(0);
+        let mut text = typed.clone().unwrap_or_else(|| shown.clone());
+        let resp = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(fw).hint_text("Fuente"));
+        let mut just_opened = false;
+        if resp.gained_focus() {
+            // The whole name chosen: typing replaces it.
+            open = true;
+            just_opened = true;
+            typed = Some(text.clone());
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                let n = text.chars().count();
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+                st.store(ui.ctx(), id);
+            }
+        }
+        if resp.changed() {
+            typed = Some(text.clone());
+            open = true;
+            hi = 0;
+        }
+        let q = typed.as_deref().filter(|t| *t != shown).unwrap_or("");
+        let found = self.find_fonts(q);
+        if found.is_empty() {
+            hi = 0;
+        } else {
+            hi = hi.min(found.len() - 1);
+        }
+        let (down, up, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        let mut moved_by_keys = false;
+        if open && (resp.has_focus() || resp.lost_focus()) {
+            if down && hi + 1 < found.len() {
+                hi += 1;
+                moved_by_keys = true;
+            }
+            if up && hi > 0 {
+                hi -= 1;
+                moved_by_keys = true;
+            }
+        }
+        // With nothing typed the list opens at the family in use.
+        if just_opened && q.is_empty() {
+            hi = found.iter().position(|f| *f == cf.family).unwrap_or(0);
+        }
+        let mut pick: Option<String> = None;
+        let mut close = false;
+        if open && resp.lost_focus() && enter {
+            pick = found.get(hi).cloned();
+        }
+        if open && esc {
+            close = true;
+        }
+        let mut hovered: Option<String> = None;
+        if open && !found.is_empty() {
+            let row_h = 26.0;
+            let ctx = ui.ctx().clone();
+            let (ink, muted, sel, hover) = (self.pal.ink, self.pal.muted, self.pal.sel, self.pal.hover);
+            let list = egui::Popup::from_response(&resp).id(id.with("list")).open(true).width(fw.max(250.0)).show(|ui| {
+                ui.set_min_width(fw.max(250.0));
+                let mut area = egui::ScrollArea::vertical().id_salt(id.with("scroll")).max_height(tall).auto_shrink([false, true]);
+                if just_opened || moved_by_keys {
+                    // Keep the chosen row in sight.
+                    let vis = (tall / row_h).floor().max(1.0) as usize;
+                    let first: usize = ui.data(|d| d.get_temp(id.with("first"))).unwrap_or(0);
+                    let top = if just_opened { hi.saturating_sub(vis / 2) } else if hi < first { hi } else if hi >= first + vis { hi + 1 - vis } else { first };
+                    area = area.vertical_scroll_offset(top as f32 * (row_h + ui.spacing().item_spacing.y));
                 }
-                if ui.selectable_label(*fam == cf.family, fam).clicked() {
-                    let style = self.fonts.styles(fam).into_iter().find(|s| s == "Regular" || s == "Roman" || s == "Book").or_else(|| self.fonts.styles(fam).into_iter().next()).unwrap_or_else(|| "Regular".into());
-                    out = Some((fam.clone(), style));
+                let mut budget = 6usize;
+                area.show_rows(ui, row_h, found.len(), |ui, range| {
+                    ui.data_mut(|d| d.insert_temp(id.with("first"), range.start));
+                    for i in range {
+                        let fam = &found[i];
+                        let (r, rr) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
+                        let on = i == hi || *fam == cf.family;
+                        if i == hi {
+                            ui.painter().rect_filled(r, 6.0, sel);
+                        } else if rr.hovered() {
+                            ui.painter().rect_filled(r, 6.0, hover);
+                        }
+                        match self.font_sample(&ctx, fam, &mut budget) {
+                            Some(tex) => {
+                                let s = tex.size_vec2() / ctx.pixels_per_point();
+                                let k = ((row_h - 4.0) / s.y).min((r.width() - 16.0) / s.x).min(1.0);
+                                let img = egui::Rect::from_min_size(egui::pos2(r.left() + 8.0, r.center().y - s.y * k / 2.0), s * k);
+                                ui.painter().image(tex.id(), img, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), if on { ink } else { ink.gamma_multiply(0.9) });
+                            }
+                            None => {
+                                ui.painter().text(egui::pos2(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, fam, egui::FontId::proportional(13.0), if on { ink } else { muted });
+                                if !self.font_samples.contains_key(fam) {
+                                    ctx.request_repaint();
+                                }
+                            }
+                        }
+                        let rr = rr.on_hover_text(fam);
+                        if rr.hovered() {
+                            hovered = Some(fam.clone());
+                        }
+                        if rr.clicked() {
+                            pick = Some(fam.clone());
+                        }
+                    }
+                });
+            });
+            if let Some(l) = list {
+                ui.data_mut(|d| d.insert_temp(rect_id, l.response.rect));
+            }
+            // A press outside the field and the list closes it.
+            let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| !resp.rect.contains(p) && !ui.data(|d| d.get_temp::<egui::Rect>(rect_id)).map(|r| r.contains(p)).unwrap_or(false)).unwrap_or(false));
+            if outside && pick.is_none() {
+                close = true;
+            }
+        }
+        // The text shows the family under the pointer (or reached with the arrows).
+        let preview = hovered.or_else(|| moved_by_keys.then(|| found.get(hi).cloned()).flatten());
+        if let (Some(fam), true) = (preview, open && pick.is_none() && !close) {
+            let style = self.plain_style(&fam);
+            self.preview_font(&fam, &style);
+        }
+        if let Some(fam) = pick {
+            self.end_font_preview();
+            let style = self.plain_style(&fam);
+            out = Some((fam, style));
+            close = true;
+        }
+        if close {
+            self.end_font_preview();
+            open = false;
+            typed = None;
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(open_id, open);
+            d.insert_temp(hi_id, hi);
+            match &typed {
+                Some(t) => {
+                    d.insert_temp(typed_id, t.clone());
                 }
+                None => d.remove::<String>(typed_id),
             }
         });
         let styles = self.fonts.styles(&cf.family);
-        crate::theme::combo("font-style").width(96.0).selected_text(&cf.style).show_ui(ui, |ui| {
+        crate::theme::combo("font-style").width(sw).selected_text(&cf.style).show_ui(ui, |ui| {
             for s in styles {
                 if ui.selectable_label(s == cf.style, &s).clicked() {
                     out = Some((cf.family.clone(), s));
@@ -490,10 +723,10 @@ impl App {
             ui.checkbox(&mut v.underline, "Subrayado");
             ui.checkbox(&mut v.strike, "Tachado");
         });
-        ui.horizontal(|ui| {
-            crate::theme::segmented(ui, &pal, &mut v.caps, &[(Caps::Normal, "Aa"), (Caps::All, "AA"), (Caps::Small, "Versalitas")], 180.0);
-            crate::theme::segmented(ui, &pal, &mut v.position, &[(0i8, "x"), (1i8, "x²"), (-1i8, "x₂")], 100.0);
-        });
+        // Capitals and position, each across the card.
+        let w = ui.available_width();
+        crate::theme::segmented(ui, &pal, &mut v.caps, &[(Caps::Normal, "Aa"), (Caps::All, "AA"), (Caps::Small, "Versalitas")], w);
+        crate::theme::segmented(ui, &pal, &mut v.position, &[(0i8, "Normal"), (1i8, "x²"), (-1i8, "x₂")], w);
         if v != cf {
             let n = v.clone();
             let f = move |f: &mut CharFmt| {
@@ -527,43 +760,54 @@ impl App {
                 v.align = Align::JustifyAll;
             }
         });
-        egui::Grid::new("parafmt").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Sangría izq.");
-            ui.add(egui::DragValue::new(&mut v.left_indent).range(0.0..=500.0).suffix(" pt"));
-            ui.label("Sangría der.");
-            ui.add(egui::DragValue::new(&mut v.right_indent).range(0.0..=500.0).suffix(" pt"));
-            ui.end_row();
-            ui.label("Primera línea");
-            ui.add(egui::DragValue::new(&mut v.first_indent).range(-200.0..=500.0).suffix(" pt"));
-            ui.label("Interlineado");
+        // One value per row (name, then its field across the rest of the card): it fits the
+        // sidebar's width whatever its size.
+        let (lw, fw) = (112.0, (ui.available_width() - 112.0 - 10.0).max(70.0));
+        egui::Grid::new("parafmt").num_columns(2).spacing([10.0, 6.0]).min_col_width(0.0).show(ui, |ui| {
+            let mut row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.allocate_ui_with_layout(Vec2::new(lw, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(label).truncate());
+                });
+                ui.allocate_ui_with_layout(Vec2::new(fw, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui));
+                ui.end_row();
+            };
+            row(ui, "Sangría izquierda", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.left_indent).range(0.0..=500.0).suffix(" pt"));
+            });
+            row(ui, "Sangría derecha", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.right_indent).range(0.0..=500.0).suffix(" pt"));
+            });
+            row(ui, "Primera línea", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.first_indent).range(-200.0..=500.0).suffix(" pt"));
+            });
             let mut auto = matches!(v.leading, Leading::Auto(_));
             let mut val = match v.leading {
                 Leading::Auto(p) => p,
                 Leading::Fixed(p) => p,
             };
-            ui.horizontal(|ui| {
+            row(ui, "Interlineado", &mut |ui| {
                 ui.add(egui::DragValue::new(&mut val).range(1.0..=1000.0).suffix(if auto { " %" } else { " pt" }));
                 if ui.checkbox(&mut auto, "auto").changed() {
                     val = if auto { 120.0 } else { 14.0 };
                 }
             });
             v.leading = if auto { Leading::Auto(val) } else { Leading::Fixed(val) };
-            ui.end_row();
-            ui.label("Espacio antes");
-            ui.add(egui::DragValue::new(&mut v.space_before).range(0.0..=500.0).suffix(" pt"));
-            ui.label("Espacio después");
-            ui.add(egui::DragValue::new(&mut v.space_after).range(0.0..=500.0).suffix(" pt"));
-            ui.end_row();
-            ui.label("Capitular");
-            ui.add(egui::DragValue::new(&mut v.drop_lines).range(0..=10).suffix(" líneas"));
-            ui.label("Letras");
-            ui.add(egui::DragValue::new(&mut v.drop_chars).range(0..=10));
-            ui.end_row();
+            row(ui, "Espacio antes", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.space_before).range(0.0..=500.0).suffix(" pt"));
+            });
+            row(ui, "Espacio después", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.space_after).range(0.0..=500.0).suffix(" pt"));
+            });
+            row(ui, "Capitular", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.drop_lines).range(0..=10).suffix(" líneas"));
+            });
+            row(ui, "Letras capitulares", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut v.drop_chars).range(0..=10));
+            });
         });
-        ui.horizontal(|ui| {
-            ui.label("Lista");
-            crate::theme::segmented(ui, &pal, &mut v.list, &[(ListKind::None, "Ninguna"), (ListKind::Bullet, "• Viñetas"), (ListKind::Number, "1. Números")], 230.0);
-        });
+        ui.label("Lista");
+        let w = ui.available_width();
+        crate::theme::segmented(ui, &pal, &mut v.list, &[(ListKind::None, "Ninguna"), (ListKind::Bullet, "• Viñetas"), (ListKind::Number, "1. Números")], w);
         ui.checkbox(&mut v.hyphenate, "Separación de sílabas");
         if v != pf {
             let n = v.clone();
@@ -625,7 +869,7 @@ impl App {
             self.glyph_family = fam.clone();
             self.glyph_tex = None;
         }
-        small_label(ui, &pal, &format!("{} — clic inserta el carácter en el texto", self.glyph_family));
+        small_label(ui, &pal, &format!("{} — un clic lo escribe en el texto que editas o, si no editas ninguno, lo pone en la página", self.glyph_family));
         let cell = 30.0f32;
         let cols = ((ui.available_width()) / cell).floor().max(1.0) as usize;
         if self.glyph_tex.as_ref().map(|g| g.2 != cols).unwrap_or(true) {
@@ -669,10 +913,12 @@ impl App {
                 if resp.clicked() {
                     if self.tab().map(|t| t.text.is_some()).unwrap_or(false) {
                         self.type_text(&ch.to_string());
-                    } else {
-                        ui.ctx().copy_text(ch.to_string());
-                        let now = ui.ctx().input(|i| i.time);
-                        self.notify(format!("«{ch}» copiado. Haz clic en un texto para insertarlo directamente."), now);
+                    } else if let Some(tab) = self.tab() {
+                        // No text being edited: the symbol goes on the page, as a new artistic
+                        // text in the middle of the view (more clicks add to it; Esc ends it).
+                        let (page, pt) = self.page_point(tab, self.canvas_rect.center());
+                        self.create_art_text(page, pt);
+                        self.type_text(&ch.to_string());
                     }
                 }
             }

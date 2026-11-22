@@ -28,3 +28,5 @@ target_sdk_version = 34
 
 [package.metadata.android.application]
 label = "PressCraft"
+# Full screen, without the system's status bar over PressCraft's top bar.
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"

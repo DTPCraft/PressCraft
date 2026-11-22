@@ -181,7 +181,8 @@ impl App {
         let pal = self.pal;
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
-        let rulers = self.settings.rulers;
+        // With the interface hidden, only the document: no rulers either.
+        let rulers = self.settings.rulers && !self.hide_ui;
         let view = if rulers { Rect::from_min_max(full.min + Vec2::new(RULER, RULER), full.max) } else { full };
         self.canvas_rect = view;
         let ai = self.active;
@@ -231,13 +232,17 @@ impl App {
         }
         let draft = !matches!(self.drag, Drag::None);
         let mode = self.view_mode;
-        let key = (tab.rev, [tab.zoom.to_bits(), (tab.pan.x as f64).to_bits(), (tab.pan.y as f64).to_bits(), (view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), tab.masters_view as u64 | (mode as u64) << 1]);
+        let grid = self.settings.grid;
+        let key = (tab.rev, [tab.zoom.to_bits(), (tab.pan.x as f64).to_bits(), (tab.pan.y as f64).to_bits(), (view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), tab.masters_view as u64 | (mode as u64) << 1 | (grid as u64) << 8]);
         let need = tab.canvas.key != Some(key) || tab.canvas.tex.is_none();
         if need && view.is_positive() {
             let (w, h) = (((view.width() * ppp).ceil() as u32).max(1), ((view.height() * ppp).ceil() as u32).max(1));
             if let Some(mut pm) = tiny_skia::Pixmap::new(w, h) {
                 let outline = mode == crate::app::ViewMode::Outline;
-                let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline, draft, page_number: std::cell::Cell::new(None) };
+                // The grid goes on the paper, under the page's objects.
+                let look = tab.doc.look;
+                let grid = grid.then_some(crate::render::GridDraw { size: look.grid_size, kind: look.grid_kind, major: look.grid_major, color: look.grid });
+                let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline, draft, page_number: std::cell::Cell::new(None), grid };
                 let base = Affine::scale(ppp as f64) * Affine::translate((tab.pan.x as f64, tab.pan.y as f64)) * Affine::scale(tab.zoom);
                 let origins = tab.origins();
                 // Pixel views show each page as the document's own pixels (twice as many for
@@ -377,34 +382,20 @@ impl App {
     fn overlays(&mut self, ui: &egui::Ui, painter: &egui::Painter, view: Rect) {
         self.overlays_extra(painter, view);
         let pal = self.pal;
-        let (sel_c, guide_c, margin_c) = crate::app::overlay_colors(&pal);
+        let (sel_c, _, _) = crate::app::overlay_colors(&pal);
         let tab = &self.docs[self.active];
+        // The colours the page options give guides, margins and columns.
+        let c32 = |c: [u8; 4]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+        let (guide_c, margin_c, column_c) = (c32(tab.doc.look.guide), c32(tab.doc.look.margin), c32(tab.doc.look.column));
         let now = ui.ctx().input(|i| i.time);
         let tool = self.tool();
         let thin = Stroke::new(1.0, sel_c);
-        // Margins, columns, guides and grid.
+        // Margins, columns and guides (the grid is on the paper, drawn with the page).
         for (i, p) in tab.pages().iter().enumerate() {
             let a = xf_to_screen(tab, view, i);
             let pr = page_rect_to_screen(tab, view, i, p.rect());
             if !pr.intersects(view) {
                 continue;
-            }
-            if self.settings.grid {
-                let g = self.settings.grid_size.max(2.0);
-                let step = g * tab.zoom;
-                if step >= 6.0 {
-                    let col = if pal.dark { Color32::from_rgba_unmultiplied(120, 160, 255, 40) } else { Color32::from_rgba_unmultiplied(60, 110, 230, 40) };
-                    let mut x = 0.0;
-                    while x <= p.w {
-                        painter.line_segment([pt(a * Point::new(x, 0.0)), pt(a * Point::new(x, p.h))], Stroke::new(1.0, col));
-                        x += g;
-                    }
-                    let mut y = 0.0;
-                    while y <= p.h {
-                        painter.line_segment([pt(a * Point::new(0.0, y)), pt(a * Point::new(p.w, y))], Stroke::new(1.0, col));
-                        y += g;
-                    }
-                }
             }
             if self.settings.guides {
                 if tab.doc.kind == DocKind::Layout {
@@ -419,7 +410,7 @@ impl App {
                             let x0 = m.x0 + c as f64 * (cw + p.gutter) - p.gutter;
                             let x1 = x0 + p.gutter;
                             for x in [x0, x1] {
-                                painter.line_segment([pt(a * Point::new(x, m.y0)), pt(a * Point::new(x, m.y1))], Stroke::new(1.0, Color32::from_rgb(0x8E, 0x6B, 0xF0)));
+                                painter.line_segment([pt(a * Point::new(x, m.y0)), pt(a * Point::new(x, m.y1))], Stroke::new(1.0, column_c));
                             }
                         }
                     }
@@ -431,9 +422,12 @@ impl App {
                         }
                     }
                 }
-                for g in &p.guides {
+                // Guides in dashes (TraceDraw's way), as thin as before; the master's guides show
+                // on its pages too.
+                let master_guides = if tab.masters_view { None } else { p.master.and_then(|m| tab.doc.masters.get(m)).map(|m| &m.guides) };
+                for g in p.guides.iter().chain(master_guides.into_iter().flatten()) {
                     let (s, e) = if g.vertical { (Point::new(g.pos, -2000.0), Point::new(g.pos, p.h + 2000.0)) } else { (Point::new(-2000.0, g.pos), Point::new(p.w + 2000.0, g.pos)) };
-                    painter.line_segment([pt(a * s), pt(a * e)], Stroke::new(1.0, guide_c));
+                    painter.extend(Shape::dashed_line(&[pt(a * s), pt(a * e)], Stroke::new(1.0, guide_c), 6.0, 4.0));
                 }
             }
             // Frame edges: text frames and empty picture frames.
@@ -484,12 +478,24 @@ impl App {
                     }
                 }
                 let r = page_rect_to_screen(tab, view, page, b);
-                if matches!(tool, Tool::Move) {
+                if crate::tools::shows_handles(tool) {
                     painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_c), egui::StrokeKind::Middle);
                     for h in crate::tools::handle_points(r) {
                         let hr = Rect::from_center_size(h, Vec2::splat(8.0));
                         painter.rect_filled(hr, CornerRadius::same(2), Color32::WHITE);
                         painter.rect_stroke(hr, CornerRadius::same(2), Stroke::new(1.0, sel_c), egui::StrokeKind::Inside);
+                    }
+                    // The centre point (Affinity's transform origin): what turning, flipping and
+                    // scaling from the centre (⌥) go round. Drag it anywhere; a double click puts
+                    // it back in the middle.
+                    if let Some(c) = tab.pivot_point() {
+                        let c = page_to_screen(tab, view, page, c);
+                        painter.circle_filled(c, 5.0, Color32::WHITE);
+                        painter.circle_stroke(c, 5.0, Stroke::new(1.2, sel_c));
+                        for d in [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)] {
+                            painter.line_segment([c - d * 9.0, c - d * 2.0], Stroke::new(1.2, sel_c));
+                            painter.line_segment([c + d * 2.0, c + d * 9.0], Stroke::new(1.2, sel_c));
+                        }
                     }
                 }
                 // Text frame ports and overset marks.
@@ -520,11 +526,41 @@ impl App {
                 }
             }
         }
+        // A live shape's own handles (Affinity's orange ones): a rectangle's corners (filled
+        // when chosen with ⇧), a star's inner point, the rounding, the outer point.
+        if tool == Tool::Node || (crate::tools::shows_handles(tool) && tool != Tool::Move) {
+            for id in &tab.sel {
+                let Some(Node { kind: Kind::Shape(s), .. }) = tab.doc.get(*id) else { continue };
+                if !crate::tools::has_shape_handles(&s.geom) {
+                    continue;
+                }
+                let Some(page) = tab.page_of(*id) else { continue };
+                let a = xf_to_screen(tab, view, page) * s.xf.a();
+                let scale = s.xf.a().determinant().abs().sqrt().max(1e-6) * tab.zoom;
+                let orange = Color32::from_rgb(0xFF, 0x9F, 0x0A);
+                let corners = [Point::new(0.0, 0.0), Point::new(1.0, 0.0), Point::new(1.0, 1.0), Point::new(0.0, 1.0)];
+                let size = s.local_bounds();
+                for (h, lp) in crate::tools::shape_handles(s, 12.0 / scale) {
+                    let c = pt(a * lp);
+                    if let crate::tools::ShapeHandle::Corner(i) = h {
+                        let k = corners[i];
+                        let corner = pt(a * Point::new(size.x0 + k.x * size.width(), size.y0 + k.y * size.height()));
+                        painter.line_segment([corner, c], Stroke::new(1.0, orange.gamma_multiply(0.7)));
+                    }
+                    let chosen = matches!(h, crate::tools::ShapeHandle::Corner(i) if self.corner_sel.contains(&(*id, i)));
+                    let diamond = vec![c + Vec2::new(0.0, -5.5), c + Vec2::new(5.5, 0.0), c + Vec2::new(0.0, 5.5), c + Vec2::new(-5.5, 0.0)];
+                    painter.add(Shape::convex_polygon(diamond, if chosen { sel_c } else { orange }, Stroke::new(1.2, Color32::WHITE)));
+                }
+            }
+        }
         // Node editing.
         if tool == Tool::Node || tool == Tool::Pen {
             for id in &tab.sel {
                 let Some(n) = tab.doc.get(*id) else { continue };
                 let Kind::Shape(s) = &n.kind else { continue };
+                if crate::tools::has_shape_handles(&s.geom) {
+                    continue;
+                }
                 let Some(page) = tab.page_of(*id) else { continue };
                 let a = xf_to_screen(tab, view, page) * s.xf.a();
                 let path = match &s.geom {
@@ -533,6 +569,38 @@ impl App {
                 };
                 for line in bez_to_screen(a, &path.to_bez()) {
                     painter.add(Shape::line(line, Stroke::new(1.0, sel_c)));
+                }
+                // The path's direction: a small arrow along each stretch (where it's long
+                // enough); "Invertir dirección" turns them round.
+                if tool == Tool::Node {
+                    use kurbo::{ParamCurve, ParamCurveDeriv};
+                    let q = |v: [f64; 2]| Point::new(v[0], v[1]);
+                    for sub in &path.subs {
+                        let n = sub.nodes.len();
+                        let segs = if sub.closed { n } else { n.saturating_sub(1) };
+                        for k in 0..segs {
+                            let (n0, n1) = (sub.nodes[k], sub.nodes[(k + 1) % n]);
+                            let cb = kurbo::CubicBez::new(q(n0.p), q(n0.cout), q(n1.cin), q(n1.p));
+                            let (s0, s1) = (pt(a * cb.p0), pt(a * cb.p3));
+                            if s0.distance(s1) < 26.0 {
+                                continue;
+                            }
+                            let mid = cb.eval(0.5);
+                            let tan = cb.deriv().eval(0.5).to_vec2();
+                            let m = pt(a * mid);
+                            let ahead = pt(a * (mid + tan * 0.01));
+                            let d = ahead - m;
+                            if d.length() < 1e-4 {
+                                continue;
+                            }
+                            let d = d.normalized();
+                            let side = Vec2::new(-d.y, d.x);
+                            let tip = m + d * 4.0;
+                            for s in [-1.0, 1.0] {
+                                painter.line_segment([tip, tip - d * 5.0 + side * 3.5 * s], Stroke::new(1.5, sel_c));
+                            }
+                        }
+                    }
                 }
                 for (si, sub) in path.subs.iter().enumerate() {
                     for (ni, nd) in sub.nodes.iter().enumerate() {
@@ -544,11 +612,19 @@ impl App {
                                 painter.circle_filled(hp, 3.5, sel_c);
                             }
                         }
-                        let selected = self.node_sel == Some((*id, si, ni));
+                        // Chosen nodes are filled; a cusp is square, a smooth node round and a
+                        // symmetric one round with a dot; the start of each part has a ring.
+                        let selected = self.node_sel == Some((*id, si, ni)) || self.node_more.contains(&(*id, si, ni));
                         let fill = if selected { sel_c } else { Color32::WHITE };
+                        if ni == 0 && tool == Tool::Node {
+                            painter.circle_stroke(p, 8.0, Stroke::new(2.0, Color32::from_rgb(0x2B, 0xB6, 0x5E)));
+                        }
                         if nd.smooth {
                             painter.circle_filled(p, 4.5, fill);
                             painter.circle_stroke(p, 4.5, Stroke::new(1.0, sel_c));
+                            if nd.sym {
+                                painter.circle_filled(p, 1.6, if selected { Color32::WHITE } else { sel_c });
+                            }
                         } else {
                             let r = Rect::from_center_size(p, Vec2::splat(8.0));
                             painter.rect_filled(r, 0.0, fill);
@@ -573,7 +649,7 @@ impl App {
         }
         // Drags in progress.
         match &self.drag {
-            Drag::Marquee { page, start, cur, .. } => {
+            Drag::Marquee { page, start, cur, .. } | Drag::NodeMarquee { page, start, cur, .. } => {
                 let r = page_rect_to_screen(tab, view, *page, kurbo::Rect::from_points(*start, *cur));
                 painter.rect_filled(r, 0.0, sel_c.gamma_multiply(0.12));
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_c), egui::StrokeKind::Middle);
@@ -613,11 +689,18 @@ impl App {
             }
             _ => {}
         }
+        // Where it snapped: the lines, and a node it landed on (Inkscape's square marker).
+        let snap_c = Color32::from_rgb(0xFF, 0x2D, 0x8A);
         for (vertical, v) in &self.snap_lines {
-            if let Some(page) = tab.sel_page() {
+            if let Some(page) = self.snap_at.or(tab.sel_page()) {
                 let (s, e) = if *vertical { (Point::new(*v, -5000.0), Point::new(*v, 5000.0)) } else { (Point::new(-5000.0, *v), Point::new(5000.0, *v)) };
-                painter.line_segment([page_to_screen(tab, view, page, s), page_to_screen(tab, view, page, e)], Stroke::new(1.0, Color32::from_rgb(0xFF, 0x2D, 0x8A)));
+                painter.line_segment([page_to_screen(tab, view, page, s), page_to_screen(tab, view, page, e)], Stroke::new(1.0, snap_c));
             }
+        }
+        if let Some((page, q)) = self.snap_node {
+            let c = page_to_screen(tab, view, page, q);
+            painter.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.5, snap_c), egui::StrokeKind::Middle);
+            painter.circle_filled(c, 1.8, snap_c);
         }
         // Pixel selection: marching ants.
         if let Some(s) = &tab.psel {
@@ -743,7 +826,8 @@ impl App {
         let unit = tab.doc.unit;
         let k = unit.pts(tab.doc.dpi);
         let page = tab.page.min(tab.pages().len().saturating_sub(1));
-        let origin = page_to_screen(tab, view, page, Point::ZERO);
+        // The rulers count from this page's zero point.
+        let origin = page_to_screen(tab, view, page, tab.zero_of(page));
         let px_per_unit = (k * tab.zoom) as f32;
         // A step between labels of at least ~60 px.
         let mut step = 1.0f32;
@@ -785,7 +869,77 @@ impl App {
             painter.line_segment([Pos2::new(hp.x, top.top()), Pos2::new(hp.x, top.bottom())], Stroke::new(1.0, pal.accent));
             painter.line_segment([Pos2::new(left.left(), hp.y), Pos2::new(left.right(), hp.y)], Stroke::new(1.0, pal.accent));
         }
-        // Dragging a guide out of a ruler.
+        // The rulers' zero point: dragged out of the corner to anywhere on the page or the
+        // pasteboard, snapping to objects, guides, margins and the bleed; a double click puts it
+        // back in the page's corner. With ⌥ (or from the corner's menu), on every page.
+        let rc = ui.interact(corner, ui.id().with("ruler-corner"), Sense::click_and_drag());
+        let cc = corner.center();
+        let ccol = if rc.hovered() || rc.dragged() { pal.ink } else { pal.muted };
+        painter.line_segment([Pos2::new(cc.x - 6.0, cc.y), Pos2::new(cc.x + 6.0, cc.y)], Stroke::new(1.0, ccol));
+        painter.line_segment([Pos2::new(cc.x, cc.y - 6.0), Pos2::new(cc.x, cc.y + 6.0)], Stroke::new(1.0, ccol));
+        painter.circle_stroke(cc, 3.5, Stroke::new(1.0, ccol));
+        let alt = ui.input(|i| i.modifiers.alt);
+        let mut zero_act: Option<(Option<Point>, bool)> = None;
+        if rc.double_clicked() {
+            zero_act = Some((None, alt));
+        }
+        if rc.dragged() {
+            if let Some(hp) = rc.interact_pointer_pos() {
+                let tab = &self.docs[self.active];
+                let b = screen_to_board(tab, view, hp);
+                let o = tab.origins()[page];
+                let (p, lines) = crate::tools::snap_point(tab, page, Point::new(b.x - o.x, b.y - o.y), 6.0 / tab.zoom, &[]);
+                self.zero_drag = Some(p);
+                let a = page_to_screen(tab, view, page, p);
+                let vp = ui.painter_at(view);
+                for (s, e) in [(Pos2::new(a.x, view.top()), Pos2::new(a.x, view.bottom())), (Pos2::new(view.left(), a.y), Pos2::new(view.right(), a.y))] {
+                    vp.line_segment([s, e], Stroke::new(1.0, pal.accent));
+                }
+                vp.circle_stroke(a, 5.0, Stroke::new(1.5, pal.accent));
+                self.snap_lines = lines;
+            }
+        }
+        if rc.drag_stopped() {
+            if let Some(p) = self.zero_drag.take() {
+                self.snap_lines.clear();
+                if rc.interact_pointer_pos().map(|q| view.contains(q)).unwrap_or(false) {
+                    zero_act = Some((Some(p), alt));
+                }
+            }
+        }
+        let here = self.docs[self.active].pages().get(page).and_then(|p| p.origin).map(|(x, y)| Point::new(x, y));
+        let rc = rc.on_hover_text("Punto cero de las reglas: arrástralo a cualquier sitio de la página o de la mesa de trabajo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todas las páginas.");
+        rc.context_menu(|ui| {
+            if ui.button("Devolver el punto cero a la esquina").clicked() {
+                zero_act = Some((None, false));
+                ui.close();
+            }
+            if ui.button("Devolverlo en todas las páginas").clicked() {
+                zero_act = Some((None, true));
+                ui.close();
+            }
+            if ui.add_enabled(here.is_some(), egui::Button::new("Usar este punto cero en todas las páginas")).clicked() {
+                zero_act = Some((here, true));
+                ui.close();
+            }
+        });
+        if let Some((p, all)) = zero_act {
+            let label = match (p.is_some(), all) {
+                (true, false) => "Punto cero",
+                (true, true) => "Punto cero en todas las páginas",
+                (false, false) => "Restablecer el punto cero",
+                (false, true) => "Restablecer el punto cero en todas las páginas",
+            };
+            self.edit(label, |t| {
+                let cur = t.page;
+                for (i, pg) in t.pages_mut().iter_mut().enumerate() {
+                    if all || i == cur {
+                        pg.origin = p.map(|p| (p.x, p.y));
+                    }
+                }
+            });
+        }
+        // Dragging a guide out of a ruler (it snaps like the zero point).
         let rt = ui.interact(top, ui.id().with("ruler-top"), Sense::drag());
         let rl = ui.interact(left, ui.id().with("ruler-left"), Sense::drag());
         for (resp, vertical) in [(rt, false), (rl, true)] {
@@ -798,7 +952,9 @@ impl App {
                         let tab = &self.docs[self.active];
                         let b = screen_to_board(tab, view, hp);
                         let o = tab.origins()[page];
-                        let pos = if vertical { b.x - o.x } else { b.y - o.y };
+                        let raw = Point::new(b.x - o.x, b.y - o.y);
+                        let (sp, _) = crate::tools::snap_point(tab, page, raw, 6.0 / tab.zoom, &[]);
+                        let pos = if vertical { sp.x } else { sp.y };
                         self.guide_drag = Some((vertical, pos));
                         let a = page_to_screen(tab, view, page, if vertical { Point::new(pos, 0.0) } else { Point::new(0.0, pos) });
                         let p = ui.painter_at(view);
@@ -814,10 +970,14 @@ impl App {
                 if let Some((v, pos)) = self.guide_drag.take() {
                     let inside = resp.interact_pointer_pos().map(|p| view.contains(p)).unwrap_or(false);
                     if inside {
-                        self.edit("Nueva guía", |tab| {
-                            let pg = tab.page;
-                            if let Some(p) = tab.pages_mut().get_mut(pg) {
-                                p.guides.push(Guide { vertical: v, pos });
+                        // On every page with ⌥, or when the page options say so.
+                        let all = ui.input(|i| i.modifiers.alt) || self.docs[self.active].doc.look.guides_all;
+                        self.edit(if all { "Nueva guía en todas las páginas" } else { "Nueva guía" }, |tab| {
+                            let cur = tab.page;
+                            for (i, p) in tab.pages_mut().iter_mut().enumerate() {
+                                if all || i == cur {
+                                    p.guides.push(Guide { vertical: v, pos });
+                                }
                             }
                         });
                     }

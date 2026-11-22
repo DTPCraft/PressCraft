@@ -1,0 +1,446 @@
+//! The Print window in Pixelmator Pro's look: tabs in a capsule, every option set apart in its
+//! own card, and the preview of each sheet beside them with the system's chevrons to move
+//! between sheets. The tabs follow the prepress print windows (TraceDraw's, CorelDRAW's): General,
+//! Color, Tramas, Imposición, Marcas and Problemas. It always fits in PressCraft's window: the
+//! options scroll inside.
+
+use crate::app::App;
+use crate::print::*;
+use crate::theme::{chevron, section, Dir, Pal};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Vec2};
+
+fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| add(ui));
+}
+
+fn swatch(ui: &mut egui::Ui, rgb: [u8; 3]) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::same(3), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+}
+
+fn note(ui: &mut egui::Ui, pal: &Pal, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(pal.muted));
+}
+
+/// A small button with the system's chevron (the sheets of the preview).
+pub(crate) fn nav_button(ui: &mut egui::Ui, pal: &Pal, dir: Dir, enabled: bool, tip: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(11), pal.hover);
+    }
+    chevron(ui.painter(), r.center(), 8.0, dir, if enabled { pal.ink } else { pal.faint });
+    enabled && resp.on_hover_text(tip).clicked()
+}
+
+pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
+    section(ui, pal, "Impresora", None, |ui| {
+        grid(ui, "print-general", |ui| {
+            ui.label("Destino");
+            crate::theme::combo("print-dest").width(240.0).selected_text(st.printers.get(st.printer).cloned().unwrap_or_default()).show_ui(ui, |ui| {
+                for (i, p) in st.printers.iter().enumerate() {
+                    ui.selectable_value(&mut st.printer, i, p);
+                }
+            });
+            ui.end_row();
+            ui.label("Papel");
+            crate::theme::combo("print-paper").width(240.0).selected_text(PAPERS[st.paper].0).show_ui(ui, |ui| {
+                for (i, p) in PAPERS.iter().enumerate() {
+                    ui.selectable_value(&mut st.paper, i, p.0);
+                }
+            });
+            ui.end_row();
+            ui.label("Orientación");
+            crate::theme::segmented(ui, pal, &mut st.orientation, &[(0, "Automática"), (1, "Vertical"), (2, "Horizontal")], 240.0);
+            ui.end_row();
+        });
+    });
+    section(ui, pal, "Páginas", None, |ui| {
+        ui.radio_value(&mut st.range, 0, "Todo el documento");
+        ui.radio_value(&mut st.range, 1, "Página actual");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut st.range, 2, "Páginas:");
+            ui.add_enabled(st.range == 2, egui::TextEdit::singleline(&mut st.pages).desired_width(150.0));
+        });
+        ui.radio_value(&mut st.range, 3, "Selección");
+        crate::theme::segmented(ui, pal, &mut st.parity, &[(0, "Todas"), (1, "Impares"), (2, "Pares")], 240.0);
+        ui.checkbox(&mut st.reverse, "Orden inverso (la última hoja primero)");
+    });
+    section(ui, pal, "Copias", None, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut st.copies).range(1..=999));
+            ui.checkbox(&mut st.collate, "Intercalar");
+        });
+    });
+}
+
+pub(crate) fn color(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
+    section(ui, pal, "Salida", None, |ui| {
+        ui.radio_value(&mut st.color, 0, "Color compuesto");
+        ui.radio_value(&mut st.color, 1, "Escala de grises");
+        ui.radio_value(&mut st.color, 2, "Separaciones (cian, magenta, amarillo y negro)");
+    });
+    section(ui, pal, "Planchas", None, |ui| {
+        ui.add_enabled_ui(st.color == 2, |ui| {
+            for (i, (name, rgb)) in INKS.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    swatch(ui, *rgb);
+                    ui.checkbox(&mut st.plates[i], *name);
+                    if st.halftone {
+                        ui.label(RichText::new(format!("{:.0} lpp · {:.1}°", st.lpi, st.angles[i])).size(11.0).color(pal.muted));
+                    }
+                });
+            }
+            ui.checkbox(&mut st.skip_empty, "Omitir las planchas vacías");
+            ui.checkbox(&mut st.ink_in_color, "Mostrar cada plancha en su color");
+        });
+        if st.color != 2 {
+            note(ui, pal, "Elige «Separaciones» para imprimir cada tinta en su propia hoja.");
+        }
+    });
+    section(ui, pal, "Resolución", None, |ui| {
+        let mut d = st.dpi as u32;
+        crate::theme::segmented(ui, pal, &mut d, &[(150, "150 ppp"), (300, "300 ppp"), (600, "600 ppp")], 260.0);
+        st.dpi = d as f64;
+        note(ui, pal, "La resolución de las hojas que recibe la impresora.");
+    });
+}
+
+pub(crate) fn screens(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
+    let dpi = st.dpi;
+    section(ui, pal, "Trama de semitonos", Some(&mut st.halftone), |ui| {
+        grid(ui, "print-screens", |ui| {
+            ui.label("Lineatura");
+            ui.horizontal(|ui| {
+                crate::theme::combo("print-lpi").width(110.0).selected_text(format!("{:.0} lpp", st.lpi)).show_ui(ui, |ui| {
+                    for l in LPIS {
+                        ui.selectable_value(&mut st.lpi, l, format!("{l:.0} lpp"));
+                    }
+                });
+                ui.add(egui::DragValue::new(&mut st.lpi).range(10.0..=300.0).speed(1.0).suffix(" lpp"));
+            });
+            ui.end_row();
+            ui.label("Forma del punto");
+            crate::theme::segmented(ui, pal, &mut st.dot, &[(0, DOTS[0]), (1, DOTS[1]), (2, DOTS[2]), (3, DOTS[3]), (4, DOTS[4])], 300.0);
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Ángulo de cada tinta").font(crate::theme::semibold(11.5)).color(pal.muted));
+        for (i, (name, rgb)) in INKS.iter().enumerate() {
+            ui.horizontal(|ui| {
+                swatch(ui, *rgb);
+                ui.add_sized(Vec2::new(70.0, 18.0), egui::Label::new(*name));
+                ui.add(egui::DragValue::new(&mut st.angles[i]).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"));
+            });
+        }
+        if ui.button("Ángulos habituales (15°, 75°, 0°, 45°)").clicked() {
+            st.angles = STD_ANGLES;
+        }
+        note(ui, pal, &format!("Las tramas se dibujan en cada hoja; a {dpi:.0} ppp caben hasta {:.0} lpp, y la vista previa las muestra más gruesas para que se vean.", dpi / 6.0));
+    });
+    if !st.halftone {
+        note(ui, pal, "Sin trama simulada, la impresora o la filmadora trama las hojas con su propio lineaje.");
+    }
+}
+
+pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
+    section(ui, pal, "Posición y tamaño", None, |ui| {
+        ui.radio_value(&mut st.position, 0, "Como en el documento");
+        ui.radio_value(&mut st.position, 1, "Ajustar a la página");
+        ui.radio_value(&mut st.position, 2, "Cambiar la posición:");
+        ui.add_enabled_ui(st.position == 2, |ui| {
+            crate::theme::segmented(ui, pal, &mut st.anchor, &[(0, "Centro"), (1, "Arriba a la izquierda")], 260.0);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Escala");
+            ui.add_enabled(st.position != 1, egui::DragValue::new(&mut st.scale).range(5.0..=800.0).suffix(" %"));
+        });
+    });
+    section(ui, pal, "Imposición", None, |ui| {
+        crate::theme::combo("print-imp").width(260.0).selected_text(LAYOUTS[st.imposition as usize % LAYOUTS.len()]).show_ui(ui, |ui| {
+            for (i, n) in LAYOUTS.iter().enumerate() {
+                ui.selectable_value(&mut st.imposition, i as u8, *n);
+            }
+        });
+        grid(ui, "print-imposition", |ui| {
+            if matches!(st.imposition, 4 | 5) {
+                ui.label("Columnas × filas");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut st.cols).range(1..=12));
+                    ui.label("×");
+                    ui.add(egui::DragValue::new(&mut st.rows).range(1..=12));
+                });
+                ui.end_row();
+            }
+            if st.imposition == 4 {
+                ui.label("Orden");
+                crate::theme::segmented(ui, pal, &mut st.order, &[(0, ORDERS[0]), (1, ORDERS[1]), (2, ORDERS[2])], 290.0);
+                ui.end_row();
+            }
+            if (1..=5).contains(&st.imposition) {
+                ui.label("Calles");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut st.gap_x).range(0.0..=50.0).speed(0.1).suffix(" mm"));
+                    ui.label("↔");
+                    ui.add(egui::DragValue::new(&mut st.gap_y).range(0.0..=50.0).speed(0.1).suffix(" mm"));
+                    ui.label("↕");
+                });
+                ui.end_row();
+            }
+            if st.imposition == 3 {
+                ui.label("Hojas por firma");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut st.signature).range(0..=32));
+                    ui.label(RichText::new(if st.signature == 0 { "(todas en una)" } else { "" }).size(11.0).color(pal.muted));
+                });
+                ui.end_row();
+                ui.label("Deslizamiento");
+                ui.add(egui::DragValue::new(&mut st.creep).range(0.0..=3.0).speed(0.01).max_decimals(2).suffix(" mm por hoja"));
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut st.fold_marks, "Marcas de plegado");
+                ui.end_row();
+            }
+        });
+        let (c, r) = st.grid();
+        let what = match st.imposition {
+            3 => "Cada hoja lleva dos páginas, en el orden de un folleto grapado por el centro; las hojas interiores acercan sus páginas al lomo según el deslizamiento.".to_string(),
+            4 if st.order == 2 => format!("{} páginas por hoja: corta la pila y coloca un montón sobre otro para que salgan en orden.", c * r),
+            5 => format!("Cada página se repite {} veces en su hoja.", c * r),
+            0 => "Una página por hoja.".to_string(),
+            _ => format!("{} páginas por hoja.", c * r),
+        };
+        note(ui, pal, &what);
+    });
+    section(ui, pal, "Mosaico", Some(&mut st.tile), |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Superposición");
+            ui.add(egui::DragValue::new(&mut st.overlap).range(0.0..=100.0).suffix(" mm"));
+        });
+        ui.checkbox(&mut st.tile_marks, "Marcas de mosaico");
+    });
+    section(ui, pal, "Sangrado", None, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Límite de sangrado");
+            ui.add(egui::DragValue::new(&mut st.bleed).range(0.0..=30.0).speed(0.1).suffix(" mm"));
+        });
+    });
+}
+
+pub(crate) fn marks(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
+    section(ui, pal, "Papel o película", None, |ui| {
+        ui.checkbox(&mut st.invert, "Negativo");
+        ui.checkbox(&mut st.mirror, "Emulsión abajo (imagen reflejada)");
+    });
+    section(ui, pal, "Marcas de corte", Some(&mut st.crop_marks), |ui| {
+        grid(ui, "print-crop", |ui| {
+            ui.label("Longitud");
+            ui.add(egui::DragValue::new(&mut st.crop_len).range(1.0..=20.0).speed(0.1).suffix(" mm"));
+            ui.end_row();
+            ui.label("Separación del corte");
+            ui.add(egui::DragValue::new(&mut st.crop_off).range(0.0..=20.0).speed(0.1).suffix(" mm"));
+            ui.end_row();
+            ui.label("Grosor");
+            ui.add(egui::DragValue::new(&mut st.crop_w).range(0.05..=2.0).speed(0.01).max_decimals(2).suffix(" pt"));
+            ui.end_row();
+        });
+    });
+    section(ui, pal, "Registro y control", None, |ui| {
+        ui.checkbox(&mut st.reg_marks, "Marcas de registro (en todas las planchas)");
+        ui.checkbox(&mut st.color_bars, "Barras de calibración");
+        ui.checkbox(&mut st.densitometer, "Escala de densitómetro");
+    });
+    section(ui, pal, "Información", None, |ui| {
+        ui.checkbox(&mut st.file_info, "Nombre del archivo y página");
+        ui.checkbox(&mut st.page_numbers, "Números de página");
+        ui.checkbox(&mut st.plate_info, "Plancha, lineatura y ángulo");
+    });
+}
+
+impl App {
+    /// The Print window; true when it should close.
+    pub fn print_window(&mut self, ctx: &egui::Context, st: &mut PrintState) -> bool {
+        if st.big {
+            return self.print_preview(ctx, st);
+        }
+        let pal = self.pal;
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut go = false;
+        let mut preview_app = false;
+        let Some(tab_i) = (!self.docs.is_empty()).then_some(self.active) else { return true };
+        st.sync_choices();
+        let before = st.key();
+        if before != st.drawn {
+            st.rev += 1;
+            st.drawn = before.clone();
+        }
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 64.0).clamp(600.0, 900.0);
+        let left_w = (width - 370.0).clamp(330.0, 500.0);
+        let preview_w = (width - left_w - 30.0).clamp(220.0, 340.0);
+        let body_h = (screen.height() - 190.0).clamp(260.0, 480.0);
+        let list = issues(&self.docs[tab_i], st);
+        egui::Modal::new(egui::Id::new("presscraft-print")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18)).corner_radius(14)).show(ctx, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Imprimir").font(crate::theme::semibold(16.0)).color(pal.ink));
+                ui.label(RichText::new(self.docs[tab_i].title()).color(pal.muted));
+            });
+            ui.add_space(6.0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(left_w);
+                    let mut t = st.tab;
+                    let problems = if list.is_empty() { "Problemas".to_string() } else { format!("Problemas ({})", list.len()) };
+                    crate::theme::segmented(ui, &pal, &mut t, &[(0, "General"), (1, "Color"), (2, "Tramas"), (3, "Imposición"), (4, "Marcas"), (5, problems.as_str())], left_w);
+                    st.tab = t;
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().id_salt("print-options").max_height(body_h - 34.0).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        match st.tab {
+                            0 => general(ui, &pal, st),
+                            1 => color(ui, &pal, st),
+                            2 => screens(ui, &pal, st),
+                            3 => imposition(ui, &pal, st),
+                            4 => marks(ui, &pal, st),
+                            _ => {
+                                section(ui, &pal, "Problemas", None, |ui| {
+                                    if list.is_empty() {
+                                        ui.label(RichText::new("Ningún problema: todo está listo para imprimir.").color(pal.ok));
+                                    }
+                                    for i in &list {
+                                        ui.label(RichText::new(format!("• {i}")).color(pal.warn));
+                                    }
+                                });
+                            }
+                        }
+                    });
+                });
+                // A divider as tall as the options (a separator here would take the screen's
+                // whole height and push the window off it).
+                let (line, _) = ui.allocate_exact_size(Vec2::new(9.0, body_h), Sense::hover());
+                ui.painter().line_segment([egui::pos2(line.center().x, line.top()), egui::pos2(line.center().x, line.bottom())], egui::Stroke::new(1.0, pal.line));
+                // The preview of the sheets.
+                ui.vertical(|ui| {
+                    ui.set_width(preview_w);
+                    let tab = &self.docs[tab_i];
+                    let stale = st.preview.as_ref().map(|p| p.2 != st.rev || p.1 != st.sheet).unwrap_or(true);
+                    let sheets_n;
+                    if stale {
+                        let sheets = compose(&self.fonts, tab, st, 40.0);
+                        sheets_n = sheets.len();
+                        st.sheet = st.sheet.min(sheets_n.saturating_sub(1));
+                        if let Some((_, _, pm, name)) = sheets.get(st.sheet) {
+                            let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+                            let tex = ui.ctx().load_texture("print-preview", img, egui::TextureOptions::LINEAR);
+                            st.preview = Some((tex, st.sheet, st.rev));
+                            st.message = name.clone();
+                        } else {
+                            st.preview = None;
+                            st.message = "No hay nada que imprimir.".into();
+                        }
+                        ui.data_mut(|d| d.insert_temp(egui::Id::new("print-sheets"), sheets_n));
+                    } else {
+                        sheets_n = ui.data(|d| d.get_temp::<usize>(egui::Id::new("print-sheets"))).unwrap_or(1);
+                    }
+                    let (area, _) = ui.allocate_exact_size(Vec2::new(preview_w, body_h - 40.0), Sense::hover());
+                    ui.painter().rect_filled(area, 10.0, pal.pasteboard);
+                    if let Some((tex, _, _)) = &st.preview {
+                        let s = tex.size_vec2();
+                        let k = ((area.width() - 24.0) / s.x).min((area.height() - 24.0) / s.y);
+                        let r = egui::Rect::from_center_size(area.center(), s * k);
+                        ui.painter().add(egui::epaint::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(80) }.as_shape(r, 0));
+                        ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    ui.horizontal(|ui| {
+                        if nav_button(ui, &pal, Dir::Left, st.sheet > 0, "Hoja anterior") {
+                            st.sheet -= 1;
+                        }
+                        ui.label(RichText::new(format!("Hoja {} de {}", st.sheet + 1, sheets_n.max(1))).size(12.0).color(pal.ink));
+                        if nav_button(ui, &pal, Dir::Right, st.sheet + 1 < sheets_n, "Hoja siguiente") {
+                            st.sheet += 1;
+                        }
+                    });
+                    ui.label(RichText::new(&st.message).size(11.5).color(pal.muted));
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Ajuste avanzado").on_hover_text("Las hojas en grande en la ventana, con todas las opciones de impresión y preimpresión, y la imposición página a página (girar cada página y elegir qué página va en cada casilla)").clicked() {
+                    preview_app = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::dialogs_ui::primary(ui, &pal, "Imprimir") {
+                        go = true;
+                    }
+                    if crate::dialogs_ui::secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                });
+            });
+        });
+        let after = st.key();
+        if after != before {
+            st.rev += 1;
+            st.drawn = after;
+        }
+        if preview_app {
+            // TraceDraw's way: the sheets large in PressCraft's own window, with every option.
+            st.big = true;
+            st.zoom = 0.0;
+            st.pan = Vec2::ZERO;
+            return false;
+        }
+        if go {
+            let now = ctx.input(|i| i.time);
+            return self.print_output(st, None, false, now);
+        }
+        close
+    }
+
+    /// Makes the sheets at the print resolution and sends them to the chosen printer, or saves
+    /// them as a PDF when the destination is a file or `save_pdf` asks for it; `only` prints one
+    /// sheet. True when it went out (the print windows then close).
+    pub(crate) fn print_output(&mut self, st: &mut PrintState, only: Option<usize>, save_pdf: bool, now: f64) -> bool {
+        let Some(tab) = self.docs.get(self.active) else { return true };
+        let mut sheets = compose_upto(&self.fonts, tab, st, st.dpi, only);
+        if let Some(i) = only {
+            // Printed last first, the list is reversed: the sheet shown is counted from the end.
+            let i = if st.reverse { sheets.len().saturating_sub(1).saturating_sub(i) } else { i };
+            sheets = sheets.into_iter().nth(i).into_iter().collect();
+        }
+        let mut imgs = vec![];
+        for (w, h, pm, _) in &sheets {
+            if let Ok(j) = crate::export::jpeg(pm, 92) {
+                imgs.push((*w, *h, pm.width(), pm.height(), j));
+            }
+        }
+        if imgs.is_empty() {
+            self.notify("No hay nada que imprimir.", now);
+            return false;
+        }
+        let title = tab.title();
+        let bytes = crate::export::pdf(&title, &imgs, None);
+        let to_file = save_pdf || st.printers.get(st.printer).map(|p| p == TO_FILE).unwrap_or(true);
+        if to_file {
+            if let Some(path) = crate::fileio::pick_save(&format!("{title} — impresión"), "pdf") {
+                match std::fs::write(&path, &bytes) {
+                    Ok(()) => self.notify(format!("Impresión guardada: {}", path.display()), now),
+                    Err(e) => self.notify(format!("No se pudo guardar: {e}"), now),
+                }
+                return true;
+            }
+            return false;
+        }
+        let tmp = std::env::temp_dir().join(format!("PressCraft-impresion-{}.pdf", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &bytes) {
+            self.notify(format!("No se pudo preparar la impresión: {e}"), now);
+            return false;
+        }
+        let printer = st.printers[st.printer].clone();
+        match send_to_printer(&tmp, &printer, st.copies, st.collate) {
+            Ok(()) => self.notify(format!("Enviado a {printer}: {} hoja(s) × {} copia(s).", sheets.len(), st.copies), now),
+            Err(e) => self.notify(format!("No se pudo imprimir: {e}"), now),
+        }
+        true
+    }
+}

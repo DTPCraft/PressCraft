@@ -6,7 +6,7 @@
 
 use crate::model::{Document, Effects, Geom, Gradient, Kind, Node, Page, Paint, Rgba, StrokeStyle};
 use crate::text::{FontDb, StoryLayout};
-use kurbo::{Affine, BezPath, PathEl, Rect};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect};
 use std::collections::HashMap;
 use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
 
@@ -20,6 +20,106 @@ pub struct Ctx<'a> {
     pub draft: bool,
     /// The number of the page being drawn: master text shows it where it has "#".
     pub page_number: std::cell::Cell<Option<u32>>,
+    /// The grid, drawn on the paper under everything on the page (the screen only).
+    pub grid: Option<GridDraw>,
+}
+
+/// How the grid is drawn: spacing (points), kind (GRID_KINDS), stronger line every `major`
+/// spacings (0: none) and colour. It starts at each page's ruler zero.
+#[derive(Clone, Copy)]
+pub struct GridDraw {
+    pub size: f64,
+    pub kind: u8,
+    pub major: u32,
+    pub color: [u8; 4],
+}
+
+/// The grid of `page` drawn into `target` (through `xf`), only where `target` shows the page,
+/// in hairlines of one pixel; when its spacing gets under 5 pixels only the stronger lines stay,
+/// or none.
+fn draw_grid(target: &mut Pixmap, page: &Page, xf: Affine, g: &GridDraw) {
+    let c = xf.as_coeffs();
+    let scale = (c[0] * c[0] + c[1] * c[1]).sqrt();
+    let mut step = g.size.max(0.25);
+    let mut major = g.major;
+    if step * scale < 5.0 {
+        if major > 1 && step * major as f64 * scale >= 5.0 {
+            step *= major as f64;
+            major = 0;
+        } else {
+            return;
+        }
+    }
+    // Only the part of the page the target shows.
+    let seen = xf.inverse().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64)).intersect(page.rect());
+    if seen.width() <= 0.0 || seen.height() <= 0.0 {
+        return;
+    }
+    let z = page.zero();
+    let (kx0, kx1) = (((seen.x0 - z.x) / step).ceil() as i64, ((seen.x1 - z.x) / step).floor() as i64);
+    let (ky0, ky1) = (((seen.y0 - z.y) / step).ceil() as i64, ((seen.y1 - z.y) / step).floor() as i64);
+    if (kx1 - kx0).max(0) * (ky1 - ky0).max(0) > 400_000 {
+        return;
+    }
+    let strong = |k: i64| major > 1 && k.rem_euclid(major as i64) == 0;
+    let [r, gg, b, a] = g.color;
+    let paint = |alpha: u8| {
+        let mut p = tiny_skia::Paint { anti_alias: false, ..Default::default() };
+        p.set_color_rgba8(r, gg, b, alpha);
+        p
+    };
+    let px = |p: Point| {
+        let q = xf * p;
+        ((q.x.floor() + 0.5) as f32, (q.y.floor() + 0.5) as f32)
+    };
+    let mut weak = tiny_skia::PathBuilder::new();
+    let mut bold = tiny_skia::PathBuilder::new();
+    match g.kind {
+        // Dots and crosses where the lines would meet.
+        1 | 2 => {
+            for kx in kx0..=kx1 {
+                for ky in ky0..=ky1 {
+                    let (x, y) = px(Point::new(z.x + kx as f64 * step, z.y + ky as f64 * step));
+                    let pb = if strong(kx) && strong(ky) { &mut bold } else { &mut weak };
+                    if g.kind == 1 {
+                        pb.push_rect(tiny_skia::Rect::from_xywh(x - 1.0, y - 1.0, 2.0, 2.0).unwrap());
+                    } else {
+                        pb.move_to(x - 3.0, y);
+                        pb.line_to(x + 3.0, y);
+                        pb.move_to(x, y - 3.0);
+                        pb.line_to(x, y + 3.0);
+                    }
+                }
+            }
+        }
+        // Lines across the page.
+        _ => {
+            for kx in kx0..=kx1 {
+                let x = z.x + kx as f64 * step;
+                let (a0, a1) = (px(Point::new(x, seen.y0)), px(Point::new(x, seen.y1)));
+                let pb = if strong(kx) { &mut bold } else { &mut weak };
+                pb.move_to(a0.0, a0.1);
+                pb.line_to(a1.0, a1.1);
+            }
+            for ky in ky0..=ky1 {
+                let y = z.y + ky as f64 * step;
+                let (a0, a1) = (px(Point::new(seen.x0, y)), px(Point::new(seen.x1, y)));
+                let pb = if strong(ky) { &mut bold } else { &mut weak };
+                pb.move_to(a0.0, a0.1);
+                pb.line_to(a1.0, a1.1);
+            }
+        }
+    }
+    let hair = tiny_skia::Stroke { width: 1.0, ..Default::default() };
+    for (pb, alpha) in [(weak, a), (bold, (a as u16 * 2).min(255) as u8)] {
+        if let Some(path) = pb.finish() {
+            if g.kind == 1 {
+                target.fill_path(&path, &paint(alpha), FillRule::Winding, Transform::identity(), None);
+            } else {
+                target.stroke_path(&path, &paint(alpha), &hair, Transform::identity(), None);
+            }
+        }
+    }
 }
 
 pub fn skia_xf(a: Affine) -> Transform {
@@ -138,6 +238,10 @@ pub fn render_page(ctx: &Ctx, page: &Page, target: &mut Pixmap, xf: Affine, clip
             target.fill_path(&page_rect, &paint, FillRule::Winding, sxf, None);
         }
         None => fill_checker(target, &page_rect, sxf),
+    }
+    // The grid lies on the paper, under the master's items and the page's own.
+    if let Some(g) = &ctx.grid {
+        draw_grid(target, page, xf, g);
     }
     let clip = if clip_to_page {
         let mut m = Mask::new(target.width(), target.height()).unwrap();

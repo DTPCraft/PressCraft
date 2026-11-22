@@ -93,7 +93,7 @@ impl App {
                     ui.end_row();
                     if st.kind == ExportKind::Jpeg {
                         ui.label("Calidad");
-                        ui.add(egui::Slider::new(&mut st.quality, 10..=100));
+                        crate::theme::pslider_sized(ui, 220.0, "", &mut st.quality, 10..=100, " %", 0, false);
                         ui.end_row();
                     }
                     if st.kind == ExportKind::Png {
@@ -236,6 +236,7 @@ impl App {
                                 let dy = (nh - p.h) * ay as f64 / 2.0;
                                 p.w = nw;
                                 p.h = nh;
+                                p.keep_own_setup();
                                 for l in &mut p.layers {
                                     l.transform_by(kurbo::Affine::translate((dx, dy)));
                                 }
@@ -282,6 +283,9 @@ impl App {
                                         p.margins = mm;
                                         p.columns = c;
                                         p.gutter = g;
+                                        if !a {
+                                            p.keep_own_setup();
+                                        }
                                     }
                                 }
                             }
@@ -358,6 +362,7 @@ impl App {
             let pg = &mut t.pages_mut()[i];
             pg.w = nw;
             pg.h = nh;
+            pg.keep_own_setup();
             for l in &mut pg.layers {
                 l.transform_by(m);
                 if resample {

@@ -70,7 +70,7 @@ archivos.
 
 Abre la pestaña **History** (historial) y pulsa **Initial commit**. En la lista deben aparecer
 `.github/workflows/build.yml`, `Cargo.toml`, `Cargo.lock`, `README.md`, `ROADMAP.md`, `build.rs` y
-las carpetas `assets`, `mobile` y `src`.
+las carpetas `assets`, `mobile`, `packaging` (los instaladores) y `src`.
 
 En esa lista **no deben aparecer** `target`, `shots` ni `research`. Si aparecen, no publiques todavía:
 el archivo `.gitignore` no está en la carpeta. En el Finder, pulsa ⇧⌘. para ver los archivos ocultos
@@ -93,28 +93,40 @@ Al terminar, **Repository ▸ View on GitHub** abre la página del repositorio e
 
 ## 7. Las compilaciones automáticas
 
-Cada vez que publicas cambios, GitHub compila PressCraft solo, con el flujo «Compilar». Compila para:
+Cada vez que publicas cambios, GitHub compila PressCraft solo, con el flujo «Compilar», y crea
+**un instalador universal por sistema**: cada uno lleva las dos versiones de su sistema e instala
+la del procesador del equipo.
 
-- macOS (Apple Silicon e Intel);
-- Windows (x64 y ARM);
-- Linux (x64 y ARM64);
-- iPhone y iPad;
-- Android.
+| Trabajo | Instalador | Para |
+| --- | --- | --- |
+| macOS (Apple Silicon e Intel) · .dmg | `PressCraft-<versión>-macOS.dmg` | todos los Mac con macOS 10.15 o posterior |
+| Windows (x64 y ARM64) · instalador | `PressCraft-<versión>-Windows-Setup.exe` | PC con Windows 10 u 11 de 64 bits, Intel, AMD o ARM |
+| Linux (x64 y ARM64) · .deb | `presscraft_<versión>_all.deb` | Debian, Ubuntu y derivados, en PC o en ARM |
+| Android (ARM64 y x64) · .apk | `PressCraft-<versión>-Android.apk` | teléfonos, tabletas, Chromebooks y emuladores |
+| iPhone y iPad (compilación) | — | comprueba que compila; instalarlo necesita Xcode |
+
+Cada trabajo también **prueba su instalador**: lo instala, comprueba que eligió el programa del
+procesador del equipo, que PressCraft arranca y, en Windows y Linux, que se desinstala sin dejar
+nada. El .deb se prueba además en un equipo ARM64 emulado.
 
 1. En la página del repositorio, abre la pestaña **Actions**.
-2. Pulsa la ejecución más reciente de **Compilar**. La primera tarda entre 20 y 40 minutos.
-3. Al acabar, el apartado **Artifacts** del final tiene un archivo para descargar por sistema.
+2. Pulsa la ejecución más reciente de **Compilar**. La primera tarda entre 20 y 40 minutos; las
+   siguientes, menos, porque GitHub guarda lo ya compilado.
+3. Al acabar, el apartado **Artifacts** del final tiene un archivo por sistema: **PressCraft-macOS**,
+   **PressCraft-Windows**, **PressCraft-Linux** y **PressCraft-Android**. Cada uno es un .zip con el
+   instalador dentro.
 4. Para compilar sin publicar nada nuevo: **Actions ▸ Compilar ▸ Run workflow**.
 
-Si algún sistema sale en rojo, copia el mensaje de error y pídeme que lo arregle.
+Si algún sistema sale en rojo, copia el mensaje de error y pídeme que lo arregle. Cómo se abre
+cada instalador la primera vez (los avisos de macOS y de Windows): README.md, apartado
+«Instaladores».
 
 **Si el repositorio es privado:**
 
 - GitHub da 2.000 minutos de compilación gratis al mes.
-- Los minutos en Mac cuentan diez veces, y cada envío compila tres veces en Mac.
-- Con pocos envíos se pueden agotar.
-- La compilación para Linux ARM64 solo es gratuita en repositorios públicos: en uno privado puede
-  quedarse esperando. Puedes cancelarla.
+- Los minutos en Mac cuentan diez veces, y cada envío compila dos veces en Mac (macOS e iPhone/iPad).
+- Con pocos envíos se pueden agotar. Si envías otro cambio mientras compila, la compilación anterior
+  se cancela sola para no gastar minutos.
 - En un repositorio **público**, las compilaciones son gratuitas.
 
 ## 8. Publicar los cambios siguientes
@@ -130,10 +142,26 @@ Cuando PressCraft cambie (por ejemplo, después de una nueva ronda en Craft Anyt
 La carpeta oculta `.git` que crea GitHub Desktop dentro de `app` no afecta ni a Craft Anything ni a
 la compilación.
 
+## 9. Publicar una versión con los instaladores
+
+Los **Artifacts** solo se pueden descargar con tu cuenta y caducan a los 90 días. Para dejar los
+instaladores en la página del repositorio (**Releases**), con su número de versión:
+
+1. Cambia la versión en `Cargo.toml` (la línea `version = "0.2.0"`, por ejemplo a `0.3.0`) y
+   publícalo: **Commit to main ▸ Push origin**.
+2. En GitHub Desktop, abre la pestaña **History** (historial), haz clic derecho en ese cambio y elige
+   **Create Tag…**. Escribe la versión con una `v` delante, por ejemplo `v0.3.0`, y pulsa
+   **Create Tag**.
+3. Pulsa **Push origin**: envía la etiqueta.
+
+GitHub compila todo y, si todo sale bien, crea la versión **PressCraft 0.3.0** en **Releases** con
+los cuatro instaladores. En un repositorio privado solo la ven las personas con acceso a él.
+
 ## El paquete de Android y su firma
 
-La compilación de Android produce un solo archivo, **PressCraft.apk**, que sirve para teléfonos y
-tabletas (ARM64) y para emuladores y Chromebooks (x64). Android solo instala paquetes firmados.
+La compilación de Android produce un solo archivo, **PressCraft-<versión>-Android.apk**, que sirve
+para teléfonos y tabletas (ARM64) y para emuladores y Chromebooks (x64). Android solo instala
+paquetes firmados.
 
 **Sin hacer nada:** cada compilación crea una clave de prueba. El paquete se instala para probarlo,
 pero cada versión lleva una clave distinta. Para actualizar, desinstala la anterior.
@@ -172,3 +200,8 @@ En la página del repositorio:
 - **«The configuration 'macos-14-…' is not supported»**: GitHub retira las versiones antiguas de
   macOS. Las compilaciones para Mac, iPhone y iPad ya piden la versión vigente (`macos-latest`).
   Envía los cambios y se compilará de nuevo.
+- **Linux ARM64 «Waiting for a runner»**: ocurría porque los equipos ARM de GitHub no siempre están
+  disponibles en repositorios privados. Ahora las dos versiones de Linux se compilan en el mismo
+  equipo y la de ARM64 se prueba en un equipo emulado, así que no hay que esperar a ninguno.
+- **«Publicar la versión» falla con «already exists»**: ya hay una versión con esa etiqueta. Usa un
+  número nuevo (paso 9).

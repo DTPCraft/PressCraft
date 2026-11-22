@@ -61,8 +61,14 @@ jobs:
           cargo build --release --target x86_64-pc-windows-msvc
           cargo build --release --target aarch64-pc-windows-msvc
       - name: Inno Setup
-        # 6.3 or later: the first that knows ARM64 PCs.
-        run: choco upgrade innosetup -y --no-progress
+        # 6.3 or later: the first that knows ARM64 PCs. New versions install into folders of their
+        # own («Inno Setup 7»...): the installer script finds it in any of them and, if this step
+        # couldn't install it, installs it itself. This lists what's there, for the log.
+        run: |
+          choco upgrade innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Chocolatey no pudo instalar Inno Setup (código $LASTEXITCODE): lo instalará el script del instalador." }
+          Get-ChildItem 'C:\Program Files*\Inno Setup*', "$env:LOCALAPPDATA\Programs\Inno Setup*" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.VersionInfo.ProductVersion)" }
+          exit 0
       - name: Crear el instalador
         run: ./packaging/windows/build-installer.ps1 -NoBuild
       - name: Probar el instalador

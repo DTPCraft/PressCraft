@@ -24,6 +24,14 @@ $native = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitectur
 Write-Host "Este PC: $native. Programa instalado: $built."
 if ($built -ne $native) { throw 'El instalador eligió el programa de otro procesador.' }
 
+# It starts on PCs without the Visual C++ Redistributable (many ARM64 ones): it doesn't ask for
+# VCRUNTIME140.dll or the other DLLs of that package (this runner has them, so starting it here
+# wouldn't tell).
+. (Join-Path $PSScriptRoot 'pe-imports.ps1')
+$needs = @(Get-VcRuntimeImports $Exe)
+if ($needs.Count -gt 0) { throw "PressCraft pide $($needs -join ', '): no arrancaría en un PC sin el Visual C++ Redistributable." }
+Write-Host 'No necesita el Visual C++ Redistributable.'
+
 $Out = Join-Path $env:TEMP 'presscraft-version.txt'
 $v = Start-Process -FilePath $Exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $Out
 $Text = (Get-Content $Out -Raw).Trim()

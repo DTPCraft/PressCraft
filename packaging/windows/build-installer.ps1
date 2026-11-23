@@ -26,6 +26,17 @@ foreach ($t in $Targets) {
     if (-not (Test-Path "target\$t\release\PressCraft.exe")) { throw "Falta target\$t\release\PressCraft.exe: compílalo primero (sin -NoBuild)." }
 }
 
+# Both programs carry Microsoft's C runtime inside (.cargo/config.toml: +crt-static). One that asks
+# for its DLLs (VCRUNTIME140.dll...) doesn't start on a PC without the Visual C++ Redistributable,
+# as many ARM64 PCs are: «no se encontró VCRUNTIME140.dll».
+. (Join-Path $PSScriptRoot 'pe-imports.ps1')
+foreach ($t in $Targets) {
+    $exe = Join-Path $App "target\$t\release\PressCraft.exe"
+    $needs = @(Get-VcRuntimeImports $exe)
+    if ($needs.Count -gt 0) { throw "$exe pide $($needs -join ', '), que muchos PC (sobre todo ARM64) no tienen: compílalo con el runtime de C dentro (.cargo/config.toml)." }
+    Write-Host "${t}: no necesita el Visual C++ Redistributable."
+}
+
 # The icon, drawn by PressCraft itself. The x64 build runs on every 64-bit PC (on ARM64 ones,
 # emulated). PressCraft is a window program, so Start-Process waits for it explicitly.
 $Icons = Join-Path $App 'target\dist\windows\icons'

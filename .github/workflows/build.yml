@@ -61,13 +61,14 @@ jobs:
           cargo build --release --target x86_64-pc-windows-msvc
           cargo build --release --target aarch64-pc-windows-msvc
       - name: Inno Setup
-        # 6.3 or later: the first that knows ARM64 PCs. New versions install into folders of their
-        # own («Inno Setup 7»...): the installer script finds it in any of them and, if this step
-        # couldn't install it, installs it itself. This lists what's there, for the log.
+        # 6.3 or later: the first that knows ARM64 PCs. The installer script finds it in any
+        # «Inno Setup…» folder and reads its version where Inno Setup's installer recorded it in
+        # Windows (ISCC.exe itself says 0.0.0.0); if this step couldn't install it, the script
+        # installs it itself. This lists what Windows has recorded, for the log.
         run: |
           choco upgrade innosetup -y --no-progress
           if ($LASTEXITCODE -ne 0) { Write-Warning "Chocolatey no pudo instalar Inno Setup (código $LASTEXITCODE): lo instalará el script del instalador." }
-          Get-ChildItem 'C:\Program Files*\Inno Setup*', "$env:LOCALAPPDATA\Programs\Inno Setup*" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.VersionInfo.ProductVersion)" }
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup*', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup*' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion) en $($_.InstallLocation)" }
           exit 0
       - name: Crear el instalador
         run: ./packaging/windows/build-installer.ps1 -NoBuild

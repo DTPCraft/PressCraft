@@ -6,7 +6,8 @@
 #
 # Needs Rust, Visual Studio's C++ build tools with the ARM64 component («MSVC … ARM64/ARM64EC build
 # tools») and Inno Setup 6.3 or later, whatever folder its version uses («Inno Setup 6», «Inno Setup 7»…);
-# if it's missing, the script installs it with winget or Chocolatey, or else from jrsoftware.org.
+# if it's missing, the script installs it with winget or Chocolatey, or else from its makers'
+# releases on GitHub (jrsoftware/issrc).
 param([switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $App = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -36,24 +37,44 @@ if ($p.ExitCode -ne 0 -or -not (Test-Path "$Icons\presscraft.ico")) { throw 'No 
 # «Inno Setup 7» or any later folder, found on the PATH, where its installer recorded it in
 # Windows, and in the program folders. The newest one from 6.3 on is used (6.3 is the first that
 # knows ARM64 PCs: x64compatible, arm64).
+#
+# Its version comes from where Inno Setup's installer recorded it in Windows (DisplayVersion in
+# its «Inno Setup 6_is1» key): ISCC.exe's own file information says 0.0.0.0 (Inno Setup 6.7), so
+# a version of 0.0.0.0 means «not said», never «too old».
 $MinVersion = [version]'6.3'
 # Where this script installs it itself when nothing else can (a folder of the user's).
 $OwnInno = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup (PressCraft)'
 $Looked = New-Object System.Collections.Generic.List[string]
 
-function Get-IsccVersion([string]$Path) {
+# A version written as text («6.7.3», «6.7.3.0»), or $null when it isn't there or is all zeros.
+function ConvertTo-Version([string]$Text) {
+    $m = [regex]::Match([string]$Text, '\d+(\.\d+){1,3}')
+    if (-not $m.Success) { return $null }
+    $v = [version]$m.Value
+    if ($v -eq [version]'0.0' -or $v -eq [version]'0.0.0' -or $v -eq [version]'0.0.0.0') { return $null }
+    return $v
+}
+
+function Get-FileVersion([string]$Path) {
     try {
         $info = (Get-Item $Path).VersionInfo
         foreach ($text in @($info.ProductVersion, $info.FileVersion)) {
-            $m = [regex]::Match([string]$text, '\d+(\.\d+){1,3}')
-            if ($m.Success) { return [version]$m.Value }
+            $v = ConvertTo-Version $text
+            if ($v) { return $v }
         }
     } catch {}
     return $null
 }
 
+# The same file, written alike (folder case and trailing backslashes aside).
+function Get-PathKey([string]$Path) {
+    try { return [System.IO.Path]::GetFullPath($Path).TrimEnd('\').ToLowerInvariant() } catch { return $Path.ToLowerInvariant() }
+}
+
 function Find-Iscc {
     $found = New-Object System.Collections.Generic.List[string]
+    # The versions Inno Setup's installer recorded, by the ISCC.exe of each installation.
+    $recorded = @{}
     $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if ($cmd) { $found.Add($cmd.Source) }
     # Where Inno Setup's own installer recorded it (its key is «Inno Setup 6_is1», «Inno Setup 7_is1»...).
@@ -63,8 +84,13 @@ function Find-Iscc {
     foreach ($k in $keys) {
         if (-not $Looked.Contains("$k\Inno Setup*")) { $Looked.Add("$k\Inno Setup*") }
         Get-ChildItem $k -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Inno Setup*' } | ForEach-Object {
-            $loc = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).InstallLocation
-            if ($loc) { $found.Add((Join-Path $loc 'ISCC.exe')) }
+            $item = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+            if ($item -and $item.InstallLocation) {
+                $exe = Join-Path $item.InstallLocation 'ISCC.exe'
+                $found.Add($exe)
+                $v = ConvertTo-Version $item.DisplayVersion
+                if ($v) { $recorded[(Get-PathKey $exe)] = $v }
+            }
         }
     }
     # Every «Inno Setup…» folder of the program folders (ISCC.exe in it or a level below).
@@ -75,28 +101,40 @@ function Find-Iscc {
             Get-ChildItem -Path $_.FullName -Filter 'ISCC.exe' -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object { $found.Add($_.FullName) }
         }
     }
+    # The newest of those whose version is known; one whose version isn't said (a shortcut to it
+    # such as Chocolatey's, or a build that doesn't write it) only when there's nothing else.
     $best = $null
     $bestVersion = $null
-    foreach ($c in ($found | Select-Object -Unique)) {
-        if (-not (Test-Path $c)) { continue }
-        $v = Get-IsccVersion $c
-        if ($v -and $v -lt $MinVersion) {
+    $unknown = $null
+    $seen = @{}
+    foreach ($c in $found) {
+        $key = Get-PathKey $c
+        if ($seen.ContainsKey($key) -or -not (Test-Path $c)) { continue }
+        $seen[$key] = $true
+        $v = $recorded[$key]
+        if (-not $v) { $v = Get-FileVersion $c }
+        if (-not $v) {
+            Write-Host "Inno Setup (versión sin indicar) en $c"
+            if (-not $unknown -or $c -notlike '*\chocolatey\bin\*') { $unknown = $c }
+            continue
+        }
+        if ($v -lt $MinVersion) {
             Write-Host "Inno Setup $v en $c es anterior a la 6.3: no sirve."
             continue
         }
-        # A compiler that doesn't say its version counts, after those that do.
-        if (-not $v) { $v = $MinVersion }
+        Write-Host "Inno Setup $v en $c"
         if (-not $best -or $v -gt $bestVersion) {
             $best = $c
             $bestVersion = $v
         }
     }
-    if ($best) { Write-Host "Inno Setup $bestVersion`: $best" }
+    if (-not $best -and $unknown) { $best = $unknown }
+    if ($best) { Write-Host "Se usa: $best" }
     return $best
 }
 
-# Installs Inno Setup: with winget or Chocolatey when there are, or else straight from its makers
-# (jrsoftware.org) into a folder of its own.
+# Installs Inno Setup: with winget or Chocolatey when there are, or else straight from its makers'
+# releases on GitHub (jrsoftware/issrc) into a folder of its own.
 function Install-InnoSetup {
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         Write-Host 'Instalando Inno Setup con winget...'
@@ -108,11 +146,24 @@ function Install-InnoSetup {
         choco upgrade innosetup -y --no-progress | Out-Host
         if (Find-Iscc) { return }
     }
-    Write-Host 'Descargando Inno Setup de jrsoftware.org...'
     $setup = Join-Path $env:TEMP 'innosetup-instalador.exe'
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri 'https://jrsoftware.org/download.php/is.exe' -OutFile $setup -UseBasicParsing
+        # The latest version its makers published; if GitHub doesn't answer, the one known to work.
+        $url = $null
+        try {
+            $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/jrsoftware/issrc/releases/latest' -Headers @{ 'User-Agent' = 'PressCraft-build' }
+            $url = ($release.assets | Where-Object { $_.name -match '^innosetup-[\d.]+\.exe$' } | Select-Object -First 1).browser_download_url
+        } catch {
+            Write-Warning "No se pudo preguntar a GitHub por la última versión de Inno Setup: $($_.Exception.Message)"
+        }
+        if (-not $url) { $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' }
+        Write-Host "Descargando Inno Setup: $url"
+        Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
+        # A signed installer whose signature doesn't match was changed after it was signed.
+        $sig = Get-AuthenticodeSignature $setup
+        Write-Host "Firma del instalador de Inno Setup: $($sig.Status) $($sig.SignerCertificate.Subject)"
+        if ($sig.Status -ne 'Valid' -and $sig.Status -ne 'NotSigned') { throw "la firma del instalador descargado no es válida ($($sig.Status))" }
         $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$OwnInno`"" -Wait -PassThru
         if ($p.ExitCode -ne 0) { Write-Warning "El instalador de Inno Setup terminó con el código $($p.ExitCode)." }
     } catch {

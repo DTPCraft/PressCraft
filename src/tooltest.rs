@@ -35,6 +35,8 @@ struct State {
     crop: Option<(usize, kurbo::Rect)>,
     text: bool,
     marks: (Option<(u64, usize, usize)>, Option<(u64, usize, usize)>, Option<(u64, usize, usize)>, bool),
+    /// Every object's id (to tell what a tool made).
+    ids: Vec<u64>,
 }
 
 impl State {
@@ -140,6 +142,7 @@ fn vector_tab() -> DocTab {
         dpi: 300.0,
         unit: Unit::Mm,
         color: ColorMode::Rgb,
+        profile: None,
         transparent: false,
     });
     let mut tab = DocTab::new(doc, None);
@@ -211,6 +214,15 @@ impl App {
             crop: self.crop,
             text: tab.text.is_some(),
             marks: (self.node_sel, self.mesh_sel, self.table_cell, self.clone_src.is_some()),
+            ids: {
+                let mut v = vec![];
+                for p in tab.doc.pages.iter().chain(tab.doc.masters.iter()) {
+                    for l in &p.layers {
+                        l.walk(&mut |n| v.push(n.id));
+                    }
+                }
+                v
+            },
         }
     }
 
@@ -390,7 +402,15 @@ impl App {
             let what = tt.before.as_ref().map(|b| b.changes(&after)).unwrap_or_default();
             let name = format!("{} · {}", mode_name(persona), crate::tools::info(tool).name);
             let want = expected(tool, persona == Persona::Pixel);
-            if what.contains(&want) {
+            // What a tool makes stays selected, ready for its fill, outline and effects.
+            let made: Vec<u64> = tt.before.as_ref().map(|b| after.ids.iter().copied().filter(|id| !b.ids.contains(id)).collect()).unwrap_or_default();
+            let tab = &self.docs[self.active];
+            let made_objects: Vec<u64> = made.iter().copied().filter(|id| tab.doc.get(*id).is_some_and(|n| !n.is_group() || tab.doc.pages.iter().all(|p| p.layers.iter().all(|l| l.id != *id)))).collect();
+            let unselected = persona != Persona::Pixel && !made_objects.is_empty() && !made_objects.iter().any(|id| after.sel.contains(id));
+            if unselected {
+                tt.lines.push(format!("✗ {name}: creó un objeto que no quedó seleccionado"));
+                tt.failed.push(name);
+            } else if what.contains(&want) {
                 tt.lines.push(format!("✓ {name}: {}", what.join(", ")));
             } else if what.is_empty() {
                 tt.lines.push(format!("✗ {name}: no hizo nada"));

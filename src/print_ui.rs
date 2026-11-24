@@ -419,7 +419,8 @@ impl App {
             return false;
         }
         let title = tab.title();
-        let bytes = crate::export::pdf(&title, &imgs, None);
+        let intent = crate::export::doc_intent(&tab.doc);
+        let bytes = crate::export::pdf(&title, &imgs, None, intent.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())));
         let to_file = save_pdf || st.printers.get(st.printer).map(|p| p == TO_FILE).unwrap_or(true);
         if to_file {
             if let Some(path) = crate::fileio::pick_save(&format!("{title} — impresión"), "pdf") {
@@ -436,11 +437,21 @@ impl App {
             self.notify(format!("No se pudo preparar la impresión: {e}"), now);
             return false;
         }
+        // Into the chosen printer's queue, as the system does it (printsys.rs); its answer (the
+        // job's number) is shown, and a refusal keeps the window open to try again.
         let printer = st.printers[st.printer].clone();
-        match send_to_printer(&tmp, &printer, st.copies, st.collate) {
-            Ok(()) => self.notify(format!("Enviado a {printer}: {} hoja(s) × {} copia(s).", sheets.len(), st.copies), now),
-            Err(e) => self.notify(format!("No se pudo imprimir: {e}"), now),
+        let pages: Vec<(f64, f64, &tiny_skia::Pixmap)> = sheets.iter().map(|(w, h, pm, _)| (*w, *h, pm)).collect();
+        match crate::printsys::print(&printer, &title, &pages, &tmp, st.copies, st.collate) {
+            Ok(answer) => {
+                let job = if answer.is_empty() { String::new() } else { format!(" ({answer})") };
+                self.notify(format!("En la cola de {printer}{job}: {} hoja(s) × {} copia(s).", sheets.len(), st.copies), now);
+                true
+            }
+            Err(e) => {
+                self.notify(format!("No se pudo imprimir en {printer}: {e}"), now);
+                st.message = format!("No se pudo imprimir: {e}");
+                false
+            }
         }
-        true
     }
 }

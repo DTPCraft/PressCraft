@@ -624,48 +624,44 @@ impl App {
         });
     }
 
-    pub fn convert_to_curves(&mut self) {
-        let Some(tab) = self.tab() else { return };
-        let has_text = tab.selected().iter().any(|n| matches!(n.kind, Kind::Text(_)));
-        if has_text {
-            self.create_outlines();
-        }
-        let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
-        self.edit("Convertir en curvas", |t| {
-            for id in ids {
-                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
-                    if !matches!(s.geom, Geom::Path(_)) {
-                        s.geom = Geom::Path(VPath::from_bez(&s.geom.to_bez()));
-                    }
-                }
-            }
-        });
-    }
-
+    /// «Crear contornos»: the selection as outlines to edit node by node — text as its letters'
+    /// outlines (filled in its colour), shapes (rectangles, stars, every figure, connectors) as
+    /// curves. Everything chosen stays chosen; what is neither stays as it is.
     pub fn create_outlines(&mut self) {
         let Some(tab) = self.tab() else { return };
-        let items: Vec<(u64, kurbo::BezPath, Rgba)> = tab
+        let texts: Vec<(u64, kurbo::BezPath, Rgba)> = tab
             .selected()
             .iter()
             .filter_map(|n| {
                 let Kind::Text(t) = &n.kind else { return None };
-                let color = tab.doc.story(t.story).and_then(|s| s.paras.first()).map(|p| p.fmt_at(0).color).unwrap_or(Rgba::BLACK);
+                let color = tab.doc.story(t.story).and_then(|s| s.paras.iter().find(|p| p.len() > 0).or(s.paras.first())).map(|p| p.fmt_at(0).color).unwrap_or(Rgba::BLACK);
                 text_outline(tab, n).map(|b| (n.id, b, color))
             })
             .collect();
-        if items.is_empty() {
+        let shapes: Vec<u64> = tab.selected().iter().filter(|n| matches!(&n.kind, Kind::Shape(s) if !matches!(s.geom, Geom::Path(_) | Geom::Table(_)))).map(|n| n.id).collect();
+        if texts.is_empty() && shapes.is_empty() {
             return;
         }
+        let chosen = tab.sel.clone();
         self.edit("Crear contornos", |t| {
             let mut sel = vec![];
-            for (id, bez, color) in items {
-                let Some(p) = t.doc.find(id) else { continue };
-                let nid = t.doc.new_id();
-                let node = Node::new(nid, "Contornos de texto", Kind::Shape(ShapeData { geom: Geom::Path(VPath::from_bez(&bez)), fill: Paint::Solid(color), stroke: StrokeStyle::default(), xf: Xf::default(), frame: false }));
-                if let Some((list, i)) = t.doc.siblings_mut(&p) {
-                    list[i] = node;
+            for id in chosen {
+                if let Some((_, bez, color)) = texts.iter().find(|x| x.0 == id) {
+                    let Some(p) = t.doc.find(id) else { continue };
+                    let nid = t.doc.new_id();
+                    let node = Node::new(nid, "Contornos de texto", Kind::Shape(ShapeData { geom: Geom::Path(VPath::from_bez(bez)), fill: Paint::Solid(*color), stroke: StrokeStyle::default(), xf: Xf::default(), frame: false }));
+                    if let Some((list, i)) = t.doc.siblings_mut(&p) {
+                        list[i] = node;
+                    }
+                    sel.push(nid);
+                    continue;
                 }
-                sel.push(nid);
+                if shapes.contains(&id) {
+                    if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                        s.geom = Geom::Path(VPath::from_bez(&s.geom.to_bez()));
+                    }
+                }
+                sel.push(id);
             }
             tidy_stories(&mut t.doc);
             t.text = None;

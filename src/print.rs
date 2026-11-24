@@ -191,24 +191,11 @@ pub struct Plan {
     pub sheets: Vec<SheetPlan>,
 }
 
+/// The system's printers (printsys.rs: CUPS or Windows' spooler), the default one chosen, and
+/// printing to a PDF file last.
 fn printers() -> (Vec<String>, usize) {
-    let mut list = vec![];
-    let mut default = 0;
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
-        if let Ok(o) = std::process::Command::new("lpstat").arg("-a").output() {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                if let Some(name) = line.split_whitespace().next() {
-                    list.push(name.to_string());
-                }
-            }
-        }
-        if let Ok(o) = std::process::Command::new("lpstat").arg("-d").output() {
-            let s = String::from_utf8_lossy(&o.stdout).to_string();
-            if let Some(name) = s.split(':').nth(1).map(|x| x.trim().to_string()) {
-                default = list.iter().position(|p| *p == name).unwrap_or(0);
-            }
-        }
-    }
+    let (mut list, default) = crate::printsys::printers();
+    let default = default.unwrap_or(0);
     list.push(TO_FILE.to_string());
     (list, default)
 }
@@ -1050,27 +1037,6 @@ pub fn issues(tab: &DocTab, st: &PrintState) -> Vec<String> {
         v.push("No se encontró ninguna impresora: se imprimirá en un archivo PDF.".into());
     }
     v
-}
-
-/// Sends a PDF to a printer through the system's print service (CUPS on macOS and Linux; the
-/// system viewer elsewhere).
-pub fn send_to_printer(path: &std::path::Path, printer: &str, copies: u32, collate: bool) -> Result<(), String> {
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
-        let mut c = std::process::Command::new("lpr");
-        c.arg("-P").arg(printer).arg("-#").arg(copies.max(1).to_string());
-        if collate {
-            c.arg("-o").arg("collate=true");
-        }
-        let out = c.arg(path).output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        }
-    } else {
-        open_with_system(path);
-        Ok(())
-    }
 }
 
 pub fn open_with_system(path: &std::path::Path) {

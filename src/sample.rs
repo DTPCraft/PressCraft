@@ -22,6 +22,8 @@ pub struct NewDoc {
     pub dpi: f64,
     pub unit: Unit,
     pub color: ColorMode,
+    /// A CMYK document's printing condition (a colour profile's name); the usual one when none.
+    pub profile: Option<String>,
     pub transparent: bool,
 }
 
@@ -110,6 +112,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
         start_number: 1,
         look: GuideLook::default(),
         library: StrokeLibrary::default(),
+        cmyk_profile: if nd.color == ColorMode::Cmyk { nd.profile.clone().or_else(crate::icc::default_cmyk) } else { None },
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();
@@ -196,6 +199,7 @@ pub fn sample_document() -> Document {
         dpi: 300.0,
         unit: Unit::Mm,
         color: ColorMode::Cmyk,
+        profile: None,
         transparent: false,
     });
     let m = 15.0 * MM;
@@ -326,9 +330,9 @@ pub fn sample_document() -> Document {
         p.subs.push(SubPath {
             nodes: vec![
                 PNode::corner(cx, 150.0),
-                PNode { p: [cx - 40.0, 70.0], cin: [cx - 44.0, 110.0], cout: [cx - 36.0, 44.0], smooth: true, sym: false },
-                PNode { p: [cx, 24.0], cin: [cx - 22.0, 30.0], cout: [cx + 22.0, 30.0], smooth: true, sym: false },
-                PNode { p: [cx + 40.0, 70.0], cin: [cx + 36.0, 44.0], cout: [cx + 44.0, 110.0], smooth: true, sym: false },
+                PNode { p: [cx - 40.0, 70.0], cin: [cx - 44.0, 110.0], cout: [cx - 36.0, 44.0], smooth: true, sym: false, connector: false },
+                PNode { p: [cx, 24.0], cin: [cx - 22.0, 30.0], cout: [cx + 22.0, 30.0], smooth: true, sym: false, connector: false },
+                PNode { p: [cx + 40.0, 70.0], cin: [cx + 36.0, 44.0], cout: [cx + 44.0, 110.0], smooth: true, sym: false, connector: false },
             ],
             closed: true,
         });

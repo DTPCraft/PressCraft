@@ -421,6 +421,7 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
                 crate::strokes::draw(target, &local, &s.stroke, bbox, a, clip, closed);
             }
+            draw_appearance(target, &n.appearance, &local, bbox, a, clip);
         }
         Kind::Text(tdata) => {
             let fx = xf * tdata.xf.a();
@@ -449,6 +450,12 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             };
             if let Some(fl) = fl {
                 draw_glyphs(target, fl, fx, clip);
+                // More fills and strokes go on the letters themselves.
+                if !n.appearance.is_empty() {
+                    let letters = glyph_outline(fl);
+                    let lb = if letters.elements().is_empty() { rect } else { kurbo::Shape::bounding_box(&letters) };
+                    draw_appearance(target, &n.appearance, &letters, lb, fx, clip);
+                }
             }
             if tdata.stroke.visible() {
                 crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, true);
@@ -522,6 +529,35 @@ fn draw_outline(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
         }
         Kind::Adjust(_) => {}
+    }
+}
+
+/// A frame's letters as one outline, in the frame's own coordinates.
+pub fn glyph_outline(fl: &crate::text::FrameLayout) -> kurbo::BezPath {
+    let mut out = kurbo::BezPath::new();
+    for g in &fl.glyphs {
+        let Some(p) = g.font.glyph_path(g.gid) else { continue };
+        let a = crate::text::glyph_affine(Affine::IDENTITY, g);
+        let mut b = crate::strokes::skia_to_bez(&p);
+        b.apply_affine(a);
+        out.extend(b);
+    }
+    out
+}
+
+/// An object's other fills and strokes (Affinity's Appearance), in order, over its own.
+fn draw_appearance(target: &mut Pixmap, list: &[crate::model::Appearance], local: &kurbo::BezPath, bbox: Rect, a: Affine, clip: Option<&Mask>) {
+    if list.is_empty() {
+        return;
+    }
+    let Some(path) = to_skia_path(local) else { return };
+    let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
+    for l in list {
+        match l {
+            crate::model::Appearance::Fill(p) => crate::paints::fill_path(target, &path, local, p, bbox, a, clip),
+            crate::model::Appearance::Stroke(s) if s.visible() => crate::strokes::draw(target, local, s, bbox, a, clip, closed),
+            _ => {}
+        }
     }
 }
 

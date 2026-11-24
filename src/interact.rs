@@ -171,7 +171,13 @@ impl App {
                     self.create_art_text(page, pt);
                 }
             }
-            Tool::Gradient => self.drag = Drag::GradientDrag { page, start: pt, cur: pt },
+            // On the chosen object's gradient, its ends and stops are dragged; elsewhere a drag
+            // lays a new gradient.
+            Tool::Gradient => {
+                if !self.press_grad_handle(pos) {
+                    self.drag = Drag::GradientDrag { page, start: pt, cur: pt };
+                }
+            }
             Tool::Fill => {
                 let fill = self.fill.clone();
                 let tab = &self.docs[self.active];
@@ -195,6 +201,8 @@ impl App {
                             let Some(mut node) = t.doc.get(id).cloned() else { return };
                             let tail = cut_path(&mut node, pt, tol * 2.0);
                             replace_node(&mut t.doc, id, node.clone());
+                            // Both pieces stay selected, ready for their fill, outline and effects.
+                            t.sel = vec![id];
                             if let Some(tail) = tail {
                                 let nid = t.doc.new_id();
                                 let mut n2 = node.clone();
@@ -208,8 +216,8 @@ impl App {
                                         list.insert(i + 1, n2);
                                     }
                                 }
+                                t.sel.push(nid);
                             }
-                            t.sel = vec![id];
                         });
                     }
                 }
@@ -299,25 +307,26 @@ impl App {
             self.drag = Drag::Pivot { page };
             return true;
         }
-        let hs = handle_points(r);
         let orig: Vec<(u64, Node)> = tab.sel.iter().filter_map(|id| tab.doc.get(*id).map(|n| (*id, n.clone()))).collect();
-        for (i, h) in hs.iter().enumerate() {
-            if h.distance(pos) <= 7.0 {
+        match crate::tools::handle_zone(r, pos) {
+            Some(crate::tools::HandleZone::Scale(i)) => {
                 self.docs[self.active].snapshot("Escalar");
                 self.drag = Drag::Scale { page, handle: i, bounds: b, orig };
-                return true;
+                true
             }
-        }
-        for c in [hs[0], hs[2], hs[4], hs[6]] {
-            let d = c.distance(pos);
-            if d > 7.0 && d <= 24.0 && !r.contains(pos) {
+            Some(crate::tools::HandleZone::Rotate(_)) => {
                 let a = (pt.y - center.y).atan2(pt.x - center.x);
                 self.docs[self.active].snapshot("Rotar");
                 self.drag = Drag::Rotate { page, center, start_angle: a, orig };
-                return true;
+                true
             }
+            Some(crate::tools::HandleZone::Skew(i)) => {
+                self.docs[self.active].snapshot("Inclinar");
+                self.drag = Drag::Skew { page, handle: i, bounds: b, start: pt, orig };
+                true
+            }
+            None => false,
         }
-        false
     }
 
     fn press_move(&mut self, page: usize, pt: Point, pos: Pos2, mods: egui::Modifiers) {
@@ -353,6 +362,7 @@ impl App {
                 tab.page = page;
                 let mut ids = tab.sel.clone();
                 ids.retain(|i| tab.page_of(*i) == Some(page));
+                let dirty_before = tab.dirty;
                 if mods.alt {
                     tab.snapshot("Duplicar");
                     let mut copies = vec![];
@@ -377,7 +387,7 @@ impl App {
                 }
                 let orig: Vec<(u64, Node)> = ids.iter().filter_map(|id| tab.doc.get(*id).map(|n| (*id, n.clone()))).collect();
                 let bounds = orig.iter().filter_map(|(_, n)| n.page_bounds()).reduce(|a, b| a.union(b)).unwrap_or(kurbo::Rect::ZERO);
-                self.drag = Drag::MoveSel { page, start: pt, orig, bounds, moved: false };
+                self.drag = Drag::MoveSel { page, start: pt, orig, bounds, moved: false, was_dirty: dirty_before };
             }
             None => {
                 if !mods.shift {
@@ -533,6 +543,13 @@ impl App {
         }
         self.node_sel = None;
         self.node_more.clear();
+        // Another object, or nothing: back to the Selection, which picks it (or nothing), as
+        // FreeHand's pointer does after editing a path.
+        if hit.is_none_or(|id| !tab.sel.contains(&id)) && !mods.shift {
+            self.set_tool(Tool::Move);
+            self.press_move(page, pt, pos, mods);
+            return;
+        }
         let tab = &mut self.docs[self.active];
         match hit {
             Some(id) => {
@@ -546,8 +563,9 @@ impl App {
                 tab.page = page;
                 let orig: Vec<(u64, Node)> = tab.sel.iter().filter_map(|i| tab.doc.get(*i).map(|n| (*i, n.clone()))).collect();
                 let bounds = orig.iter().filter_map(|(_, n)| n.page_bounds()).reduce(|a, b| a.union(b)).unwrap_or(kurbo::Rect::ZERO);
+                let was_dirty = tab.dirty;
                 tab.snapshot("Mover");
-                self.drag = Drag::MoveSel { page, start: pt, orig, bounds, moved: false };
+                self.drag = Drag::MoveSel { page, start: pt, orig, bounds, moved: false, was_dirty };
             }
             None => {
                 tab.sel.clear();
@@ -647,6 +665,19 @@ impl App {
             Drag::Pan { start_pan, start } => {
                 self.docs[ai].pan = *start_pan + (pos - *start);
             }
+            Drag::Skew { page, handle, bounds, start, orig } => {
+                let pt = self.to_page(*page, pos);
+                let fixed = mods.alt.then(|| self.docs[ai].pivot_in(*bounds));
+                let (m, deg) = crate::tools::skew_affine(*bounds, *handle, *start, pt, fixed, mods.shift);
+                let tab = &mut self.docs[ai];
+                for (id, n) in orig.iter() {
+                    let mut c = n.clone();
+                    c.transform_by(m);
+                    replace_node(&mut tab.doc, *id, c);
+                }
+                tab.touch();
+                self.hint = format!("Inclinación {deg:.1}°");
+            }
             Drag::ShapeHandle { node, handle, start, orig } => {
                 // From the shape as it was when pressed, in its own units.
                 let corners: Vec<usize> = if mods.alt {
@@ -682,7 +713,7 @@ impl App {
             Drag::ZoomRect { cur, .. } => *cur = pos,
             Drag::Marquee { page, cur, .. } => *cur = self.to_page(*page, pos),
             Drag::NodeMarquee { page, cur, .. } => *cur = self.to_page(*page, pos),
-            Drag::MoveSel { page, start, orig, bounds, moved } => {
+            Drag::MoveSel { page, start, orig, bounds, moved, .. } => {
                 let pt = self.to_page(*page, pos);
                 let mut d = pt - *start;
                 if mods.shift {
@@ -935,9 +966,21 @@ impl App {
                                         let center = nd.p;
                                         let smooth = nd.smooth && !mods.alt;
                                         let sym = nd.sym;
+                                        let connector = nd.connector && !mods.alt;
                                         let (mine, other) = if *part == NodePart::In { (&mut nd.cin, &mut nd.cout) } else { (&mut nd.cout, &mut nd.cin) };
-                                        *mine = [lp.x, lp.y];
-                                        if smooth {
+                                        if connector {
+                                            // A connector's handle keeps the line's direction:
+                                            // only its length changes.
+                                            let (dx, dy) = (mine[0] - center[0], mine[1] - center[1]);
+                                            let l = dx.hypot(dy);
+                                            if l > 1e-9 {
+                                                let t = ((lp.x - center[0]) * dx + (lp.y - center[1]) * dy) / l;
+                                                *mine = [center[0] + dx / l * t.max(0.0), center[1] + dy / l * t.max(0.0)];
+                                            }
+                                        } else {
+                                            *mine = [lp.x, lp.y];
+                                        }
+                                        if smooth && !connector {
                                             let v = (lp.x - center[0], lp.y - center[1]);
                                             let len = v.0.hypot(v.1).max(1e-9);
                                             let olen = if sym { len } else { (other[0] - center[0]).hypot(other[1] - center[1]) };
@@ -946,6 +989,7 @@ impl App {
                                         if mods.alt {
                                             nd.smooth = false;
                                             nd.sym = false;
+                                            nd.connector = false;
                                         }
                                     }
                                 }
@@ -988,6 +1032,11 @@ impl App {
                 self.crop = Some((*page, constrain(*start, pt, mods.shift, false)));
             }
             Drag::GradientDrag { page, cur, .. } => *cur = self.to_page(*page, pos),
+            Drag::GradHandle { page, part, .. } => {
+                let (page, part) = (*page, *part);
+                let p = self.to_page(page, pos);
+                self.drag_grad_handle(page, part, p);
+            }
             Drag::TextSelect { node } => {
                 let node = *node;
                 if let Some(sp) = self.docs[ai].page_of(node) {
@@ -1043,10 +1092,12 @@ impl App {
                 let tab = &self.docs[ai];
                 let r = kurbo::Rect::from_points(start, cur);
                 if r.width() * tab.zoom < 3.0 && r.height() * tab.zoom < 3.0 {
+                    // A click off everything: nothing chosen, back to the Selection.
                     if !add {
                         self.docs[ai].sel.clear();
                         self.node_sel = None;
                         self.node_more.clear();
+                        self.set_tool(Tool::Move);
                     }
                 } else {
                     let mut found = vec![];
@@ -1141,11 +1192,13 @@ impl App {
                     }
                 }
             }
-            Drag::MoveSel { moved, .. } => {
+            Drag::MoveSel { moved, was_dirty, .. } => {
                 let tab = &mut self.docs[ai];
+                // A click that only chose: no step in the history, and the document is as it was.
                 if !moved {
                     if matches!(tab.undo.last(), Some((l, _)) if l == "Mover") {
                         tab.undo.pop();
+                        tab.dirty = was_dirty;
                     }
                 }
                 tab.touch();
@@ -1247,6 +1300,7 @@ impl App {
                     self.apply_gradient_drag(page, start, cur, mods.alt);
                 }
             }
+            Drag::GradHandle { .. } => self.release_grad_handle(),
             Drag::CropDrag { .. } | Drag::TextSelect { .. } | Drag::Pan { .. } | Drag::None => {}
             _ => {}
         }
@@ -1288,26 +1342,33 @@ impl App {
                     }
                 }
             }
+            // A double click on a node changes its type, round the three: cúspide → simétrico →
+            // suavizado → cúspide (a connector counts as suavizado); the other nodes chosen with
+            // it take the same type.
             Tool::Node => {
                 if let Some((id, si, ni)) = self.node_sel {
-                    self.edit("Convertir nodo", |t| {
-                        if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Path(p), .. }), .. }) = t.doc.get_mut(id) {
-                            if let Some(nd) = p.subs.get_mut(si).and_then(|s| s.nodes.get_mut(ni)) {
-                                if nd.cin != nd.p || nd.cout != nd.p {
-                                    nd.cin = nd.p;
-                                    nd.cout = nd.p;
-                                    nd.smooth = false;
-                                } else {
-                                    nd.cin = [nd.p[0] - 20.0, nd.p[1]];
-                                    nd.cout = [nd.p[0] + 20.0, nd.p[1]];
-                                    nd.smooth = true;
+                    let now = match self.docs[self.active].doc.get(id).map(|n| &n.kind) {
+                        Some(Kind::Shape(ShapeData { geom: Geom::Path(p), .. })) => p.subs.get(si).and_then(|s| s.nodes.get(ni)).copied(),
+                        _ => None,
+                    };
+                    if let Some(nd) = now {
+                        let next = crate::palettes::next_node_type(&nd);
+                        let chosen = self.nodes_chosen(id);
+                        self.edit("Tipo de nodo", |t| {
+                            if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Path(p), .. }), .. }) = t.doc.get_mut(id) {
+                                for (s, i) in chosen {
+                                    crate::palettes::node_op(p, s, Some(i), next);
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             }
             Tool::FrameText | Tool::ArtText => self.select_word(),
+            // A double click on the gradient's line adds a stop with the colour it had there.
+            Tool::Gradient => {
+                self.add_grad_stop(pos, None);
+            }
             Tool::PolyLasso => self.close_poly_lasso(),
             Tool::Outline => {
                 self.remove_width_point_at(pos);

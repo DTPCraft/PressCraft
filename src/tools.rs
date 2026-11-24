@@ -85,8 +85,9 @@ pub struct ToolInfo {
 pub fn info(t: Tool) -> ToolInfo {
     let i = |name, icon, key| ToolInfo { name, icon, key };
     match t {
-        Tool::Move => i("Mover", "mouse-pointer-2", 'V'),
-        Tool::Node => i("Nodo (selección directa)", "spline-pointer", 'A'),
+        Tool::Move => i("Selección", "mouse-pointer-2", 'V'),
+        // Not a button of its own: the Selection tool's node editing (a double click on a shape).
+        Tool::Node => i("Selección · nodos", "spline-pointer", ' '),
         Tool::Hand => i("Mano", "hand", 'H'),
         Tool::Zoom => i("Zoom", "zoom-in", 'Z'),
         Tool::Eyedropper => i("Cuentagotas", "pipette", 'I'),
@@ -159,8 +160,9 @@ pub struct Group {
 }
 
 // 1 — Selection.
+// One tool selects and edits, as FreeHand's pointer: a click picks an object (its box, handles
+// and centre point), a double click edits its nodes (Tool::Node, which has no button).
 const MOVE: Group = Group { name: "Selección", tools: &[Tool::Move] };
-const NODE: Group = Group { name: "Edición de nodos", tools: &[Tool::Node] };
 // 2 — Frames, artistic text, tables.
 const FRAMES: Group = Group { name: "Marcos", tools: &[Tool::FrameText, Tool::RectFrame, Tool::EllipseFrame] };
 const ART_TEXT: Group = Group { name: "Texto artístico", tools: &[Tool::ArtText] };
@@ -284,7 +286,6 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
     let vector_like = |frames_first: bool| -> Vec<Option<&'static Group>> {
         vec![
             Some(&MOVE),
-            Some(&NODE),
             None,
             Some(if frames_first { &FRAMES } else { &ART_TEXT }),
             Some(if frames_first { &ART_TEXT } else { &FRAMES }),
@@ -347,8 +348,8 @@ pub fn group_of(p: Persona, t: Tool) -> Option<&'static Group> {
 
 pub fn tool_hint(t: Tool) -> &'static str {
     match t {
-        Tool::Move => "Clic para seleccionar; arrastra para mover. Mayús añade a la selección, ⌥ duplica al arrastrar. Tiradores: escalar; junto a las esquinas: rotar.",
-        Tool::Node => "Doble clic en un objeto con Mover entra aquí. Arrastra nodos y manejadores; ⇧ clic o un recuadro eligen varios. Las flechas muestran la dirección y el anillo verde el punto inicial. En rectángulos y estrellas, los rombos naranjas cambian esquinas y puntas. ⌫ borra los nodos.",
+        Tool::Move => "Clic: elige el objeto (su caja, tiradores y punto central); arrastra para moverlo. Junto a una esquina aparece el giro y junto al tirador del centro de un lado, la inclinación. Doble clic: edita sus nodos (o su texto). Mayús añade a la selección, ⌥ duplica al arrastrar.",
+        Tool::Node => "Edición de nodos de la Selección. Arrastra nodos y manejadores; ⇧ clic o un recuadro eligen varios; doble clic en un nodo cambia su tipo (cúspide → simétrico → suavizado). Las flechas muestran la dirección, el círculo el nodo inicial y el triángulo el final. Esc o un clic fuera vuelven a la selección. ⌫ borra los nodos.",
         Tool::Hand => "Arrastra para desplazar la vista. Con cualquier herramienta, mantén la barra espaciadora.",
         Tool::Zoom => "Clic para acercar, ⌥ clic para alejar, arrastra un rectángulo para encuadrar.",
         Tool::Eyedropper => "Clic para tomar un color del documento (⌥ para el trazo o el color secundario).",
@@ -457,7 +458,7 @@ pub enum Drag {
     None,
     Pan { start_pan: Vec2, start: Pos2 },
     Marquee { page: usize, start: Point, cur: Point, add: bool },
-    MoveSel { page: usize, start: Point, orig: Vec<(u64, Node)>, bounds: kurbo::Rect, moved: bool },
+    MoveSel { page: usize, start: Point, orig: Vec<(u64, Node)>, bounds: kurbo::Rect, moved: bool, was_dirty: bool },
     Scale { page: usize, handle: usize, bounds: kurbo::Rect, orig: Vec<(u64, Node)> },
     Rotate { page: usize, center: Point, start_angle: f64, orig: Vec<(u64, Node)> },
     Create { page: usize, tool: Tool, start: Point, node: Option<u64> },
@@ -468,6 +469,8 @@ pub enum Drag {
     SelShape { page: usize, tool: Tool, start: Point, pts: Vec<Point>, op: SelOp },
     CropDrag { page: usize, start: Point },
     GradientDrag { page: usize, start: Point, cur: Point },
+    /// An end or a stop of the chosen object's gradient (the interactive fill).
+    GradHandle { page: usize, part: crate::gradedit::GradPart, id: u64, extra: Option<usize> },
     TextSelect { node: u64 },
     ZoomRect { start: Pos2, cur: Pos2 },
     /// A 3-point rectangle or ellipse: the base p0-p1, then the height `h` (phase 2, no button).
@@ -492,6 +495,64 @@ pub enum Drag {
     NodeMarquee { page: usize, start: Point, cur: Point, add: bool },
     /// One of a live shape's own handles (a rectangle's corner, a star's points).
     ShapeHandle { node: u64, handle: ShapeHandle, start: Point, orig: Node },
+    /// The selection being slanted from the middle handle of a side (1 top, 3 right, 5 bottom,
+    /// 7 left), the opposite side (or the centre point, with ⌥) staying put.
+    Skew { page: usize, handle: usize, bounds: kurbo::Rect, start: Point, orig: Vec<(u64, Node)> },
+}
+
+/// What the pointer is over around the selection's box, Affinity's way: a handle scales; just
+/// outside a corner the box turns (its rotation handle shows there); just outside the middle
+/// handle of a side it slants (its skew handle shows).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HandleZone {
+    Scale(usize),
+    Rotate(usize),
+    Skew(usize),
+}
+
+/// Where the rotation and skew handles show beside a corner or a side's middle (screen points
+/// out from the box).
+pub const ZONE_OUT: f32 = 16.0;
+
+/// The zone of the selection box `r` (on screen) under `pos`.
+pub fn handle_zone(r: Rect, pos: Pos2) -> Option<HandleZone> {
+    let hs = handle_points(r);
+    if let Some(i) = (0..8).find(|i| hs[*i].distance(pos) <= 7.0) {
+        return Some(HandleZone::Scale(i));
+    }
+    if r.contains(pos) {
+        return None;
+    }
+    if let Some(i) = [0usize, 2, 4, 6].into_iter().find(|i| (hs[*i].distance(pos) - 7.0) > 0.0 && hs[*i].distance(pos) <= 26.0) {
+        return Some(HandleZone::Rotate(i));
+    }
+    [1usize, 3, 5, 7].into_iter().find(|i| hs[*i].distance(pos) > 7.0 && hs[*i].distance(pos) <= 22.0).map(HandleZone::Skew)
+}
+
+/// The slant that takes the selection box `b` from `start` to `p` by the middle handle `handle`
+/// of a side: the opposite side stays (or `fixed`, the centre point, with ⌥); ⇧ keeps it to
+/// steps of 15°. Returns it and its angle in degrees.
+pub fn skew_affine(b: kurbo::Rect, handle: usize, start: Point, p: Point, fixed: Option<Point>, steps: bool) -> (Affine, f64) {
+    let d = p - start;
+    let horizontal = matches!(handle, 1 | 5);
+    let (moving, opposite) = match handle {
+        1 => (b.y0, b.y1),
+        5 => (b.y1, b.y0),
+        3 => (b.x1, b.x0),
+        _ => (b.x0, b.x1),
+    };
+    let still = fixed.map(|f| if horizontal { f.y } else { f.x }).unwrap_or(opposite);
+    let span = moving - still;
+    if span.abs() < 1e-6 {
+        return (Affine::IDENTITY, 0.0);
+    }
+    let mut k = if horizontal { d.x } else { d.y } / span;
+    if steps {
+        let step = 15f64.to_radians();
+        k = ((k.atan() / step).round() * step).tan();
+    }
+    let m = if horizontal { Affine::new([1.0, 0.0, k, 1.0, -k * still, 0.0]) } else { Affine::new([1.0, k, 0.0, 1.0, 0.0, -k * still]) };
+    (m, k.atan().to_degrees())
 }
 
 /// A handle of a live shape's own settings, Affinity's way: a rectangle's corner (its radius),
@@ -701,13 +762,13 @@ pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
     let mc = m.as_coeffs();
     let (sx, sy) = (mc[0], mc[3]);
     match &mut n.kind {
-        Kind::Text(t) if plain(t.xf.a()) => {
+        // A text frame grows or shrinks and its text flows again (as in layout apps); artistic
+        // text is an object of its own size: it scales, its letters with it.
+        Kind::Text(t) if plain(t.xf.a()) && t.kind == TextKind::Frame => {
             let r = m.transform_rect_bbox(t.xf.a().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, t.w, t.h)));
             t.xf = Xf::translate(r.x0, r.y0);
-            if t.kind == TextKind::Frame {
-                t.w = r.width().max(4.0);
-                t.h = r.height().max(4.0);
-            }
+            t.w = r.width().max(4.0);
+            t.h = r.height().max(4.0);
         }
         Kind::Shape(s) if plain(s.xf.a()) && !matches!(s.geom, Geom::Path(_)) => {
             let old = s.xf.a().transform_rect_bbox(s.local_bounds());
@@ -1173,7 +1234,7 @@ pub fn cut_path(n: &mut Node, pt: Point, tol: f64) -> Option<VPath> {
     let b = sp.nodes[(i + 1) % n_nodes];
     let c = kurbo::CubicBez::new((a.p[0], a.p[1]), (a.cout[0], a.cout[1]), (b.cin[0], b.cin[1]), (b.p[0], b.p[1]));
     let (l, r) = (c.subsegment(0.0..t), c.subsegment(t..1.0));
-    let mid = PNode { p: [l.p3.x, l.p3.y], cin: [l.p2.x, l.p2.y], cout: [r.p1.x, r.p1.y], smooth: true, sym: false };
+    let mid = PNode { p: [l.p3.x, l.p3.y], cin: [l.p2.x, l.p2.y], cout: [r.p1.x, r.p1.y], smooth: true, sym: false, connector: false };
     sp.nodes[i].cout = [l.p1.x, l.p1.y];
     sp.nodes[(i + 1) % n_nodes].cin = [r.p2.x, r.p2.y];
     if sp.closed {

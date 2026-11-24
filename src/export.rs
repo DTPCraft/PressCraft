@@ -75,7 +75,8 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
                 imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 92)?));
             }
             let data = if st.keep_editing { Some(crate::fileio::document_bytes(&tab.doc)?) } else { None };
-            std::fs::write(path, pdf(&tab.doc.title, &imgs, data.as_deref())).map_err(|e| e.to_string())?;
+            let intent = doc_intent(&tab.doc);
+            std::fs::write(path, pdf(&tab.doc.title, &imgs, data.as_deref(), intent.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())))).map_err(|e| e.to_string())?;
             Ok(1)
         }
         ExportKind::Svg => {
@@ -105,7 +106,8 @@ pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), Stri
         let pm = page_image(tab, fonts, i, preview_dpi(&tab.doc, p), false).ok_or("página vacía")?;
         imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 88)?));
     }
-    let bytes = pdf(&tab.doc.title, &imgs, Some(&data));
+    let intent = doc_intent(&tab.doc);
+    let bytes = pdf(&tab.doc.title, &imgs, Some(&data), intent.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())));
     let tmp = path.with_extension("pdf-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -114,24 +116,53 @@ pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), Stri
 /// The key that marks the editable document inside a PressCraft PDF.
 pub const PDF_DATA_KEY: &str = "/PressCraftDocument true";
 
+/// The printing condition a CMYK document's PDFs carry (its profile's name and bytes), when it has
+/// one installed on this computer.
+pub(crate) fn doc_intent(doc: &Document) -> Option<(String, Vec<u8>)> {
+    if doc.color_mode != ColorMode::Cmyk {
+        return None;
+    }
+    let name = doc.cmyk_profile.clone()?;
+    let bytes = crate::icc::cmyk_bytes(&name)?;
+    Some((name, bytes))
+}
+
+/// Text for a PDF string literal: ASCII, with its brackets and backslashes escaped.
+fn pdf_text(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '(' | ')' | '\\' => format!("\\{c}"),
+            c if c.is_ascii() && !c.is_ascii_control() => c.to_string(),
+            _ => " ".to_string(),
+        })
+        .collect()
+}
+
 /// A PDF whose pages are JPEG pictures (width and height in points, pixel size, JPEG data),
-/// optionally carrying PressCraft's editable document as an embedded file.
-pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Option<&[u8]>) -> Vec<u8> {
+/// optionally carrying PressCraft's editable document as an embedded file and the printing
+/// condition it's made for (a CMYK profile's name and bytes: the PDF's output intent).
+pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Option<&[u8]>, intent: Option<(&str, &[u8])>) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets: Vec<usize> = vec![];
     let n = pages.len();
     // Objects: 1 catalog, 2 pages, 3 info, then per page: page, contents, image; then the
-    // attachment's file specification and its data.
+    // attachment's file specification and its data; then the output intent's profile.
     let page_obj = |k: usize| 4 + k * 3;
     let (spec, file) = (4 + n * 3, 5 + n * 3);
+    let icc = if data.is_some() { 6 + n * 3 } else { 4 + n * 3 };
     let obj = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]| {
         offsets.push(out.len());
         out.extend_from_slice(body);
     };
-    let catalog = match data {
-        Some(_) => format!("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(Documento PressCraft.presscraft) {spec} 0 R] >> >> /AF [{spec} 0 R] /PressCraft << /Version 1 /Document {file} 0 R >> >>\nendobj\n"),
-        None => "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
-    };
+    let mut extra = String::new();
+    if data.is_some() {
+        extra.push_str(&format!(" /Names << /EmbeddedFiles << /Names [(Documento PressCraft.presscraft) {spec} 0 R] >> >> /AF [{spec} 0 R] /PressCraft << /Version 1 /Document {file} 0 R >>"));
+    }
+    if let Some((name, _)) = intent {
+        let id = pdf_text(name);
+        extra.push_str(&format!(" /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputCondition ({id}) /OutputConditionIdentifier ({id}) /Info ({id}) /DestOutputProfile {icc} 0 R >>]"));
+    }
+    let catalog = format!("1 0 obj\n<< /Type /Catalog /Pages 2 0 R{extra} >>\nendobj\n");
     obj(&mut out, &mut offsets, catalog.as_bytes());
     let kids: Vec<String> = (0..n).map(|k| format!("{} 0 R", page_obj(k))).collect();
     obj(&mut out, &mut offsets, format!("2 0 obj\n<< /Type /Pages /Kids [{}] /Count {} >>\nendobj\n", kids.join(" "), n).as_bytes());
@@ -151,6 +182,13 @@ pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Op
         obj(&mut out, &mut offsets, format!("{spec} 0 obj\n<< /Type /Filespec /F (Documento PressCraft.presscraft) /UF (Documento PressCraft.presscraft) /Desc (Documento editable de PressCraft) /AFRelationship /Source /EF << /F {file} 0 R >> >>\nendobj\n").as_bytes());
         let mut body = format!("{file} 0 obj\n<< /Type /EmbeddedFile /Subtype /application#2Fx-presscraft {PDF_DATA_KEY} /Params << /Size {} >> /Length {} >>\nstream\n", d.len(), d.len()).into_bytes();
         body.extend_from_slice(d);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        obj(&mut out, &mut offsets, &body);
+    }
+    if let Some((_, profile)) = intent {
+        let z = miniz_oxide::deflate::compress_to_vec_zlib(profile, 6);
+        let mut body = format!("{icc} 0 obj\n<< /N 4 /Alternate /DeviceCMYK /Filter /FlateDecode /Length {} >>\nstream\n", z.len()).into_bytes();
+        body.extend_from_slice(&z);
         body.extend_from_slice(b"\nendstream\nendobj\n");
         obj(&mut out, &mut offsets, &body);
     }
@@ -296,6 +334,7 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
                 }
                 out.push_str(&format!("</g><path transform=\"{}\" d=\"{d}\" fill=\"none\" {stroke}/></g>", affine_attr(s.xf.a())));
             }
+            svg_appearance(n, &d, bbox, s.xf.a(), out, defs, next);
         }
         Kind::Text(t) => {
             let Some(fl) = tab.layouts.get(&t.story).and_then(|l| l.frame(n.id)) else { return };
@@ -317,6 +356,12 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
                 let (h, a) = svg_color(g.color);
                 out.push_str(&format!("<path transform=\"{}\" d=\"{}\" fill=\"{h}\" fill-opacity=\"{a:.3}\"/>", affine_attr(crate::text::glyph_affine(t.xf.a(), g)), bez_d(&b)));
             }
+            // Fills and strokes added over the letters.
+            if !n.appearance.is_empty() {
+                let letters = crate::render::glyph_outline(fl);
+                let lb = if letters.elements().is_empty() { kurbo::Rect::new(0.0, 0.0, t.w, t.h) } else { kurbo::Shape::bounding_box(&letters) };
+                svg_appearance(n, &bez_d(&letters), lb, t.xf.a(), out, defs, next);
+            }
             out.push_str("</g>");
         }
         Kind::Pixel(p) => {
@@ -326,6 +371,23 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
             }
         }
         Kind::Adjust(_) => {}
+    }
+}
+
+/// An object's fills and strokes added in Appearance, over its own, as more paths.
+fn svg_appearance(n: &Node, d: &str, bbox: kurbo::Rect, xf: Affine, out: &mut String, defs: &mut String, next: &mut usize) {
+    for a in &n.appearance {
+        match a {
+            Appearance::Fill(p) => {
+                let fill = paint_attr(p, bbox, defs, next, "fill");
+                out.push_str(&format!("<path transform=\"{}\" d=\"{d}\" {fill} stroke=\"none\" fill-rule=\"evenodd\"/>", affine_attr(xf)));
+            }
+            Appearance::Stroke(st) if st.visible() => {
+                let stroke = stroke_attrs(st, bbox, defs, next);
+                out.push_str(&format!("<path transform=\"{}\" d=\"{d}\" fill=\"none\" {stroke}/>", affine_attr(xf)));
+            }
+            _ => {}
+        }
     }
 }
 

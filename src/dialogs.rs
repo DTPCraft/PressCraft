@@ -28,6 +28,8 @@ pub struct NewDocState {
     pub gutter: f64,
     pub bleed: f64,
     pub color: ColorMode,
+    /// The CMYK printing condition (a colour profile installed on the computer).
+    pub profile: Option<String>,
     pub transparent: bool,
 }
 
@@ -64,7 +66,7 @@ pub enum Dialog {
     ConfirmCloseAll,
     ConfirmQuit,
     Export(ExportState),
-    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64 },
+    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String> },
     ImageSize { w: f64, h: f64, dpi: f64, keep: bool, resample: bool, w0: f64, h0: f64 },
     CanvasSize { w: f64, h: f64, anchor: (u8, u8) },
     StepRepeat { count: u32, dx: f64, dy: f64 },
@@ -103,6 +105,7 @@ impl Dialog {
             gutter: 0.0,
             bleed: 0.0,
             color: ColorMode::Rgb,
+            profile: crate::icc::default_cmyk(),
             transparent: false,
         };
         crate::start::apply_mode(&mut st, p);
@@ -110,7 +113,16 @@ impl Dialog {
     }
     pub fn doc_setup(t: &DocTab) -> Dialog {
         let p = t.pages().get(t.page);
-        Dialog::DocSetup { unit: t.doc.unit, dpi: t.doc.dpi, w: p.map(|p| p.w).unwrap_or(595.0), h: p.map(|p| p.h).unwrap_or(842.0), facing: t.doc.facing, bleed: t.doc.bleed }
+        Dialog::DocSetup {
+            unit: t.doc.unit,
+            dpi: t.doc.dpi,
+            w: p.map(|p| p.w).unwrap_or(595.0),
+            h: p.map(|p| p.h).unwrap_or(842.0),
+            facing: t.doc.facing,
+            bleed: t.doc.bleed,
+            color: t.doc.color_mode,
+            profile: t.doc.cmyk_profile.clone().or_else(crate::icc::default_cmyk),
+        }
     }
     pub fn image_size(t: &DocTab) -> Dialog {
         let p = t.pages().get(t.page);
@@ -282,11 +294,9 @@ pub fn adj_editor(ui: &mut egui::Ui, adj: &mut Adj) -> bool {
             }
         }
         Adj::PhotoFilter { color, density } => {
-            let mut c32 = crate::theme::to_c32(*color);
             ui.horizontal(|ui| {
                 ui.label("Color");
-                if ui.color_edit_button_srgba(&mut c32).changed() {
-                    *color = crate::theme::from_c32(c32);
+                if crate::colorui::edit(ui, color) {
                     c = true;
                 }
             });
@@ -313,11 +323,9 @@ pub fn adj_editor(ui: &mut egui::Ui, adj: &mut Adj) -> bool {
         Adj::Threshold { level } => c |= slider(ui, "Umbral", level, 1.0..=255.0, "").changed(),
         Adj::GradientMap { gradient } => {
             for (i, s) in gradient.stops.iter_mut().enumerate() {
-                let mut c32 = crate::theme::to_c32(s.1);
                 ui.horizontal(|ui| {
                     ui.label(if i == 0 { "Sombras" } else { "Luces" });
-                    if ui.color_edit_button_srgba(&mut c32).changed() {
-                        s.1 = crate::theme::from_c32(c32);
+                    if crate::colorui::edit(ui, &mut s.1) {
                         c = true;
                     }
                 });

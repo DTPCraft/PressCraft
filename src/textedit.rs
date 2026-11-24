@@ -517,6 +517,27 @@ impl App {
         }
     }
 
+    /// Lets go of the fonts loaded while choosing one (each family shown on the text) that no
+    /// open document uses: they would stay in memory otherwise.
+    pub fn release_unused_fonts(&mut self, also: Option<&str>) {
+        let mut keep: std::collections::HashSet<String> = std::collections::HashSet::new();
+        keep.insert(crate::text::DEFAULT_FAMILY.to_string());
+        if let Some(f) = also {
+            keep.insert(f.to_string());
+        }
+        keep.insert(self.text_fmt.family.clone());
+        for tab in &self.docs {
+            for s in &tab.doc.stories {
+                for p in &s.paras {
+                    for r in &p.runs {
+                        keep.insert(r.fmt.family.clone());
+                    }
+                }
+            }
+        }
+        self.fonts.release_unused(&keep);
+    }
+
     pub fn format_para(&mut self, label: &str, f: &dyn Fn(&mut ParaFmt)) {
         let targets = self.target_paras();
         if targets.is_empty() {
@@ -574,7 +595,8 @@ impl App {
         }
         for id in &tab.sel {
             if let Some(Node { kind: Kind::Text(t), .. }) = tab.doc.get(*id) {
-                if let Some(p) = tab.doc.story(t.story).and_then(|s| s.paras.first()) {
+                // The first paragraph with text (an empty first line says little).
+                if let Some(p) = tab.doc.story(t.story).and_then(|s| s.paras.iter().find(|p| p.len() > 0).or(s.paras.first())) {
                     return p.fmt_at(0).clone();
                 }
             }

@@ -180,8 +180,8 @@ impl App {
                     }
                     if tool == Tool::Node {
                         sep(ui, &pal);
-                        if ui.button("Convertir en curvas").clicked() {
-                            act = Some(Action::ConvertToCurves);
+                        if ui.button("Crear contornos").clicked() {
+                            act = Some(Action::CreateOutlines);
                         }
                         if ui.button("Cerrar curva").clicked() {
                             act = Some(Action::ClosePath);
@@ -402,7 +402,9 @@ impl App {
         let stroke_r = Rect::from_min_size(rect.min + Vec2::new(size * 0.7, size * 0.25), Vec2::splat(size));
         let order = if self.color_target == ColorTarget::Fill { [(stroke_r, false), (fill_r, true)] } else { [(fill_r, true), (stroke_r, false)] };
         for (r, is_fill) in order {
-            let resp = ui.interact(r, ui.id().with(("chip", is_fill)), Sense::click()).on_hover_text(if is_fill { "Relleno" } else { "Trazo" });
+            let resp = ui.interact(r, ui.id().with(("chip", is_fill)), Sense::click_and_drag()).on_hover_text(if is_fill { "Relleno (arrástralo a un objeto para aplicarlo)" } else { "Trazo (arrástralo a un objeto para aplicarlo)" });
+            // Dragged onto any object of the canvas, it gives it this fill or stroke.
+            crate::dropstyle::source(&resp, if is_fill { crate::dropstyle::StyleDrop::Fill(self.fill.clone()) } else { crate::dropstyle::StyleDrop::Stroke(self.stroke.clone()) });
             if is_fill {
                 crate::theme::paint_chip(ui.painter(), r, &self.fill, 4.0);
             } else {
@@ -411,10 +413,7 @@ impl App {
                     ui.painter().rect_filled(r.shrink(size * 0.28), 2.0, pal.card);
                 }
             }
-            let on = (self.color_target == ColorTarget::Fill) == is_fill;
-            if on {
-                ui.painter().rect_stroke(r.expand(1.5), CornerRadius::same(5), Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
-            }
+            // The one being edited is the one in front (no border round it).
             if resp.clicked() {
                 self.color_target = if is_fill { ColorTarget::Fill } else { ColorTarget::Stroke };
                 self.show_panel(0);

@@ -645,5 +645,5 @@ pub fn paint_chip(p: &egui::Painter, r: Rect, paint: &crate::model::Paint, radiu
             }
         }
     }
-    p.rect_stroke(r, radius, Stroke::new(1.0, Color32::from_black_alpha(70)), egui::StrokeKind::Inside);
+    // No border: the chip is its colour alone (the person asked for chips without an edge).
 }

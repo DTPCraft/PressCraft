@@ -121,6 +121,7 @@ pub fn doc_from_pixmap(pm: tiny_skia::Pixmap, title: &str) -> Document {
         dpi: 72.0,
         unit: Unit::Px,
         color: ColorMode::Rgb,
+        profile: None,
         transparent: true,
     });
     let id = doc.new_id();
@@ -153,6 +154,7 @@ pub fn open_any(path: &Path) -> Result<Document, String> {
                 dpi: 72.0,
                 unit: Unit::Px,
                 color: ColorMode::Rgb,
+                profile: None,
                 transparent: false,
             });
             let mut next = doc.next_id + 1;

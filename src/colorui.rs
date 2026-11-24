@@ -1,0 +1,292 @@
+//! The colour editor, Affinity's way in Pixelmator Pro's look: a choice of colour model (RGB,
+//! CMYK, HSB or grey) and a slider for each of its channels, each track painted with the colours
+//! that channel would give, the exact value beside its name, and the opacity. It shows exactly
+//! what was typed in the model being used (30/0/0/10 in CMYK stays 30/0/0/10, not what the RGB
+//! colour it makes would give back), and it is the same in the Colour panel and in every colour
+//! window of the app.
+
+use crate::model::Rgba;
+use crate::theme::Pal;
+use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
+
+/// The colour models the sliders can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ColorModel {
+    #[default]
+    Rgb,
+    Cmyk,
+    Hsb,
+    Gray,
+}
+
+impl ColorModel {
+    pub const ALL: [(ColorModel, &'static str); 4] = [(ColorModel::Rgb, "RGB"), (ColorModel::Cmyk, "CMYK"), (ColorModel::Hsb, "HSB"), (ColorModel::Gray, "Gris")];
+    /// The model a document's colour mode calls for.
+    pub fn for_mode(m: crate::model::ColorMode) -> ColorModel {
+        match m {
+            crate::model::ColorMode::Cmyk => ColorModel::Cmyk,
+            crate::model::ColorMode::Gray => ColorModel::Gray,
+            _ => ColorModel::Rgb,
+        }
+    }
+}
+
+/// The values last typed in each model, for the colour they made: shown as they were typed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorMemo {
+    pub rgba: Rgba,
+    pub cmyk: [f32; 4],
+    pub hsb: [f32; 3],
+}
+
+fn memo_id() -> egui::Id {
+    egui::Id::new("color-memo")
+}
+
+/// The colour model chosen last (the Colour panel and every colour window share it; the app
+/// keeps it in its settings).
+pub fn current_model(ctx: &egui::Context) -> ColorModel {
+    ctx.data(|d| d.get_temp(egui::Id::new("color-model"))).unwrap_or_default()
+}
+
+pub fn set_model(ctx: &egui::Context, m: ColorModel) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("color-model"), m));
+}
+
+/// The colour's CMYK (0..1): what was typed for it, else worked out from RGB.
+pub fn cmyk_of(ctx: &egui::Context, c: Rgba) -> [f32; 4] {
+    let memo: Option<ColorMemo> = ctx.data(|d| d.get_temp(memo_id()));
+    memo.filter(|m| m.rgba == c).map(|m| m.cmyk).unwrap_or_else(|| c.to_cmyk())
+}
+
+/// The colour's hue, saturation and brightness: what was typed for it, else worked out.
+pub fn hsb_of(ctx: &egui::Context, c: Rgba) -> [f32; 3] {
+    let memo: Option<ColorMemo> = ctx.data(|d| d.get_temp(memo_id()));
+    memo.filter(|m| m.rgba == c).map(|m| m.hsb).unwrap_or_else(|| c.to_hsv())
+}
+
+fn remember(ctx: &egui::Context, rgba: Rgba, cmyk: [f32; 4], hsb: [f32; 3]) {
+    ctx.data_mut(|d| d.insert_temp(memo_id(), ColorMemo { rgba, cmyk, hsb }));
+}
+
+fn c32(c: Rgba) -> Color32 {
+    let [r, g, b, _] = c.to_u8();
+    Color32::from_rgb(r, g, b)
+}
+
+/// One channel: its name and exact value on a line, and below it a thin track painted with the
+/// colours it gives (Pixelmator's white knob on it). True when it changed.
+#[allow(clippy::too_many_arguments)]
+fn channel(ui: &mut egui::Ui, pal: &Pal, label: &str, v: &mut f32, max: f32, suffix: &str, decimals: usize, paint: impl Fn(f32) -> Color32) -> bool {
+    let width = ui.available_width();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(label).size(12.0).color(pal.ink));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut x = *v as f64;
+            let r = ui.add(egui::DragValue::new(&mut x).range(0.0..=max as f64).speed(max as f64 / 200.0).max_decimals(decimals).suffix(suffix));
+            if r.changed() {
+                *v = x as f32;
+                changed = true;
+            }
+        });
+    });
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::click_and_drag());
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 12.0, 6.0));
+    let p = ui.painter();
+    let n = 48;
+    for i in 0..n {
+        let t0 = i as f32 / n as f32;
+        let x0 = track.left() + track.width() * t0;
+        let x1 = track.left() + track.width() * (i + 1) as f32 / n as f32;
+        p.rect_filled(Rect::from_min_max(egui::pos2(x0, track.top()), egui::pos2(x1 + 0.5, track.bottom())), 0.0, paint((t0 + 0.5 / n as f32) * max));
+    }
+    p.rect_stroke(track, CornerRadius::same(3), Stroke::new(1.0, if pal.dark { Color32::from_white_alpha(30) } else { Color32::from_black_alpha(30) }), egui::StrokeKind::Outside);
+    if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+        let t = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let nv = (t * max * 10f32.powi(decimals as i32)).round() / 10f32.powi(decimals as i32);
+        if nv != *v {
+            *v = nv;
+            changed = true;
+        }
+    }
+    let kx = track.left() + track.width() * (*v / max).clamp(0.0, 1.0);
+    let knob = egui::pos2(kx, track.center().y);
+    p.circle_filled(knob + Vec2::new(0.0, 1.0), 7.0, Color32::from_black_alpha(50));
+    p.circle_filled(knob, 7.0, Color32::WHITE);
+    p.circle_stroke(knob, 7.0, Stroke::new(1.0, Color32::from_black_alpha(40)));
+    changed
+}
+
+/// The model's sliders for `c` (and its opacity); the new colour when one moved.
+pub fn sliders(ui: &mut egui::Ui, pal: &Pal, c: Rgba, model: ColorModel) -> Option<Rgba> {
+    let ctx = ui.ctx().clone();
+    let a = c.a;
+    let mut out: Option<Rgba> = None;
+    match model {
+        ColorModel::Rgb => {
+            let [r0, g0, b0, _] = c.to_u8().map(|v| v as f32);
+            let (mut r, mut g, mut b) = (r0, g0, b0);
+            let mk = |r: f32, g: f32, b: f32| Rgba::from_u8([r.round() as u8, g.round() as u8, b.round() as u8, 255]);
+            let mut ch = channel(ui, pal, "Rojo", &mut r, 255.0, "", 0, |t| c32(mk(t, g0, b0)));
+            ch |= channel(ui, pal, "Verde", &mut g, 255.0, "", 0, |t| c32(mk(r0, t, b0)));
+            ch |= channel(ui, pal, "Azul", &mut b, 255.0, "", 0, |t| c32(mk(r0, g0, t)));
+            if ch {
+                let n = mk(r, g, b).with_a(a);
+                remember(&ctx, n, n.to_cmyk(), n.to_hsv());
+                out = Some(n);
+            }
+        }
+        ColorModel::Cmyk => {
+            let k0 = cmyk_of(&ctx, c).map(|v| v * 100.0);
+            let mut v = k0;
+            let mk = |v: [f32; 4]| Rgba::from_cmyk(v.map(|x| x / 100.0));
+            let names = ["Cian", "Magenta", "Amarillo", "Negro"];
+            let mut ch = false;
+            for i in 0..4 {
+                let base = k0;
+                ch |= channel(ui, pal, names[i], &mut v[i], 100.0, " %", 1, |t| {
+                    let mut w = base;
+                    w[i] = t;
+                    c32(mk(w))
+                });
+            }
+            if ch {
+                let n = mk(v).with_a(a);
+                remember(&ctx, n, v.map(|x| x / 100.0), n.to_hsv());
+                out = Some(n);
+            }
+        }
+        ColorModel::Hsb => {
+            let [h0, s0, b0] = hsb_of(&ctx, c);
+            let (mut h, mut s, mut b) = (h0, s0 * 100.0, b0 * 100.0);
+            let mut ch = channel(ui, pal, "Tono", &mut h, 360.0, "°", 1, |t| c32(Rgba::from_hsv(t, s0.max(0.6), b0.max(0.6))));
+            ch |= channel(ui, pal, "Saturación", &mut s, 100.0, " %", 1, |t| c32(Rgba::from_hsv(h0, t / 100.0, b0)));
+            ch |= channel(ui, pal, "Brillo", &mut b, 100.0, " %", 1, |t| c32(Rgba::from_hsv(h0, s0, t / 100.0)));
+            if ch {
+                let n = Rgba::from_hsv(h, s / 100.0, b / 100.0).with_a(a);
+                remember(&ctx, n, n.to_cmyk(), [h, s / 100.0, b / 100.0]);
+                out = Some(n);
+            }
+        }
+        ColorModel::Gray => {
+            // The amount of black, as print apps give grey.
+            let g0 = (1.0 - (0.299 * c.r + 0.587 * c.g + 0.114 * c.b)) * 100.0;
+            let mut k = (g0 * 10.0).round() / 10.0;
+            if channel(ui, pal, "Negro", &mut k, 100.0, " %", 1, |t| {
+                let l = 1.0 - t / 100.0;
+                c32(Rgba { r: l, g: l, b: l, a: 1.0 })
+            }) {
+                let l = 1.0 - k / 100.0;
+                let n = Rgba { r: l, g: l, b: l, a };
+                remember(&ctx, n, [0.0, 0.0, 0.0, k / 100.0], n.to_hsv());
+                out = Some(n);
+            }
+        }
+    }
+    let base = out.unwrap_or(c);
+    let mut op = base.a * 100.0;
+    if channel(ui, pal, "Opacidad", &mut op, 100.0, " %", 0, |t| {
+        let w = 1.0 - t / 100.0;
+        let cc = base;
+        Color32::from_rgb((cc.r * (1.0 - w) * 255.0 + w * 200.0) as u8, (cc.g * (1.0 - w) * 255.0 + w * 200.0) as u8, (cc.b * (1.0 - w) * 255.0 + w * 200.0) as u8)
+    }) {
+        let n = base.with_a(op / 100.0);
+        if let Some(m) = ctx.data(|d| d.get_temp::<ColorMemo>(memo_id())).filter(|m| m.rgba.with_a(1.0) == base.with_a(1.0)) {
+            remember(&ctx, n, m.cmyk, m.hsb);
+        }
+        out = Some(n);
+    }
+    out
+}
+
+/// The whole editor: the model chosen in a capsule (its choice kept in `model`), the sliders,
+/// and the values of the other models in small type, exactly. The new colour when it changed.
+pub fn editor(ui: &mut egui::Ui, pal: &Pal, c: Rgba, model: &mut ColorModel) -> Option<Rgba> {
+    let w = ui.available_width();
+    crate::theme::segmented(ui, pal, model, &ColorModel::ALL, w);
+    ui.add_space(2.0);
+    let out = sliders(ui, pal, c, *model);
+    let now = out.unwrap_or(c);
+    let ctx = ui.ctx().clone();
+    let [cc, m, y, k] = cmyk_of(&ctx, now).map(|v| v * 100.0);
+    let [h, s, b] = hsb_of(&ctx, now);
+    let [r, g, bb, _] = now.to_u8();
+    ui.label(RichText::new(format!("#{} · R{r} G{g} B{bb} · C{cc:.1} M{m:.1} Y{y:.1} K{k:.1} · H{h:.0}° S{:.0} B{:.0}", now.to_hex(), s * 100.0, b * 100.0)).size(10.5).color(pal.muted));
+    out
+}
+
+/// The CMYK printing condition, chosen among the colour profiles installed on the computer (a
+/// document's colour setup, when it's created and later). True when it changed.
+pub fn profile_combo(ui: &mut egui::Ui, pal: &Pal, id: &str, profile: &mut Option<String>, width: f32) -> bool {
+    let list = crate::icc::cmyk();
+    if list.is_empty() {
+        ui.label(RichText::new("Ningún perfil CMYK instalado").size(12.0).color(pal.muted)).on_hover_text("Instala perfiles ICC CMYK (FOGRA, SWOP, GRACoL…) en la carpeta de perfiles de color del sistema.");
+        return false;
+    }
+    let shown = profile.clone().unwrap_or_else(|| "Sin perfil".into());
+    // The name without its bracketed details (the standard's number), cut to the field.
+    let base = match shown.find(" (") {
+        Some(i) if i > 3 => shown[..i].to_string(),
+        _ => shown.clone(),
+    };
+    let room = ((width - 28.0) / 6.6).max(8.0) as usize;
+    let short: String = if base.chars().count() > room { format!("{}…", base.chars().take(room - 1).collect::<String>()) } else { base };
+    let mut changed = false;
+    crate::theme::combo(id)
+        .width(width)
+        .height(320.0)
+        .selected_text(short)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(width.max(280.0));
+            if ui.selectable_label(profile.is_none(), "Sin perfil").clicked() && profile.is_some() {
+                *profile = None;
+                changed = true;
+            }
+            for p in &list {
+                let on = profile.as_deref() == Some(p.name.as_str());
+                if ui.selectable_label(on, &p.name).on_hover_text(p.path.display().to_string()).clicked() && !on {
+                    *profile = Some(p.name.clone());
+                    changed = true;
+                }
+            }
+        })
+        .response
+        .on_hover_text(format!("Condición de impresión: {shown}"));
+    changed
+}
+
+/// A colour button with the colour model chosen last (what every colour field of the app uses).
+pub fn edit(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
+    let pal = Pal::new(ui.visuals().dark_mode);
+    let mut model = current_model(ui.ctx());
+    let changed = button(ui, &pal, c, &mut model);
+    set_model(ui.ctx(), model);
+    changed
+}
+
+/// The same for an egui colour (sRGB with alpha).
+pub fn edit32(ui: &mut egui::Ui, c: &mut Color32) -> bool {
+    let mut rgba = crate::theme::from_c32(*c);
+    let changed = edit(ui, &mut rgba);
+    if changed {
+        *c = crate::theme::to_c32(rgba);
+    }
+    changed
+}
+
+/// A colour button that opens the editor in a pop-up (every colour window of the app).
+pub fn button(ui: &mut egui::Ui, pal: &Pal, c: &mut Rgba, model: &mut ColorModel) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+    crate::theme::paint_chip(ui.painter(), r, &crate::model::Paint::Solid(*c), 4.0);
+    let mut changed = false;
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(250.0);
+        if let Some(n) = editor(ui, pal, *c, model) {
+            *c = n;
+            changed = true;
+        }
+    });
+    changed
+}

@@ -409,6 +409,41 @@ impl App {
     }
 
     /// Right-click menu on the canvas.
+    /// The fill and stroke colours of the first selected object that has them (a shape, a text
+    /// frame, the text's own colour).
+    pub(crate) fn selection_colors(&self) -> (Option<Rgba>, Option<Rgba>) {
+        let Some(tab) = self.tab() else { return (None, None) };
+        for n in tab.selected() {
+            match &n.kind {
+                Kind::Shape(s) => return (s.fill.main_color(), s.stroke.visible().then(|| s.stroke.paint.main_color()).flatten()),
+                Kind::Text(t) => {
+                    let ink = tab.doc.story(t.story).and_then(|s| s.paras.iter().find(|p| p.len() > 0)).map(|p| p.fmt_at(0).color);
+                    return (t.fill.main_color().or(ink), t.stroke.visible().then(|| t.stroke.paint.main_color()).flatten());
+                }
+                _ => {}
+            }
+        }
+        (None, None)
+    }
+
+    /// Keeps `c` among the document's swatches (named by its values), unless it's there already.
+    pub(crate) fn add_color_to_swatches(&mut self, c: Rgba, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        if tab.doc.swatches.iter().any(|s| s.color == c) {
+            self.notify("Ese color ya está en las muestras.", now);
+            return;
+        }
+        let cmyk = tab.doc.color_mode == ColorMode::Cmyk;
+        let name = if cmyk {
+            let [cc, m, y, k] = c.to_cmyk();
+            format!("C{:.0} M{:.0} Y{:.0} K{:.0}", cc * 100.0, m * 100.0, y * 100.0, k * 100.0)
+        } else {
+            c.to_hex()
+        };
+        self.edit("Añadir a las muestras", |t| t.doc.swatches.push(Swatch { name: name.clone(), color: c, cmyk }));
+        self.notify(format!("«{name}» se añadió a las muestras."), now);
+    }
+
     pub fn canvas_menu(&mut self, ui: &mut egui::Ui) {
         use Action as A;
         let a = |l: &str, act: A| MItem::Act { label: l.into(), act, key: None, checked: None, enabled: true };
@@ -425,7 +460,23 @@ impl App {
             items.extend([a("Cortar", A::Cut), a("Copiar", A::Copy), a("Pegar", A::Paste), a("Duplicar", A::Duplicate), a("Borrar", A::Delete), MItem::Sep]);
             items.push(sub("Organizar", vec![a("Traer al frente", A::Arrange(2)), a("Hacia delante", A::Arrange(1)), a("Hacia atrás", A::Arrange(-1)), a("Enviar detrás", A::Arrange(-2))]));
             items.push(sub("Alinear", vec![a("Izquierda", A::AlignObjects(AlignTo::Left)), a("Centro horizontal", A::AlignObjects(AlignTo::HCenter)), a("Derecha", A::AlignObjects(AlignTo::Right)), a("Arriba", A::AlignObjects(AlignTo::Top)), a("Centro vertical", A::AlignObjects(AlignTo::VCenter)), a("Abajo", A::AlignObjects(AlignTo::Bottom))]));
-            items.extend([a("Agrupar", A::Group), a("Desagrupar", A::Ungroup), a("Bloquear", A::Lock), a("Ocultar", A::Hide), MItem::Sep, a("Convertir en curvas", A::ConvertToCurves)]);
+            items.extend([a("Agrupar", A::Group), a("Desagrupar", A::Ungroup), a("Bloquear", A::Lock), a("Ocultar", A::Hide), MItem::Sep]);
+            // Shapes and text become outlines to edit node by node (one command for both).
+            if shapes >= 1 || has_text {
+                items.push(a("Crear contornos", A::CreateOutlines));
+            }
+            // The colours the object wears, kept as swatches.
+            let (fill, stroke) = self.selection_colors();
+            if fill.is_some() || stroke.is_some() {
+                let mut add = vec![];
+                if let Some(c) = fill {
+                    add.push(a(&format!("Color de relleno ({})", c.to_hex()), A::AddColorToSwatches(c)));
+                }
+                if let Some(c) = stroke {
+                    add.push(a(&format!("Color del trazo ({})", c.to_hex()), A::AddColorToSwatches(c)));
+                }
+                items.push(sub("Añadir a las muestras", add));
+            }
             // Keep the shape in one of the person's libraries (Pixelmator's «Añadir a las formas»).
             if shapes >= 1 {
                 let mut libs: Vec<MItem> = self.settings.shape_libs.iter().enumerate().map(|(i, l)| a(&l.name, A::AddToShapes(Some(i)))).collect();
@@ -447,7 +498,6 @@ impl App {
             }
             if has_text {
                 items.push(a("Opciones de marco de texto…", A::TextFrameOptions));
-                items.push(a("Crear contornos", A::CreateOutlines));
             }
             items.push(sub("Ajuste de texto", vec![a("Sin ajuste", A::Wrap(WrapMode::None)), a("Cuadro delimitador", A::Wrap(WrapMode::Box)), a("Saltar objeto", A::Wrap(WrapMode::Jump))]));
             items.push(sub("Efectos", vec![a("Sombra paralela", A::DropShadow), a("Resplandor exterior", A::OuterGlow), a("Borrar efectos", A::ClearEffects)]));

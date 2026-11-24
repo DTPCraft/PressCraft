@@ -113,6 +113,18 @@ impl Vec2D {
 
 /// Applies a node operation to node `i` of subpath `s` (all nodes for the type changes when `i`
 /// is None). Returns the node to keep selected.
+/// The type a double click turns a node into, round the three: cúspide → simétrico →
+/// suavizado → cúspide (a connector counts as suavizado).
+pub fn next_node_type(nd: &PNode) -> NodeOp {
+    if !nd.smooth {
+        NodeOp::Symmetric
+    } else if nd.sym && !nd.connector {
+        NodeOp::Smooth
+    } else {
+        NodeOp::Cusp
+    }
+}
+
 pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Option<usize> {
     let sub = path.subs.get_mut(s)?;
     let n = sub.nodes.len();
@@ -125,6 +137,8 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
         let next = if k + 1 < len { Some(sub.nodes[k + 1].p) } else if sub.closed { Some(sub.nodes[0].p) } else { None };
         let nd = &mut sub.nodes[k];
         let p = v(nd.p);
+        // A type chosen in the palette (or by a double click) replaces a connector.
+        nd.connector = false;
         match op {
             NodeOp::Cusp => {
                 nd.smooth = false;
@@ -172,6 +186,30 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
             if op == NodeOp::ToLine {
                 sub.nodes[k].cout = a.arr();
                 sub.nodes[j].cin = b.arr();
+                // Where a curve meets the new straight stretch, its node becomes a connector:
+                // the curve's handle turns to the line's direction (keeping its length), so the
+                // curve runs into the line smoothly; the handle towards the line stays hidden.
+                let dir = b.sub(a);
+                if dir.len() > 1e-9 {
+                    let d = dir.norm();
+                    let (has_prev, has_next) = (k > 0 || sub.closed, j + 1 < n || sub.closed);
+                    let nk = &mut sub.nodes[k];
+                    let lin = a.sub(v(nk.cin)).len();
+                    if has_prev && lin > 1e-9 {
+                        nk.cin = a.sub(d.mul(lin)).arr();
+                        nk.connector = true;
+                        nk.smooth = true;
+                        nk.sym = false;
+                    }
+                    let nj = &mut sub.nodes[j];
+                    let lout = v(nj.cout).sub(b).len();
+                    if has_next && lout > 1e-9 {
+                        nj.cout = b.add(d.mul(lout)).arr();
+                        nj.connector = true;
+                        nj.smooth = true;
+                        nj.sym = false;
+                    }
+                }
             } else {
                 let d = b.sub(a).mul(1.0 / 3.0);
                 sub.nodes[k].cout = a.add(d).arr();
@@ -189,7 +227,7 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
             let m = mid(r0, r1);
             sub.nodes[k].cout = q0.arr();
             sub.nodes[j].cin = q2.arr();
-            let node = PNode { p: m.arr(), cin: r0.arr(), cout: r1.arr(), smooth: true, sym: false };
+            let node = PNode { p: m.arr(), cin: r0.arr(), cout: r1.arr(), smooth: true, sym: false, connector: false };
             let at = k + 1;
             sub.nodes.insert(at, node);
             Some(at)
@@ -306,20 +344,176 @@ fn convert(p: &Paint, kind: usize) -> Paint {
     }
 }
 
+/// A colour button: it opens the colour editor (colorui.rs) with the colour model chosen last.
 fn color_button(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
-    let mut c32 = crate::theme::to_c32(*c);
-    let r = ui.color_edit_button_srgba(&mut c32);
-    if r.changed() {
-        *c = crate::theme::from_c32(c32);
-        true
-    } else {
-        false
+    crate::colorui::edit(ui, c)
+}
+
+/// Which of an object's fills and strokes the Appearance card edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookPick {
+    /// Its own fill.
+    Fill,
+    /// Its own stroke.
+    Stroke,
+    /// One of the fills and strokes added over them.
+    Extra(usize),
+}
+
+/// What a fill is, in words (Uniforme, Lineal...).
+fn paint_name(p: &Paint) -> &'static str {
+    FILL_KINDS[fill_kind(p)]
+}
+
+/// A stroke's chip: its paint as a ring, as thick as the stroke (within reason).
+fn stroke_chip(p: &egui::Painter, r: egui::Rect, st: &StrokeStyle, bg: egui::Color32) {
+    crate::theme::paint_chip(p, r, &st.paint, 4.0);
+    if !st.paint.is_none() {
+        let t = (st.width as f32).clamp(1.5, 5.0);
+        p.rect_filled(r.shrink(t), 2.0, bg);
     }
 }
 
 impl App {
+    /// The extra fill (or stroke) chosen in Appearance, when it is one of the first selected
+    /// object's: (object, entry, what it is).
+    fn look_target(&self, fill: bool) -> Option<(u64, usize, Appearance)> {
+        let (id, LookPick::Extra(k)) = self.look_sel? else { return None };
+        let n = self.tab()?.first_selected()?;
+        if n.id != id {
+            return None;
+        }
+        let a = n.appearance.get(k)?;
+        (a.is_fill() == fill).then(|| (id, k, a.clone()))
+    }
+
+    /// The row Appearance shows chosen for the first selected object (its own fill by default).
+    fn look_pick(&self, n: &Node) -> LookPick {
+        match self.look_sel {
+            Some((id, LookPick::Extra(k))) if id == n.id && k < n.appearance.len() => LookPick::Extra(k),
+            Some((id, p @ (LookPick::Fill | LookPick::Stroke))) if id == n.id => p,
+            _ => LookPick::Fill,
+        }
+    }
+
+    /// Affinity's Appearance in Pixelmator's look: the object's fills and strokes, the last one
+    /// added first (it is drawn on top), its own stroke and fill at the end; a click chooses the
+    /// one to edit below, ＋ adds a fill or a stroke over the others.
+    pub(crate) fn panel_appearance(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let Some(n) = self.tab().and_then(|t| t.first_selected().cloned()) else { return };
+        let (fill, stroke) = match &n.kind {
+            Kind::Shape(s) => (s.fill.clone(), s.stroke.clone()),
+            Kind::Text(t) => (t.fill.clone(), t.stroke.clone()),
+            _ => {
+                ui.label(RichText::new("Este objeto no tiene relleno ni trazo.").color(pal.muted));
+                return;
+            }
+        };
+        let text = matches!(n.kind, Kind::Text(_));
+        let pick = self.look_pick(&n);
+        let mut chosen = pick;
+        let mut remove: Option<usize> = None;
+        let mut add: Option<Appearance> = None;
+        let bg = if pal.dark { egui::Color32::from_gray(38) } else { egui::Color32::from_gray(246) };
+        let mut row = |ui: &mut egui::Ui, which: LookPick, title: String, detail: String, chip: &dyn Fn(&egui::Painter, egui::Rect)| -> egui::Response {
+            let w = ui.available_width();
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click_and_drag());
+            let on = chosen == which;
+            if on {
+                ui.painter().rect_filled(r, 6.0, pal.sel);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, 6.0, pal.hover);
+            }
+            let cr = egui::Rect::from_min_size(egui::pos2(r.left() + 6.0, r.center().y - 8.0), Vec2::new(26.0, 16.0));
+            chip(ui.painter(), cr);
+            ui.painter().text(egui::pos2(cr.right() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, title, crate::theme::semibold(12.0), pal.ink);
+            ui.painter().text(egui::pos2(r.right() - if matches!(which, LookPick::Extra(_)) { 30.0 } else { 8.0 }, r.center().y), egui::Align2::RIGHT_CENTER, detail, egui::FontId::proportional(11.0), pal.muted);
+            if resp.clicked() {
+                chosen = which;
+            }
+            resp
+        };
+        for k in (0..n.appearance.len()).rev() {
+            let a = n.appearance[k].clone();
+            let (title, detail) = match &a {
+                Appearance::Fill(p) => ("Relleno".to_string(), paint_name(p).to_string()),
+                Appearance::Stroke(s) => ("Trazo".to_string(), format!("{:.1} pt", s.width)),
+            };
+            let resp = row(ui, LookPick::Extra(k), title, detail, &|p, r| match &a {
+                Appearance::Fill(pt) => crate::theme::paint_chip(p, r, pt, 4.0),
+                Appearance::Stroke(s) => stroke_chip(p, r, s, bg),
+            });
+            // Each fill and stroke can be dragged onto another object.
+            crate::dropstyle::source(&resp, match &a {
+                Appearance::Fill(pt) => crate::dropstyle::StyleDrop::Fill(pt.clone()),
+                Appearance::Stroke(s) => crate::dropstyle::StyleDrop::Stroke(s.clone()),
+            });
+            let del = egui::Rect::from_center_size(egui::pos2(resp.rect.right() - 15.0, resp.rect.center().y), Vec2::splat(20.0));
+            let dr = ui.interact(del, ui.id().with(("look-del", k)), egui::Sense::click()).on_hover_text("Quitar");
+            crate::icons::paint(ui, "trash-2", del.shrink(3.0), if dr.hovered() { pal.ink } else { pal.muted });
+            if dr.clicked() {
+                remove = Some(k);
+            }
+        }
+        let own = if text { "Trazo del marco" } else { "Trazo" };
+        let sr = row(ui, LookPick::Stroke, own.to_string(), if stroke.visible() { format!("{:.1} pt", stroke.width) } else { "Ninguno".into() }, &|p, r| stroke_chip(p, r, &stroke, bg));
+        crate::dropstyle::source(&sr, crate::dropstyle::StyleDrop::Stroke(stroke.clone()));
+        let fr = row(ui, LookPick::Fill, if text { "Fondo del marco".into() } else { "Relleno".into() }, paint_name(&fill).to_string(), &|p, r| crate::theme::paint_chip(p, r, &fill, 4.0));
+        crate::dropstyle::source(&fr, crate::dropstyle::StyleDrop::Fill(fill.clone()));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("+ Relleno").on_hover_text(if text { "Añadir un relleno a las letras" } else { "Añadir un relleno encima de los demás" }).clicked() {
+                add = Some(Appearance::Fill(Paint::Solid(Rgba::hex(0x7B5CFF).with_a(0.45))));
+            }
+            if ui.button("+ Trazo").on_hover_text(if text { "Añadir un trazo a las letras" } else { "Añadir un trazo encima de los demás" }).clicked() {
+                add = Some(Appearance::Stroke(StrokeStyle { paint: Paint::Solid(Rgba::hex(0xFF9F0A)), width: if text { 1.0 } else { 2.0 }, ..stroke.clone() }));
+            }
+        });
+        let id = n.id;
+        if let Some(a) = add {
+            let k = n.appearance.len();
+            self.edit(if a.is_fill() { "Añadir relleno" } else { "Añadir trazo" }, |t| {
+                if let Some(nd) = t.doc.get_mut(id) {
+                    nd.appearance.push(a);
+                }
+            });
+            chosen = LookPick::Extra(k);
+        }
+        if let Some(k) = remove {
+            self.edit("Quitar de la apariencia", |t| {
+                if let Some(nd) = t.doc.get_mut(id) {
+                    if k < nd.appearance.len() {
+                        nd.appearance.remove(k);
+                    }
+                }
+            });
+            chosen = match chosen {
+                LookPick::Extra(j) if j == k => LookPick::Fill,
+                LookPick::Extra(j) if j > k => LookPick::Extra(j - 1),
+                c => c,
+            };
+        }
+        self.look_sel = Some((id, chosen));
+        // The chosen fill or stroke, edited here.
+        ui.add_space(6.0);
+        let is_fill = match chosen {
+            LookPick::Fill => true,
+            LookPick::Stroke => false,
+            LookPick::Extra(k) => self.tab().and_then(|t| t.doc.get(id)).and_then(|nd| nd.appearance.get(k).map(|a| a.is_fill())).unwrap_or(true),
+        };
+        if is_fill {
+            self.panel_fill(ui);
+        } else {
+            self.panel_outline(ui);
+        }
+    }
+
     /// The fill being edited: the first selected shape's (or text frame's), or the default.
     fn current_fill(&self) -> (Vec<u64>, Paint) {
+        if let Some((id, _, Appearance::Fill(p))) = self.look_target(true) {
+            return (vec![id], p);
+        }
         let Some(tab) = self.tab() else { return (vec![], self.fill.clone()) };
         let ids: Vec<u64> = tab.selected().iter().filter(|n| matches!(n.kind, Kind::Shape(_) | Kind::Text(_))).map(|n| n.id).collect();
         let p = tab.first_selected().and_then(|n| match &n.kind {
@@ -331,6 +525,14 @@ impl App {
     }
 
     fn set_fill(&mut self, ids: &[u64], p: Paint) {
+        if let Some((id, k, _)) = self.look_target(true) {
+            self.live_edit("Relleno", |t| {
+                if let Some(a) = t.doc.get_mut(id).and_then(|n| n.appearance.get_mut(k)) {
+                    *a = Appearance::Fill(p.clone());
+                }
+            });
+            return;
+        }
         self.fill = p.clone();
         if ids.is_empty() {
             return;
@@ -487,7 +689,7 @@ impl App {
                         g.stops.remove(i);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("＋ Color").clicked() {
+                        if ui.button("+ Color").clicked() {
                             let c = g.color_at(0.5);
                             g.stops.push((0.5, c));
                         }
@@ -508,6 +710,9 @@ impl App {
     }
 
     fn current_stroke(&self) -> (Vec<u64>, StrokeStyle) {
+        if let Some((id, _, Appearance::Stroke(s))) = self.look_target(false) {
+            return (vec![id], s);
+        }
         let Some(tab) = self.tab() else { return (vec![], self.stroke.clone()) };
         let ids: Vec<u64> = tab.selected().iter().filter(|n| matches!(n.kind, Kind::Shape(_) | Kind::Text(_))).map(|n| n.id).collect();
         let s = tab.first_selected().and_then(|n| match &n.kind {
@@ -759,6 +964,14 @@ impl App {
             });
         }
         if st != st0 {
+            if let Some((id, k, _)) = self.look_target(false) {
+                self.live_edit("Contorno", |t| {
+                    if let Some(a) = t.doc.get_mut(id).and_then(|n| n.appearance.get_mut(k)) {
+                        *a = Appearance::Stroke(st.clone());
+                    }
+                });
+                return;
+            }
             self.stroke = st.clone();
             if !ids.is_empty() {
                 self.live_edit("Contorno", |t| {
@@ -783,95 +996,127 @@ impl App {
             return;
         };
         let mut n = n0.clone();
-        crate::theme::section_title(ui, &pal, "Transparencia");
+        // The draggable effects, and the effects turned on last first (kept in place while the
+        // pointer is down, so no control moves under it).
         ui.horizontal(|ui| {
-            ui.label("Opacidad");
-            let mut o = n.opacity * 100.0;
-            if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
-                n.opacity = o / 100.0;
-            }
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), egui::Sense::drag());
+            ui.painter().rect_filled(r, 5.0, pal.accent_soft);
+            crate::icons::paint(ui, "sparkles", egui::Rect::from_center_size(r.center(), Vec2::splat(14.0)), pal.accent);
+            crate::dropstyle::source(&resp, crate::dropstyle::StyleDrop::Effects(Box::new((n.effects.clone(), n.vfx.fade.clone(), n.vfx.extrude.clone()))));
+            resp.on_hover_text("Arrastra los efectos a otro objeto");
+            ui.label(RichText::new("Arrastra para copiar los efectos a otro objeto.").size(11.0).color(pal.muted));
         });
-        let mut kind = match &n.vfx.fade {
-            None => 0,
-            Some(f) if f.radial => 2,
-            Some(_) => 1,
-        };
-        let k0 = kind;
-        crate::theme::segmented(ui, &pal, &mut kind, &[(0, "Uniforme"), (1, "Lineal"), (2, "Radial")], ui.available_width().min(240.0));
-        if kind != k0 {
-            n.vfx.fade = match kind {
-                0 => None,
-                k => Some(Fade { radial: k == 2, start: if k == 2 { [0.5, 0.5] } else { [0.0, 0.5] }, ..Fade::default() }),
-            };
-        }
-        if let Some(f) = &mut n.vfx.fade {
-            ui.horizontal(|ui| {
-                for (l, val) in [("Desde", &mut f.from), ("Hasta", &mut f.to)] {
-                    ui.label(l);
-                    let mut t = *val * 100.0;
-                    if ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).suffix(" %")).changed() {
-                        *val = t / 100.0;
+        let key = ui.id().with(("vfx-order", n.id));
+        let down = ui.input(|i| i.pointer.any_down());
+        let kept: Option<Vec<u8>> = if down { ui.data(|d| d.get_temp(key)) } else { None };
+        let keys = kept.unwrap_or_else(|| n.effects.listed(&[10, 0, 11, 12], n.opacity, &n.vfx));
+        ui.data_mut(|d| d.insert_temp(key, keys.clone()));
+        for k in keys {
+            match k {
+                10 => {
+                crate::theme::section_title(ui, &pal, "Transparencia");
+                ui.horizontal(|ui| {
+                    ui.label("Opacidad");
+                    let mut o = n.opacity * 100.0;
+                    if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                        n.opacity = o / 100.0;
                     }
+                });
+                let mut kind = match &n.vfx.fade {
+                    None => 0,
+                    Some(f) if f.radial => 2,
+                    Some(_) => 1,
+                };
+                let k0 = kind;
+                crate::theme::segmented(ui, &pal, &mut kind, &[(0, "Uniforme"), (1, "Lineal"), (2, "Radial")], ui.available_width().min(240.0));
+                if kind != k0 {
+                    n.vfx.fade = match kind {
+                        0 => None,
+                        k => Some(Fade { radial: k == 2, start: if k == 2 { [0.5, 0.5] } else { [0.0, 0.5] }, ..Fade::default() }),
+                    };
                 }
-            });
-        }
-        crate::theme::section_title(ui, &pal, "Sombra");
-        ui.horizontal(|ui| {
-            let s = &mut n.effects.drop_shadow;
-            ui.checkbox(&mut s.on, "");
-            color_button(ui, &mut s.color);
-            ui.add(egui::DragValue::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt"));
-        });
-        ui.horizontal(|ui| {
-            let s = &mut n.effects.drop_shadow;
-            ui.add(egui::DragValue::new(&mut s.dx).range(-500.0..=500.0).prefix("X ").suffix(" pt"));
-            ui.add(egui::DragValue::new(&mut s.dy).range(-500.0..=500.0).prefix("Y ").suffix(" pt"));
-            let mut o = s.opacity * 100.0;
-            if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
-                s.opacity = o / 100.0;
-            }
-        });
-        crate::theme::section_title(ui, &pal, "Extrusión");
-        let mut ex = n.vfx.extrude.is_some();
-        if ui.checkbox(&mut ex, "Extruir").changed() {
-            n.vfx.extrude = ex.then(Extrude::default);
-        }
-        if let Some(e) = &mut n.vfx.extrude {
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut e.depth).range(0.0..=1000.0).prefix("Prof. ").suffix(" pt"));
-                ui.add(egui::DragValue::new(&mut e.angle).range(-180.0..=180.0).suffix("°"));
-                color_button(ui, &mut e.color);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Sombreado");
-                let mut s = e.shade * 100.0;
-                if ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix(" %")).changed() {
-                    e.shade = s / 100.0;
+                if let Some(f) = &mut n.vfx.fade {
+                    ui.horizontal(|ui| {
+                        for (l, val) in [("Desde", &mut f.from), ("Hasta", &mut f.to)] {
+                            ui.label(l);
+                            let mut t = *val * 100.0;
+                            if ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).suffix(" %")).changed() {
+                                *val = t / 100.0;
+                            }
+                        }
+                    });
                 }
-            });
-        }
-        crate::theme::section_title(ui, &pal, "Envoltura y perspectiva");
-        ui.horizontal_wrapped(|ui| {
-            let presets: [(&str, [[f64; 2]; 8]); 5] = [
-                ("Arco", [[0.0, 0.0], [0.5, -0.25], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 0.75], [0.0, 1.0], [0.0, 0.5]]),
-                ("Abultar", [[0.0, 0.0], [0.5, -0.2], [1.0, 0.0], [1.2, 0.5], [1.0, 1.0], [0.5, 1.2], [0.0, 1.0], [-0.2, 0.5]]),
-                ("Pellizcar", [[0.0, 0.0], [0.5, 0.2], [1.0, 0.0], [0.8, 0.5], [1.0, 1.0], [0.5, 0.8], [0.0, 1.0], [0.2, 0.5]]),
-                ("Bandera", [[0.0, 0.0], [0.5, 0.15], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 1.15], [0.0, 1.0], [0.0, 0.5]]),
-                ("Embudo", [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [0.85, 0.5], [0.7, 1.0], [0.5, 1.0], [0.3, 1.0], [0.15, 0.5]]),
-            ];
-            for (name, e) in presets {
-                if ui.button(name).clicked() {
-                    n.vfx.envelope = Some(e);
+                }
+                0 => {
+                crate::theme::section_title(ui, &pal, "Sombra");
+                ui.horizontal(|ui| {
+                    let s = &mut n.effects.drop_shadow;
+                    ui.checkbox(&mut s.on, "");
+                    color_button(ui, &mut s.color);
+                    ui.add(egui::DragValue::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt"));
+                });
+                ui.horizontal(|ui| {
+                    let s = &mut n.effects.drop_shadow;
+                    ui.add(egui::DragValue::new(&mut s.dx).range(-500.0..=500.0).prefix("X ").suffix(" pt"));
+                    ui.add(egui::DragValue::new(&mut s.dy).range(-500.0..=500.0).prefix("Y ").suffix(" pt"));
+                    let mut o = s.opacity * 100.0;
+                    if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                        s.opacity = o / 100.0;
+                    }
+                });
+                }
+                11 => {
+                crate::theme::section_title(ui, &pal, "Extrusión");
+                let mut ex = n.vfx.extrude.is_some();
+                if ui.checkbox(&mut ex, "Extruir").changed() {
+                    n.vfx.extrude = ex.then(Extrude::default);
+                }
+                if let Some(e) = &mut n.vfx.extrude {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut e.depth).range(0.0..=1000.0).prefix("Prof. ").suffix(" pt"));
+                        ui.add(egui::DragValue::new(&mut e.angle).range(-180.0..=180.0).suffix("°"));
+                        color_button(ui, &mut e.color);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Sombreado");
+                        let mut s = e.shade * 100.0;
+                        if ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix(" %")).changed() {
+                            e.shade = s / 100.0;
+                        }
+                    });
+                }
+                }
+                _ => {
+                crate::theme::section_title(ui, &pal, "Envoltura y perspectiva");
+                ui.horizontal_wrapped(|ui| {
+                    let presets: [(&str, [[f64; 2]; 8]); 5] = [
+                        ("Arco", [[0.0, 0.0], [0.5, -0.25], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 0.75], [0.0, 1.0], [0.0, 0.5]]),
+                        ("Abultar", [[0.0, 0.0], [0.5, -0.2], [1.0, 0.0], [1.2, 0.5], [1.0, 1.0], [0.5, 1.2], [0.0, 1.0], [-0.2, 0.5]]),
+                        ("Pellizcar", [[0.0, 0.0], [0.5, 0.2], [1.0, 0.0], [0.8, 0.5], [1.0, 1.0], [0.5, 0.8], [0.0, 1.0], [0.2, 0.5]]),
+                        ("Bandera", [[0.0, 0.0], [0.5, 0.15], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 1.15], [0.0, 1.0], [0.0, 0.5]]),
+                        ("Embudo", [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [0.85, 0.5], [0.7, 1.0], [0.5, 1.0], [0.3, 1.0], [0.15, 0.5]]),
+                    ];
+                    for (name, e) in presets {
+                        if ui.button(name).clicked() {
+                            n.vfx.envelope = Some(e);
+                        }
+                    }
+                    if ui.button("Perspectiva").on_hover_text("Estrecha el lado superior; luego ajusta las esquinas con la herramienta Perspectiva").clicked() {
+                        n.vfx.perspective = Some([[0.15, 0.0], [0.85, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+                    }
+                    if ui.add_enabled(n.vfx.warps(), egui::Button::new("Quitar")).clicked() {
+                        n.vfx.envelope = None;
+                        n.vfx.perspective = None;
+                    }
+                });
                 }
             }
-            if ui.button("Perspectiva").on_hover_text("Estrecha el lado superior; luego ajusta las esquinas con la herramienta Perspectiva").clicked() {
-                n.vfx.perspective = Some([[0.15, 0.0], [0.85, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-            }
-            if ui.add_enabled(n.vfx.warps(), egui::Button::new("Quitar")).clicked() {
-                n.vfx.envelope = None;
-                n.vfx.perspective = None;
-            }
-        });
+        }
+        if n != n0 {
+            let (before, op0, vfx0) = (n0.effects.clone(), n0.opacity, n0.vfx.clone());
+            let (op, vfx) = (n.opacity, n.vfx.clone());
+            n.effects.note_changes((&before, op0, &vfx0), (op, &vfx));
+        }
         if n != n0 {
             let id = n.id;
             self.live_edit("Efectos", |t| crate::tools::replace_node(&mut t.doc, id, n));
@@ -944,9 +1189,9 @@ impl App {
                 }
             });
         }
-        if ui.add_sized(Vec2::new(ui.available_width(), 24.0), egui::Button::new("Convertir en curvas para editar sus nodos")).clicked() {
+        if ui.add_sized(Vec2::new(ui.available_width(), 24.0), egui::Button::new("Crear contornos para editar sus nodos")).clicked() {
             let ctx = ui.ctx().clone();
-            self.action(crate::menus::Action::ConvertToCurves, &ctx);
+            self.action(crate::menus::Action::CreateOutlines, &ctx);
         }
     }
 
@@ -965,10 +1210,10 @@ impl App {
         }
         let path_id = tab.selected().iter().find(|n| matches!(&n.kind, Kind::Shape(s) if matches!(s.geom, Geom::Path(_)))).map(|n| n.id);
         let Some(id) = path_id else {
-            ui.label(RichText::new("Elige una curva para editar sus nodos. Las formas se convierten en curvas con «Convertir en curvas».").color(pal.muted));
-            if ui.button("Convertir en curvas").clicked() {
+            ui.label(RichText::new("Elige una curva para editar sus nodos. Las formas y el texto pasan a curvas con «Crear contornos».").color(pal.muted));
+            if ui.button("Crear contornos").clicked() {
                 let ctx = ui.ctx().clone();
-                self.action(crate::menus::Action::ConvertToCurves, &ctx);
+                self.action(crate::menus::Action::CreateOutlines, &ctx);
             }
             return;
         };
@@ -1188,12 +1433,10 @@ impl App {
             // The paper: its colour, or none (transparent).
             ui.horizontal(|ui| {
                 let mut clear = pg.bg.is_none();
-                let c = pg.bg.unwrap_or(Rgba::WHITE);
-                let mut col = egui::Color32::from_rgba_unmultiplied((c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8, 255);
+                let mut c = pg.bg.unwrap_or(Rgba::WHITE);
                 let mut new_bg = None;
-                if ui.color_edit_button_srgba(&mut col).changed() {
-                    let [r, g, b, _] = col.to_srgba_unmultiplied();
-                    new_bg = Some(Some(Rgba::rgb(r, g, b)));
+                if color_button(ui, &mut c) {
+                    new_bg = Some(Some(c.with_a(1.0)));
                 }
                 ui.label("Papel");
                 if ui.checkbox(&mut clear, "Transparente").changed() {
@@ -1310,9 +1553,9 @@ impl App {
         let mut look = look0;
         let color = |ui: &mut egui::Ui, label: &str, c: &mut [u8; 4]| {
             ui.horizontal(|ui| {
-                let mut col = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
-                if ui.color_edit_button_srgba(&mut col).changed() {
-                    *c = col.to_srgba_unmultiplied();
+                let mut col = Rgba::from_u8(*c);
+                if color_button(ui, &mut col) {
+                    *c = col.to_u8();
                 }
                 ui.label(label);
             });
@@ -1455,7 +1698,7 @@ impl App {
             Tool::Table if table.is_some() => {
                 section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
             }
-            _ if matches!(tool, Tool::ArtText | Tool::FrameText) || editing_text || (tool == Tool::Move && text_sel) => {
+            _ if matches!(tool, Tool::ArtText | Tool::FrameText) || editing_text => {
                 section(ui, &pal, "Carácter", None, |ui| self.panel_character(ui));
                 section(ui, &pal, "Párrafo", None, |ui| self.panel_paragraph(ui));
             }
@@ -1487,8 +1730,14 @@ impl App {
                         });
                     });
                 }
-                fold_section(ui, &pal, "prop-fill", "Relleno", false, |ui| self.panel_fill(ui));
-                fold_section(ui, &pal, "prop-outline", "Contorno", false, |ui| self.panel_outline(ui));
+                // A text is an object too: its letters below, then its look like any other.
+                if text_sel {
+                    fold_section(ui, &pal, "prop-char", "Carácter", true, |ui| self.panel_character(ui));
+                    fold_section(ui, &pal, "prop-para", "Párrafo", false, |ui| self.panel_paragraph(ui));
+                }
+                if sel.first().is_some_and(|n| matches!(n.kind, Kind::Shape(_) | Kind::Text(_))) {
+                    section(ui, &pal, "Apariencia", None, |ui| self.panel_appearance(ui));
+                }
                 fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
             t if crate::tools::is_form_tool(t) => self.forms_options(ui),

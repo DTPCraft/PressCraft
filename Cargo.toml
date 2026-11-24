@@ -64,6 +64,10 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
 
+[target.'cfg(windows)'.dependencies]
+# Printing on Windows: the printers (winspool) and the job sent to the chosen one's queue (GDI).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_Xps"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The window library eframe uses (same version), for opening without taking focus (--screenshot).
 winit = { version = "0.30", default-features = false }

@@ -273,19 +273,26 @@ impl App {
         if let Some(nc) = hsv_picker(ui, &pal, c) {
             self.set_edit_color(nc);
         }
+        // The colour model's sliders, Affinity's way (RGB, CMYK, HSB or grey: the one chosen
+        // last, at first the document's own), exact as typed.
+        let c = self.edit_color();
+        let doc_model = self.tab().map(|t| crate::colorui::ColorModel::for_mode(t.doc.color_mode)).unwrap_or_default();
+        let mut model = self.settings.color_model.unwrap_or(doc_model);
+        if let Some(nc) = crate::colorui::editor(ui, &pal, c, &mut model) {
+            self.set_edit_color(nc);
+        }
+        if Some(model) != self.settings.color_model && (self.settings.color_model.is_some() || model != doc_model) {
+            self.settings.color_model = Some(model);
+            self.settings.save();
+        }
+        crate::colorui::set_model(ui.ctx(), model);
         let c = self.edit_color();
         ui.horizontal(|ui| {
-            let [mut r, mut g, mut b, _] = c.to_u8().map(|v| v as i32);
-            let mut changed = false;
-            for (label, v) in [("R", &mut r), ("G", &mut g), ("B", &mut b)] {
-                ui.label(RichText::new(label).size(11.5).color(pal.muted));
-                changed |= ui.add(egui::DragValue::new(v).range(0..=255).speed(1.0)).changed();
-            }
-            if changed {
-                self.set_edit_color(Rgba::from_u8([r as u8, g as u8, b as u8, (c.a * 255.0) as u8]));
-            }
-        });
-        ui.horizontal(|ui| {
+            // The colour itself, to drag onto any object.
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(30.0, 18.0), Sense::drag());
+            crate::theme::paint_chip(ui.painter(), cr, &Paint::Solid(c), 4.0);
+            crate::dropstyle::source(&cresp, crate::dropstyle::StyleDrop::Color(c));
+            cresp.on_hover_text("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo");
             ui.label(RichText::new("Hex").size(11.5).color(pal.muted));
             let key = ui.id().with("hex");
             let mut s = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.to_hex());
@@ -300,8 +307,6 @@ impl App {
             } else {
                 ui.data_mut(|d| d.remove::<String>(key));
             }
-            let [cy, m, y, k] = c.to_cmyk();
-            ui.label(RichText::new(format!("C{:.0} M{:.0} Y{:.0} K{:.0}", cy * 100.0, m * 100.0, y * 100.0, k * 100.0)).size(11.0).color(pal.muted));
         });
     }
 
@@ -317,8 +322,13 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (k, s) in row.1.iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click_and_drag());
                     let paint = if s.color.a == 0.0 { Paint::None } else { Paint::Solid(s.color) };
+                    // Dragged onto an object: its fill (on its edge or with ⌥, its stroke).
+                    crate::dropstyle::source(&resp, match &paint {
+                        Paint::Solid(c) => crate::dropstyle::StyleDrop::Color(*c),
+                        p => crate::dropstyle::StyleDrop::Fill(p.clone()),
+                    });
                     crate::theme::paint_chip(ui.painter(), r, &paint, 4.0);
                     let tip = if s.cmyk {
                         let [c, m, y, kk] = s.color.to_cmyk();
@@ -340,12 +350,12 @@ impl App {
             });
         }
         ui.add_space(6.0);
-        if ui.button("＋ Añadir el color actual").clicked() {
+        if ui.button("+ Añadir el color actual").clicked() {
             let c = self.edit_color();
             let n = self.tab().map(|t| t.doc.swatches.len()).unwrap_or(0);
             self.edit("Nueva muestra", |t| t.doc.swatches.push(Swatch { name: format!("Muestra {n}"), color: c, cmyk: t.doc.color_mode == ColorMode::Cmyk }));
         }
-        ui.label(RichText::new("Clic aplica la muestra; clic derecho la elimina.").size(11.0).color(pal.muted));
+        ui.label(RichText::new("Clic aplica la muestra; arrástrala a cualquier objeto (al borde o con ⌥, a su trazo); clic derecho la elimina.").size(11.0).color(pal.muted));
         if let Some(p) = pick {
             match p {
                 Paint::Solid(c) => self.set_edit_color(c),
@@ -459,10 +469,7 @@ impl App {
         let mut del = None;
         for (i, s) in g.stops.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                let mut c32 = crate::theme::to_c32(s.1);
-                if ui.color_edit_button_srgba(&mut c32).changed() {
-                    s.1 = crate::theme::from_c32(c32);
-                }
+                crate::colorui::edit(ui, &mut s.1);
                 let mut t = s.0 * 100.0;
                 let room = (ui.available_width() - 28.0).max(90.0);
                 if crate::theme::pslider_sized(ui, room, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
@@ -478,7 +485,7 @@ impl App {
                 g.stops.remove(i);
             }
         }
-        if ui.button("＋ Añadir parada").clicked() {
+        if ui.button("+ Añadir parada").clicked() {
             let c = g.color_at(0.5);
             g.stops.push((0.5, c));
         }

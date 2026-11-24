@@ -7,6 +7,27 @@ use crate::model::*;
 use eframe::egui;
 use kurbo::Affine;
 
+/// A document's colour mode, and its printing condition when it's CMYK (the one it had, else the
+/// one given, else the usual one installed). Turning it grey makes its pictures grey.
+pub fn set_color_mode(doc: &mut Document, m: ColorMode, profile: Option<String>) {
+    let was = doc.color_mode;
+    doc.color_mode = m;
+    if m == ColorMode::Cmyk {
+        doc.cmyk_profile = profile.or_else(|| doc.cmyk_profile.clone()).or_else(crate::icc::default_cmyk);
+    }
+    if m == ColorMode::Gray && was != ColorMode::Gray {
+        for p in doc.pages.iter_mut().chain(doc.masters.iter_mut()) {
+            for l in &mut p.layers {
+                l.walk_mut(&mut |n| {
+                    if let Kind::Pixel(px) = &mut n.kind {
+                        crate::raster::desaturate(px.raster.make_mut());
+                    }
+                });
+            }
+        }
+    }
+}
+
 impl App {
     pub fn action(&mut self, act: Action, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
@@ -321,20 +342,7 @@ impl App {
                     l.transform_by(m);
                 }
             }),
-            A::SetColorMode(m) => self.edit("Modo de color", |t| {
-                t.doc.color_mode = m;
-                if m == ColorMode::Gray {
-                    for p in t.doc.pages.iter_mut() {
-                        for l in &mut p.layers {
-                            l.walk_mut(&mut |n| {
-                                if let Kind::Pixel(px) = &mut n.kind {
-                                    crate::raster::desaturate(px.raster.make_mut());
-                                }
-                            });
-                        }
-                    }
-                }
-            }),
+            A::SetColorMode(m) => self.edit("Modo de color", |t| set_color_mode(&mut t.doc, m, None)),
             A::TransparentBg => self.edit("Fondo transparente", |t| {
                 let make_clear = t.pages().get(t.page).map(|p| p.bg.is_some()).unwrap_or(false);
                 for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
@@ -441,7 +449,6 @@ impl App {
             }
             A::Rotate(deg) => self.transform_selection("Rotar", &move |c| Affine::translate(c.to_vec2()) * Affine::rotate((deg as f64).to_radians()) * Affine::translate(-c.to_vec2())),
             A::TransformDialog => self.dialog = Some(Dialog::Transform { dx: 0.0, dy: 0.0, scale: 100.0, angle: 0.0 }),
-            A::ConvertToCurves => self.convert_to_curves(),
             A::Boolean(op) => self.boolean(op, now),
             A::CompoundPath => self.compound(now),
             A::ReleaseCompound => self.release_compound(),
@@ -573,6 +580,7 @@ impl App {
                 self.settings.save();
             }
             A::AddToShapes(lib) => self.add_selection_to_library(lib, now),
+            A::AddColorToSwatches(c) => self.add_color_to_swatches(c, now),
             A::SnapOpt(i) => {
                 self.settings.snap_to.flip(i as usize);
                 self.settings.snap = true;

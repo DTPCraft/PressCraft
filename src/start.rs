@@ -387,7 +387,7 @@ impl App {
             close = true;
         }
         if create {
-            let nd = NewDoc { title: if st.title.trim().is_empty() { "Sin título".into() } else { st.title.clone() }, kind: st.kind, w: st.w, h: st.h, pages: st.pages.max(1), facing: st.facing && st.kind == DocKind::Layout, margins: st.margins, columns: st.columns, gutter: st.gutter, bleed: st.bleed, dpi: st.dpi, unit: st.unit, color: st.color, transparent: st.transparent };
+            let nd = NewDoc { title: if st.title.trim().is_empty() { "Sin título".into() } else { st.title.clone() }, kind: st.kind, w: st.w, h: st.h, pages: st.pages.max(1), facing: st.facing && st.kind == DocKind::Layout, margins: st.margins, columns: st.columns, gutter: st.gutter, bleed: st.bleed, dpi: st.dpi, unit: st.unit, color: st.color, profile: st.profile.clone(), transparent: st.transparent };
             self.docs.push(DocTab::new(crate::sample::new_document(&nd), None));
             self.active = self.docs.len() - 1;
             self.set_persona(Persona::for_kind(st.kind));
@@ -436,6 +436,11 @@ impl App {
             ui.label("Color");
             crate::theme::segmented(ui, &pal, &mut st.color, &[(ColorMode::Rgb, "RGB"), (ColorMode::Cmyk, "CMYK"), (ColorMode::Gray, "Gris")], 150.0);
             ui.end_row();
+            if st.color == ColorMode::Cmyk {
+                ui.label("Perfil");
+                crate::colorui::profile_combo(ui, &pal, "start-profile", &mut st.profile, 150.0);
+                ui.end_row();
+            }
             match mode {
                 Persona::Layout => {
                     ui.label("Páginas");

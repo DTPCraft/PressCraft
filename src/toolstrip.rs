@@ -187,7 +187,7 @@ fn shape_about(k: ShapeKind) -> &'static str {
 impl App {
     /// The tool a group's button shows: the one in use, or the group's last used.
     fn shown_tool(&self, g: &Group) -> Tool {
-        let cur = self.tool();
+        let cur = if self.tool() == Tool::Node { Tool::Move } else { self.tool() };
         if g.tools.contains(&cur) {
             cur
         } else {
@@ -204,7 +204,8 @@ impl App {
         crate::theme::paint_card(ui, card, &pal);
         ui.data_mut(|d| d.insert_temp(egui::Id::new("strip-right"), card.right()));
         let groups = groups_for(self.persona);
-        let cur = self.tool();
+        // Editing nodes is the Selection tool's: its button stays lit.
+        let cur = if self.tool() == Tool::Node { Tool::Move } else { self.tool() };
         let now = ui.input(|i| i.time);
         let mut pick: Option<Tool> = None;
         let mut open: Option<(usize, Rect)> = None;
@@ -318,9 +319,7 @@ impl App {
                         ui.painter().rect_filled(r.shrink(6.0), 2.0, pal.card);
                     }
                 }
-                if fill_front == is_fill {
-                    ui.painter().rect_stroke(r.expand(1.5), CornerRadius::same(5), Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
-                }
+                // The one being edited is the one in front (no border round it).
             }
             // The front chip takes the click where they overlap.
             for (r, is_fill) in if fill_front { [(a, true), (b, false)] } else { [(b, false), (a, true)] } {

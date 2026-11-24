@@ -119,7 +119,7 @@ impl App {
                     }
                 });
             }
-            Dialog::DocSetup { unit, dpi, w, h, facing, bleed } => {
+            Dialog::DocSetup { unit, dpi, w, h, facing, bleed, color, profile } => {
                 close = escape;
                 egui::Grid::new("docsetup").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Ancho");
@@ -140,6 +140,13 @@ impl App {
                     unit_field(ui, bleed, *unit, *dpi);
                     ui.checkbox(facing, "Páginas enfrentadas");
                     ui.end_row();
+                    ui.label("Color");
+                    crate::theme::segmented(ui, &pal, color, &[(ColorMode::Rgb, "RGB"), (ColorMode::Cmyk, "CMYK"), (ColorMode::Gray, "Gris")], 150.0);
+                    if *color == ColorMode::Cmyk {
+                        ui.label("Perfil");
+                        crate::colorui::profile_combo(ui, &pal, "ds-profile", profile, 150.0);
+                    }
+                    ui.end_row();
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -147,12 +154,16 @@ impl App {
                         close = true;
                     }
                     if primary(ui, &pal, "Aplicar") {
-                        let (u, r, ww, hh, f, b) = (*unit, *dpi, *w, *h, *facing, *bleed);
+                        let (u, r, ww, hh, f, b, c, pr) = (*unit, *dpi, *w, *h, *facing, *bleed, *color, profile.clone());
                         self.edit("Configuración del documento", |t| {
                             t.doc.unit = u;
                             t.doc.dpi = r;
                             t.doc.facing = f;
                             t.doc.bleed = b;
+                            crate::actions::set_color_mode(&mut t.doc, c, None);
+                            if c == ColorMode::Cmyk {
+                                t.doc.cmyk_profile = pr;
+                            }
                             for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
                                 p.w = ww;
                                 p.h = hh;

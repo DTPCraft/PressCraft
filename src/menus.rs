@@ -168,7 +168,8 @@ pub enum Action {
     FlipV,
     Rotate(i32),
     TransformDialog,
-    ConvertToCurves,
+    /// Keep a colour among the document's swatches (the canvas menu's «Añadir a las muestras»).
+    AddColorToSwatches(crate::model::Rgba),
     Boolean(BoolOp),
     CompoundPath,
     ReleaseCompound,
@@ -473,7 +474,6 @@ impl App {
                     ),
                     sub("Geometría", vec![a("Añadir", A::Boolean(BoolOp::Add), None), a("Sustraer", A::Boolean(BoolOp::Subtract), None), a("Formar intersección", A::Boolean(BoolOp::Intersect), None), a("Excluir superposición", A::Boolean(BoolOp::Xor), None), a("Dividir", A::Boolean(BoolOp::Divide), None)]),
                     S(),
-                    a("Convertir en curvas", A::ConvertToCurves, Some("Cmd+Enter")),
                     a("Contornear trazo", A::ExpandStroke, None),
                     sub("Trazados", vec![a("Crear trazado compuesto", A::CompoundPath, Some("Cmd+8")), a("Liberar trazado compuesto", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
                     sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Soltar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
@@ -695,6 +695,12 @@ impl App {
                 // Esc brings the hidden interface back before doing anything else (Tab, which
                 // hides it, is handled above).
                 K::Escape if self.hide_ui => self.action(Action::ToggleHideUi, ctx),
+                // Esc leaves node editing for the selection (the shape stays chosen).
+                K::Escape if self.tool() == crate::tools::Tool::Node => {
+                    self.node_sel = None;
+                    self.node_more.clear();
+                    self.set_tool(crate::tools::Tool::Move);
+                }
                 K::Escape => {
                     if self.threading.take().is_some() {
                         self.hint.clear();

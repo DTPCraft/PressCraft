@@ -29,6 +29,62 @@ pub fn page_to_screen(tab: &DocTab, rect: Rect, page: usize, p: Point) -> Pos2 {
     board_to_screen(tab, rect, Point::new(p.x + o.x, p.y + o.y))
 }
 
+/// A colour for the node marks that stands out from the path's colour `c`: the one of green,
+/// magenta, orange and blue farthest from it.
+fn mark_color(c: Option<crate::model::Rgba>) -> Color32 {
+    let options = [Color32::from_rgb(0x1F, 0xB8, 0x5A), Color32::from_rgb(0xE6, 0x19, 0x7F), Color32::from_rgb(0xFF, 0x8A, 0x00), Color32::from_rgb(0x1E, 0x7B, 0xFF)];
+    let Some(c) = c else { return options[0] };
+    let (r, g, b) = (c.r * 255.0, c.g * 255.0, c.b * 255.0);
+    let dist = |o: &Color32| (o.r() as f32 - r).powi(2) + (o.g() as f32 - g).powi(2) + (o.b() as f32 - b).powi(2);
+    options.into_iter().max_by(|a, b| dist(a).total_cmp(&dist(b))).unwrap_or(options[0])
+}
+
+/// A node mark (arrow, triangle) in `c` over a white edge, so it shows on any colour.
+fn mark_line(painter: &egui::Painter, pts: Vec<Pos2>, c: Color32) {
+    painter.add(Shape::line(pts.clone(), Stroke::new(4.2, Color32::WHITE)));
+    painter.add(Shape::line(pts, Stroke::new(2.0, c)));
+}
+
+/// The corner handle (0, 2, 4, 6) nearest to `p`.
+fn nearest_corner(hs: &[Pos2; 8], p: Pos2) -> usize {
+    [0usize, 2, 4, 6].into_iter().min_by(|a, b| hs[*a].distance(p).total_cmp(&hs[*b].distance(p))).unwrap_or(0)
+}
+
+/// A line drawn twice, white under dark, so it shows on any colour.
+fn halo_line(painter: &egui::Painter, pts: Vec<Pos2>) {
+    painter.add(Shape::line(pts.clone(), Stroke::new(3.2, Color32::WHITE)));
+    painter.add(Shape::line(pts, Stroke::new(1.4, Color32::from_rgb(0x1D, 0x1D, 0x1F))));
+}
+
+/// The pointer for turning (Affinity's): an arc with an arrow at each end, round the corner it
+/// faces (`out`, away from the box).
+fn rotate_glyph(painter: &egui::Painter, c: Pos2, out: Vec2) {
+    let a0 = out.y.atan2(out.x);
+    let r = 8.5f32;
+    let arc: Vec<Pos2> = (0..=12).map(|k| a0 - 0.95 + 1.9 * k as f32 / 12.0).map(|a| c + Vec2::new(a.cos(), a.sin()) * r).collect();
+    let ends = [(arc[0], a0 - 0.95, -1.0f32), (arc[12], a0 + 0.95, 1.0)];
+    halo_line(painter, arc);
+    for (tip, a, dir) in ends {
+        // The arrow points along the arc, away from its middle.
+        let t = Vec2::new(-a.sin(), a.cos()) * dir;
+        let n = Vec2::new(a.cos(), a.sin());
+        halo_line(painter, vec![tip - t * 4.0 + n * 3.0, tip, tip - t * 4.0 - n * 3.0]);
+    }
+}
+
+/// The pointer for slanting: two arrows side by side, pointing opposite ways along the side.
+fn skew_glyph(painter: &egui::Painter, c: Pos2, horizontal: bool) {
+    let (along, across) = if horizontal { (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)) } else { (Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)) };
+    for s in [-1.0f32, 1.0] {
+        let base = c + across * 3.0 * s;
+        let (a, b) = (base - along * 7.0, base + along * 7.0);
+        let tip = if s < 0.0 { b } else { a };
+        let back = if s < 0.0 { -along } else { along };
+        halo_line(painter, vec![a, b]);
+        halo_line(painter, vec![tip + back * 3.5 + across * 2.5 * s, tip]);
+    }
+}
+
 pub fn page_rect_to_screen(tab: &DocTab, rect: Rect, page: usize, r: kurbo::Rect) -> Rect {
     Rect::from_two_pos(page_to_screen(tab, rect, page, Point::new(r.x0, r.y0)), page_to_screen(tab, rect, page, Point::new(r.x1, r.y1)))
 }
@@ -147,7 +203,7 @@ fn quad(a: Affine, r: kurbo::Rect) -> Vec<Pos2> {
     [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)].iter().map(|p| pt(a * *p)).collect()
 }
 
-fn bez_to_screen(a: Affine, b: &kurbo::BezPath) -> Vec<Vec<Pos2>> {
+pub(crate) fn bez_to_screen(a: Affine, b: &kurbo::BezPath) -> Vec<Vec<Pos2>> {
     let mut out: Vec<Vec<Pos2>> = vec![];
     let mut cur: Vec<Pos2> = vec![];
     kurbo::flatten(b.elements().iter().cloned(), 0.25, |el| match el {
@@ -293,6 +349,14 @@ impl App {
         }
         let painter = ui.painter_at(view);
         self.overlays(ui, &painter, view);
+        // The chosen object's gradient with the Gradient tool: its line, ends and stops.
+        if self.tool() == Tool::Gradient && !matches!(self.drag, Drag::GradientDrag { .. }) {
+            let hover = ui.ctx().input(|i| i.pointer.hover_pos());
+            self.paint_grad_handles(&painter, hover);
+        }
+        // A colour, fill, stroke, effects or style carried from a panel: the object it would
+        // change, and the change when it's let go.
+        self.canvas_drop(ui, &resp, &painter);
         if rulers {
             self.rulers(ui, full, view);
         }
@@ -480,10 +544,50 @@ impl App {
                 let r = page_rect_to_screen(tab, view, page, b);
                 if crate::tools::shows_handles(tool) {
                     painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_c), egui::StrokeKind::Middle);
-                    for h in crate::tools::handle_points(r) {
+                    let hs = crate::tools::handle_points(r);
+                    for h in hs {
                         let hr = Rect::from_center_size(h, Vec2::splat(8.0));
                         painter.rect_filled(hr, CornerRadius::same(2), Color32::WHITE);
                         painter.rect_stroke(hr, CornerRadius::same(2), Stroke::new(1.0, sel_c), egui::StrokeKind::Inside);
+                    }
+                    // Affinity's way: near a corner its rotation handle shows, near a side's middle
+                    // handle its skew handle; the pointer becomes a turning or slanting arrow.
+                    let hover = ui.ctx().input(|i| i.pointer.hover_pos());
+                    let zone = match &self.drag {
+                        Drag::Rotate { .. } => hover.map(|p| crate::tools::HandleZone::Rotate(nearest_corner(&hs, p))),
+                        Drag::Skew { handle, .. } => Some(crate::tools::HandleZone::Skew(*handle)),
+                        Drag::None => hover.and_then(|p| crate::tools::handle_zone(r, p)),
+                        _ => None,
+                    };
+                    if let (Some(z), Some(p)) = (zone, hover) {
+                        let out = |i: usize| (hs[i] - r.center()).normalized();
+                        match z {
+                            crate::tools::HandleZone::Rotate(i) => {
+                                let at = hs[i] + out(i) * crate::tools::ZONE_OUT;
+                                painter.circle_filled(at, 4.5, Color32::WHITE);
+                                painter.circle_stroke(at, 4.5, Stroke::new(1.2, sel_c));
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                                rotate_glyph(painter, p, out(i));
+                            }
+                            crate::tools::HandleZone::Skew(i) => {
+                                let at = hs[i] + out(i) * crate::tools::ZONE_OUT;
+                                let horizontal = matches!(i, 1 | 5);
+                                let s = if horizontal { Vec2::new(5.0, 0.0) } else { Vec2::new(0.0, 5.0) };
+                                let t = if horizontal { Vec2::new(1.5, -3.5) } else { Vec2::new(-3.5, 1.5) };
+                                let quad = vec![at - s + t, at + s + t, at + s - t, at - s - t];
+                                painter.add(Shape::convex_polygon(quad, Color32::WHITE, Stroke::new(1.2, sel_c)));
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                                skew_glyph(painter, p, horizontal);
+                            }
+                            crate::tools::HandleZone::Scale(i) => {
+                                ui.ctx().set_cursor_icon(match i {
+                                    0 | 4 => egui::CursorIcon::ResizeNwSe,
+                                    2 | 6 => egui::CursorIcon::ResizeNeSw,
+                                    1 | 5 => egui::CursorIcon::ResizeVertical,
+                                    _ => egui::CursorIcon::ResizeHorizontal,
+                                });
+                            }
+                        }
                     }
                     // The centre point (Affinity's transform origin): what turning, flipping and
                     // scaling from the centre (⌥) go round. Drag it anywhere; a double click puts
@@ -570,6 +674,10 @@ impl App {
                 for line in bez_to_screen(a, &path.to_bez()) {
                     painter.add(Shape::line(line, Stroke::new(1.0, sel_c)));
                 }
+                // The direction arrows, the start's circle and the end's triangle in a colour far
+                // from the path's own, over a white edge, so they show on the path and on what's
+                // behind it.
+                let mark = mark_color(s.stroke.visible().then(|| s.stroke.paint.main_color()).flatten().or_else(|| s.fill.main_color()));
                 // The path's direction: a small arrow along each stretch (where it's long
                 // enough); "Invertir dirección" turns them round.
                 if tool == Tool::Node {
@@ -595,10 +703,8 @@ impl App {
                             }
                             let d = d.normalized();
                             let side = Vec2::new(-d.y, d.x);
-                            let tip = m + d * 4.0;
-                            for s in [-1.0, 1.0] {
-                                painter.line_segment([tip, tip - d * 5.0 + side * 3.5 * s], Stroke::new(1.5, sel_c));
-                            }
+                            let tip = m + d * 4.5;
+                            mark_line(painter, vec![tip - d * 5.5 + side * 4.0, tip, tip - d * 5.5 - side * 4.0], mark);
                         }
                     }
                 }
@@ -616,10 +722,28 @@ impl App {
                         // symmetric one round with a dot; the start of each part has a ring.
                         let selected = self.node_sel == Some((*id, si, ni)) || self.node_more.contains(&(*id, si, ni));
                         let fill = if selected { sel_c } else { Color32::WHITE };
-                        if ni == 0 && tool == Tool::Node {
-                            painter.circle_stroke(p, 8.0, Stroke::new(2.0, Color32::from_rgb(0x2B, 0xB6, 0x5E)));
+                        if tool == Tool::Node {
+                            // The start: a circle round its first node.
+                            if ni == 0 {
+                                painter.circle_stroke(p, 8.5, Stroke::new(4.2, Color32::WHITE));
+                                painter.circle_stroke(p, 8.5, Stroke::new(2.0, mark));
+                            }
+                            // The end: a triangle round its last node, pointing the way the path
+                            // goes there.
+                            if ni + 1 == sub.nodes.len() && sub.nodes.len() > 1 {
+                                let back = if nd.cin != nd.p { nd.cin } else { sub.nodes[ni - 1].p };
+                                let d = p - pt(a * Point::new(back[0], back[1]));
+                                let d = if d.length() > 1e-4 { d.normalized() } else { Vec2::new(1.0, 0.0) };
+                                let side = Vec2::new(-d.y, d.x);
+                                let tri = vec![p + d * 11.0, p - d * 6.0 + side * 9.5, p - d * 6.0 - side * 9.5, p + d * 11.0];
+                                mark_line(painter, tri, mark);
+                            }
                         }
-                        if nd.smooth {
+                        if nd.connector {
+                            // A connector (a curve into a straight stretch): a diamond.
+                            let dia = vec![p + Vec2::new(0.0, -5.5), p + Vec2::new(5.5, 0.0), p + Vec2::new(0.0, 5.5), p + Vec2::new(-5.5, 0.0)];
+                            painter.add(Shape::convex_polygon(dia, fill, Stroke::new(1.0, sel_c)));
+                        } else if nd.smooth {
                             painter.circle_filled(p, 4.5, fill);
                             painter.circle_stroke(p, 4.5, Stroke::new(1.0, sel_c));
                             if nd.sym {

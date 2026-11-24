@@ -13,14 +13,18 @@
 mod actions;
 mod app;
 mod booleans;
+mod colorui;
 mod canvas;
 mod dialogs;
+mod dropstyle;
 mod dialogs_ui;
 mod dialogs_ui2;
 mod export;
 mod fileio;
+mod gradedit;
 mod forms;
 mod filters;
+mod icc;
 mod icons;
 mod interact;
 mod interact2;
@@ -33,6 +37,7 @@ mod paints;
 mod palettes;
 mod panels;
 mod print;
+mod printsys;
 mod print_preview;
 mod print_ui;
 mod raster;
@@ -65,6 +70,10 @@ pub fn run() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(if selftest::run() { 0 } else { 1 });
+    }
+    // Every installed family, as the font list and the text use them (its checks of fonts).
+    if args.iter().any(|a| a == "--fonttest") {
+        std::process::exit(if selftest::font_test() { 0 } else { 1 });
     }
     if args.iter().any(|a| a == "--version") {
         println!("PressCraft {}", env!("CARGO_PKG_VERSION"));

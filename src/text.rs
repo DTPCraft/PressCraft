@@ -215,7 +215,8 @@ impl FontData {
         let descent = -(face.descender() as f64) / upem;
         let cap = face.capital_height().map(|c| c as f64 / upem).unwrap_or(0.7);
         let (underline_pos, underline_thick) = face.underline_metrics().map(|m| (-(m.position as f64) / upem, m.thickness as f64 / upem)).unwrap_or((0.1, 0.05));
-        let shaper = harfrust::FontRef::from_index(&bytes, index).ok().map(|f| harfrust::ShaperData::new(&f));
+        // A font the shaper can't read is shaped glyph by glyph instead (never a closed app).
+        let shaper = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harfrust::FontRef::from_index(&bytes, index).ok().map(|f| harfrust::ShaperData::new(&f)))).ok().flatten();
         Some(FontData { id, bytes: bytes.clone(), index, upem, ascent, descent, cap, underline_pos, underline_thick, shaper, glyphs: RefCell::new(HashMap::new()), shaped: RefCell::new(HashMap::new()) })
     }
 
@@ -246,21 +247,29 @@ impl FontData {
         };
         let mut shaped_ok = false;
         if let (Some(data), Ok(font)) = (&self.shaper, harfrust::FontRef::from_index(&self.bytes, self.index)) {
-            let shaper = data.shaper(&font).build();
-            let mut buf = harfrust::UnicodeBuffer::new();
-            buf.push_str(text);
-            buf.guess_segment_properties();
-            let gb = shaper.shape(buf, harfrust::ShapeOptions::new());
-            for (info, pos) in gb.glyph_infos().iter().zip(gb.glyph_positions()) {
-                out.push(ShapedGlyph {
-                    gid: info.glyph_id as u16,
-                    adv: pos.x_advance as f64 / self.upem,
-                    dx: pos.x_offset as f64 / self.upem,
-                    dy: pos.y_offset as f64 / self.upem,
-                    cluster: char_of_byte.get(info.cluster as usize).copied().unwrap_or(0),
-                });
+            // A panic in the shaper (an unusual font) falls back to glyph by glyph below.
+            let shaped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let shaper = data.shaper(&font).build();
+                let mut buf = harfrust::UnicodeBuffer::new();
+                buf.push_str(text);
+                buf.guess_segment_properties();
+                let gb = shaper.shape(buf, harfrust::ShapeOptions::new());
+                gb.glyph_infos()
+                    .iter()
+                    .zip(gb.glyph_positions())
+                    .map(|(info, pos)| ShapedGlyph {
+                        gid: info.glyph_id as u16,
+                        adv: pos.x_advance as f64 / self.upem,
+                        dx: pos.x_offset as f64 / self.upem,
+                        dy: pos.y_offset as f64 / self.upem,
+                        cluster: char_of_byte.get(info.cluster as usize).copied().unwrap_or(0),
+                    })
+                    .collect::<Vec<_>>()
+            }));
+            if let Ok(glyphs) = shaped {
+                out = glyphs;
+                shaped_ok = true;
             }
-            shaped_ok = true;
         }
         if !shaped_ok {
             if let Ok(face) = ttf_parser::Face::parse(&self.bytes, self.index) {
@@ -344,6 +353,8 @@ pub struct FontDb {
     /// Family → its faces.
     pub families: BTreeMap<String, Vec<FaceInfo>>,
     loaded: RefCell<HashMap<(PathBuf, u32), Option<Arc<FontData>>>>,
+    /// Each font file's bytes, read once (a collection's families share them).
+    files: RefCell<HashMap<PathBuf, Arc<Vec<u8>>>>,
     resolved: RefCell<HashMap<(String, String), Option<Arc<FontData>>>>,
     next_id: RefCell<usize>,
     pub ready: bool,
@@ -351,7 +362,7 @@ pub struct FontDb {
 
 impl FontDb {
     pub fn new() -> FontDb {
-        FontDb { families: BTreeMap::new(), loaded: RefCell::new(HashMap::new()), resolved: RefCell::new(HashMap::new()), next_id: RefCell::new(1), ready: false }
+        FontDb { families: BTreeMap::new(), loaded: RefCell::new(HashMap::new()), files: RefCell::new(HashMap::new()), resolved: RefCell::new(HashMap::new()), next_id: RefCell::new(1), ready: false }
     }
 
     /// A first set of faces available at once (the default family and a few classics), before the
@@ -449,7 +460,17 @@ impl FontDb {
             *n += 1;
             *n
         };
-        let font = std::fs::read(path).ok().and_then(|b| FontData::load(id, Arc::new(b), index)).map(Arc::new);
+        // A collection (.ttc) holds several families: its file is read once and shared by all.
+        let bytes = {
+            let cached = self.files.borrow().get(path).cloned();
+            match cached {
+                Some(b) => Some(b),
+                None => std::fs::read(path).ok().map(Arc::new).inspect(|b| {
+                    self.files.borrow_mut().insert(path.to_path_buf(), b.clone());
+                }),
+            }
+        };
+        let font = bytes.and_then(|b| FontData::load(id, b, index)).map(Arc::new);
         self.loaded.borrow_mut().insert(key, font.clone());
         font
     }
@@ -457,6 +478,104 @@ impl FontDb {
     pub fn has_family(&self, family: &str) -> bool {
         self.families.contains_key(family)
     }
+
+    /// The face that stands for `family` and `style` (without loading it).
+    pub fn face_info(&self, family: &str, style: &str) -> Option<FaceInfo> {
+        self.pick(family, style).cloned()
+    }
+
+    /// How much memory the fonts loaded so far keep.
+    pub fn loaded_bytes(&self) -> usize {
+        self.files.borrow().values().map(|b| b.len()).sum()
+    }
+
+    /// Lets go of the fonts nothing uses any more (those shown while choosing one, say): every
+    /// font whose family isn't in `keep`. Faces in use elsewhere stay alive through their own
+    /// handles.
+    pub fn release_unused(&self, keep: &std::collections::HashSet<String>) {
+        let drop_paths: Vec<PathBuf> = self
+            .families
+            .iter()
+            .filter(|(fam, _)| !keep.contains(*fam))
+            .flat_map(|(_, faces)| faces.iter().map(|f| f.path.clone()))
+            .filter(|p| !self.families.iter().any(|(fam, faces)| keep.contains(fam) && faces.iter().any(|f| &f.path == p)))
+            .collect();
+        if drop_paths.is_empty() {
+            return;
+        }
+        let set: std::collections::HashSet<PathBuf> = drop_paths.into_iter().collect();
+        self.loaded.borrow_mut().retain(|(p, _), _| !set.contains(p));
+        self.files.borrow_mut().retain(|p, _| !set.contains(p));
+        self.resolved.borrow_mut().retain(|(fam, _), _| keep.contains(fam));
+    }
+}
+
+/// A family's name drawn in its own type, white on clear, `size` pixels tall, for the font list.
+/// The font is read for this and let go (the list may show hundreds of families: keeping them all
+/// loaded would fill the memory), very large files (emoji, big Asian collections) are left out,
+/// and a font without the name's letters (symbols, other scripts) gives None, as does any
+/// failure: the list then shows the name in the interface's type.
+pub fn sample_image(db: &FontDb, family: &str, style: &str, size: f64) -> Option<tiny_skia::Pixmap> {
+    let info = db.face_info(family, style)?;
+    if std::fs::metadata(&info.path).map(|m| m.len() > 40_000_000).unwrap_or(true) {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let bytes = std::fs::read(&info.path).ok()?;
+        let face = ttf_parser::Face::parse(&bytes, info.index).ok()?;
+        let upem = face.units_per_em() as f32;
+        let k = size as f32 / upem.max(1.0);
+        struct B(tiny_skia::PathBuilder, f32, f32, f32);
+        impl ttf_parser::OutlineBuilder for B {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.0.move_to(self.2 + x * self.1, self.3 - y * self.1);
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.0.line_to(self.2 + x * self.1, self.3 - y * self.1);
+            }
+            fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+                self.0.quad_to(self.2 + x1 * self.1, self.3 - y1 * self.1, self.2 + x * self.1, self.3 - y * self.1);
+            }
+            fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+                self.0.cubic_to(self.2 + x1 * self.1, self.3 - y1 * self.1, self.2 + x2 * self.1, self.3 - y2 * self.1, self.2 + x * self.1, self.3 - y * self.1);
+            }
+            fn close(&mut self) {
+                self.0.close();
+            }
+        }
+        let chars: Vec<char> = family.chars().collect();
+        let glyphs: Vec<Option<ttf_parser::GlyphId>> = chars.iter().map(|c| face.glyph_index(*c)).collect();
+        let missing = glyphs.iter().zip(&chars).filter(|(g, c)| g.is_none() && !c.is_whitespace()).count();
+        if missing * 3 > chars.len() {
+            return None;
+        }
+        let space = face.glyph_index(' ').and_then(|g| face.glyph_hor_advance(g)).unwrap_or((upem * 0.3) as u16) as f32;
+        let width: f32 = glyphs.iter().map(|g| g.and_then(|g| face.glyph_hor_advance(g)).map(|a| a as f32).unwrap_or(space)).sum::<f32>() * k;
+        let (w, h) = ((width.ceil() as u32 + 4).clamp(4, 1600), (size * 1.45).ceil().max(1.0) as u32);
+        let mut pm = tiny_skia::Pixmap::new(w, h)?;
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        paint.set_color_rgba8(255, 255, 255, 255);
+        let baseline = size as f32 * 1.08;
+        let mut x = 2.0f32;
+        for g in glyphs {
+            let adv = g.and_then(|g| face.glyph_hor_advance(g)).map(|a| a as f32).unwrap_or(space) * k;
+            if let Some(g) = g {
+                let mut b = B(tiny_skia::PathBuilder::new(), k, x, baseline);
+                if face.outline_glyph(g, &mut b).is_some() {
+                    if let Some(p) = b.0.finish() {
+                        pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+                    }
+                }
+            }
+            x += adv;
+            if x > w as f32 {
+                break;
+            }
+        }
+        Some(pm)
+    }))
+    .ok()
+    .flatten()
 }
 
 // ---------------------------------------------------------------------------------------------

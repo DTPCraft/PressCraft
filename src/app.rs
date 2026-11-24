@@ -457,6 +457,9 @@ pub struct Settings {
     pub snap_to: crate::tools::SnapOpts,
     /// The person's own shape libraries (shapes kept from the canvas).
     pub shape_libs: Vec<crate::shapelib::UserLibrary>,
+    /// The colour model the colour sliders show (None: the document's own: CMYK for print, RGB,
+    /// grey).
+    pub color_model: Option<crate::colorui::ColorModel>,
     pub grid_size: f64,
     pub left_open: bool,
     pub right_open: bool,
@@ -493,6 +496,7 @@ impl Default for Settings {
             snap: true,
             snap_to: crate::tools::SnapOpts::default(),
             shape_libs: vec![],
+            color_model: None,
             grid_size: 12.0,
             left_open: true,
             right_open: true,
@@ -644,6 +648,9 @@ pub struct App {
     pub hide_ui: bool,
     /// The mesh node being edited: object, column, row.
     pub mesh_sel: Option<(u64, usize, usize)>,
+    /// The extra fill or stroke (Appearance) the Fill and Outline cards edit: an object and its
+    /// entry; none edits the object's own fill and stroke.
+    pub look_sel: Option<(u64, crate::palettes::LookPick)>,
     /// The table cell being edited: object, row, column.
     pub table_cell: Option<(u64, usize, usize)>,
     /// The palette sprung open from the Tools sidebar, and since when the pointer is off it.
@@ -745,6 +752,7 @@ impl App {
             modes_open: false,
             hide_ui: false,
             mesh_sel: None,
+            look_sel: None,
             table_cell: None,
             spring: None,
             spring_left: None,
@@ -793,7 +801,7 @@ impl App {
                     s.combine(&shape, crate::raster::SelOp::New);
                     tab.psel = Some(s);
                 }
-            } else if scripted && std::env::var("PRESSCRAFT_TEST").as_deref() != Ok("start") {
+            } else if scripted && !matches!(std::env::var("PRESSCRAFT_TEST").as_deref(), Ok("start" | "startform")) {
                 app.open_sample(Persona::Layout);
             } else if app.settings.show_start || app.screenshot.is_some() || scripted {
                 app.dialog = Some(crate::dialogs::Dialog::new_document(app.persona));
@@ -1008,6 +1016,60 @@ impl eframe::App for App {
                 }
             }
         }
+        // PRESSCRAFT_TEST=palette:<n> opens palette n (0 is Colour); =palette:0:cmyk with the CMYK
+        // sliders.
+        if self.frame_no == 30 {
+            if let Some(rest) = std::env::var("PRESSCRAFT_TEST").ok().and_then(|t| t.strip_prefix("palette:").map(str::to_string)) {
+                let mut parts = rest.split(':');
+                if let Some(n) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
+                    self.open_palette(n);
+                }
+                if let Some(m) = parts.next() {
+                    self.settings.color_model = crate::colorui::ColorModel::ALL.iter().find(|(_, name)| name.eq_ignore_ascii_case(m)).map(|(c, _)| *c);
+                }
+            }
+        }
+        // PRESSCRAFT_TEST=drag: the palette PRESSCRAFT_PALETTE opened first, and at the end what
+        // the object under PRESSCRAFT_TO has (fill, stroke, appearance, effects).
+        if matches!(std::env::var("PRESSCRAFT_TEST").as_deref(), Ok("drag" | "draghold")) {
+            if self.frame_no == 30 {
+                if let Some(n) = std::env::var("PRESSCRAFT_PALETTE").ok().and_then(|v| v.parse::<u8>().ok()) {
+                    self.open_palette(n);
+                }
+                if let Some(t) = std::env::var("PRESSCRAFT_TOOLNAME").ok() {
+                    let tools = crate::tools::tools_for(self.persona);
+                    if let Some(tl) = tools.into_iter().find(|x| crate::tools::info(*x).name.eq_ignore_ascii_case(&t)) {
+                        self.set_tool(tl);
+                    }
+                }
+            }
+            if self.frame_no == 240 {
+                let to = std::env::var("PRESSCRAFT_TO").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some(egui::pos2(a.parse().ok()?, b.parse().ok()?))));
+                if let (Some(pos), Some(tab)) = (to, self.tab()) {
+                    let (page, pt) = self.page_point(tab, pos);
+                    let hit = tab.pages().get(page).and_then(|pg| crate::tools::hit_test(pg, pt, 4.0 / tab.zoom, true));
+                    match hit.and_then(|id| tab.doc.get(id)) {
+                        Some(n) => {
+                            let (fill, stroke) = match &n.kind {
+                                crate::model::Kind::Shape(s) => (format!("{:?}", s.fill), format!("{:?} {:.1}", s.stroke.paint, s.stroke.width)),
+                                crate::model::Kind::Text(t) => (format!("{:?}", t.fill), format!("{:?}", t.stroke.paint)),
+                                _ => (String::new(), String::new()),
+                            };
+                            println!("PRESSCRAFT_DROP: «{}» relleno {fill} · trazo {stroke} · apariencia {} · efectos {:?}", n.name, n.appearance.len(), n.effects.order);
+                        }
+                        None => println!("PRESSCRAFT_DROP: nada en {pos:?}"),
+                    }
+                }
+            }
+        }
+        // PRESSCRAFT_TEST=fontspick reports the font the chosen text ended with (and the field's).
+        if self.frame_no == 250 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("fontspick") {
+            let shown = self.current_char_fmt().family;
+            let runs: Vec<String> = self.tab().map(|t| t.selected().iter().filter_map(|n| if let crate::model::Kind::Text(td) = &n.kind { t.doc.story(td.story) } else { None }).flat_map(|s| s.paras.iter().flat_map(|p| p.runs.iter().map(|r| r.fmt.family.clone()))).collect()).unwrap_or_default();
+            let mut fams = runs.clone();
+            fams.dedup();
+            println!("PRESSCRAFT_FONT: campo «{shown}», texto {:?}, vista previa {:?}", fams, self.font_preview.as_ref().map(|p| p.2.clone()));
+        }
         // PRESSCRAFT_TEST=fonts: the Art Text tool, then (selftest.rs) the initials typed in the
         // font field: its list answers at once.
         if self.frame_no == 20 && matches!(std::env::var("PRESSCRAFT_TEST").as_deref(), Ok("fonts" | "fontsall")) {
@@ -1197,6 +1259,9 @@ impl eframe::App for App {
         self.modes_popover(&ctx);
         self.spring_palette(&ctx);
         self.dialogs(&ctx);
+        // A colour, fill, stroke, effects or style being carried to an object: its chip follows
+        // the pointer.
+        crate::dropstyle::paint_carried(&ctx);
         if self.quit_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

@@ -458,11 +458,16 @@ pub struct PNode {
     /// Symmetric (with `smooth`): both handles keep the same length, one mirroring the other.
     #[serde(default)]
     pub sym: bool,
+    /// Where a curve meets a straight stretch (FreeHand's connector point): the curve's handle
+    /// keeps the line's direction, so the curve runs into the line smoothly; the handle towards
+    /// the line is hidden. Choosing a type in the palette turns it into that type.
+    #[serde(default)]
+    pub connector: bool,
 }
 
 impl PNode {
     pub fn corner(x: f64, y: f64) -> PNode {
-        PNode { p: [x, y], cin: [x, y], cout: [x, y], smooth: false, sym: false }
+        PNode { p: [x, y], cin: [x, y], cout: [x, y], smooth: false, sym: false, connector: false }
     }
 }
 
@@ -532,14 +537,14 @@ impl VPath {
                     if let Some(l) = s.nodes.last_mut() {
                         l.cout = c1;
                     }
-                    s.nodes.push(PNode { p: pt(p), cin: c2, cout: pt(p), smooth: true, sym: false });
+                    s.nodes.push(PNode { p: pt(p), cin: c2, cout: pt(p), smooth: true, sym: false, connector: false });
                 }
                 PathEl::CurveTo(c1, c2, p) => {
                     let s = cur.get_or_insert_with(SubPath::default);
                     if let Some(l) = s.nodes.last_mut() {
                         l.cout = pt(c1);
                     }
-                    s.nodes.push(PNode { p: pt(p), cin: pt(c2), cout: pt(p), smooth: true, sym: false });
+                    s.nodes.push(PNode { p: pt(p), cin: pt(c2), cout: pt(p), smooth: true, sym: false, connector: false });
                 }
                 PathEl::ClosePath => {
                     if let Some(mut s) = cur.take() {
@@ -1465,6 +1470,13 @@ impl Para {
     }
     /// Applies `f` to the format of characters from..to.
     pub fn format_range(&mut self, from: usize, to: usize, f: &dyn Fn(&mut CharFmt)) {
+        // An empty paragraph takes the format too (what's typed in it later uses it).
+        if self.len() == 0 {
+            for r in &mut self.runs {
+                f(&mut r.fmt);
+            }
+            return;
+        }
         let (from, to) = (from.min(to), from.max(to));
         let mut out: Vec<Run> = vec![];
         let mut acc = 0;
@@ -1792,6 +1804,11 @@ pub struct Effects {
     pub outline: Option<(Rgba, f64)>,
     pub color_overlay: Option<Rgba>,
     pub gaussian_blur: f64,
+    /// The effects in the order they were turned on, the last first (how the palettes list
+    /// them): 0 drop shadow, 1 inner shadow, 2 outer glow, 3 outline, 4 colour overlay, 5 blur,
+    /// 10 transparency, 11 extrusion, 12 envelope or perspective.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<u8>,
 }
 
 impl Default for Effects {
@@ -1803,7 +1820,51 @@ impl Default for Effects {
             outline: None,
             color_overlay: None,
             gaussian_blur: 0.0,
+            order: vec![],
         }
+    }
+}
+
+impl Effects {
+    /// Whether effect `k` (see `order`) is on, for an object with these vector effects.
+    pub fn is_on(&self, k: u8, n_opacity: f32, vfx: &VectorFx) -> bool {
+        match k {
+            0 => self.drop_shadow.on,
+            1 => self.inner_shadow.on,
+            2 => self.outer_glow.on,
+            3 => self.outline.is_some(),
+            4 => self.color_overlay.is_some(),
+            5 => self.gaussian_blur > 0.0,
+            10 => n_opacity < 1.0 || vfx.fade.is_some(),
+            11 => vfx.extrude.is_some(),
+            12 => vfx.warps(),
+            _ => false,
+        }
+    }
+
+    /// Puts the effects turned on since `before` first in `order` and takes out those turned off.
+    pub fn note_changes(&mut self, before: (&Effects, f32, &VectorFx), now: (f32, &VectorFx)) {
+        for k in [0u8, 1, 2, 3, 4, 5, 10, 11, 12] {
+            let (was, is) = (before.0.is_on(k, before.1, before.2), self.is_on(k, now.0, now.1));
+            if is && !was {
+                self.order.retain(|x| *x != k);
+                self.order.insert(0, k);
+            } else if was && !is {
+                self.order.retain(|x| *x != k);
+            }
+        }
+    }
+
+    /// `keys` in the order the palettes show them: those on, the last turned on first, then the
+    /// others as they come.
+    pub fn listed(&self, keys: &[u8], n_opacity: f32, vfx: &VectorFx) -> Vec<u8> {
+        let mut out: Vec<u8> = self.order.iter().copied().filter(|k| keys.contains(k) && self.is_on(*k, n_opacity, vfx)).collect();
+        for k in keys {
+            if !out.contains(k) {
+                out.push(*k);
+            }
+        }
+        out
     }
 }
 
@@ -1940,6 +2001,23 @@ pub struct Node {
     /// Live vector effects: fading transparency, extrusion, envelope, perspective.
     #[serde(default)]
     pub vfx: VectorFx,
+    /// More fills and strokes over the object's own (Affinity's Appearance), drawn in order: the
+    /// last one added is on top and comes first in the palette's list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appearance: Vec<Appearance>,
+}
+
+/// One more fill or stroke of a shape or a text (its letters).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Appearance {
+    Fill(Paint),
+    Stroke(StrokeStyle),
+}
+
+impl Appearance {
+    pub fn is_fill(&self) -> bool {
+        matches!(self, Appearance::Fill(_))
+    }
 }
 
 impl Node {
@@ -1959,6 +2037,7 @@ impl Node {
             wrap_offset: 8.0,
             expanded: true,
             vfx: VectorFx::default(),
+            appearance: vec![],
         }
     }
     pub fn is_group(&self) -> bool {
@@ -2004,11 +2083,27 @@ impl Node {
     /// Its box with its outline: out to the outline's outer edge (a centred 6 pt outline adds
     /// 3 pt all round), mitred corners, caps and arrowheads included (its own units).
     pub fn outline_bounds(&self) -> Option<Rect> {
-        match &self.kind {
+        let own = match &self.kind {
             Kind::Shape(s) if s.stroke.visible() && !matches!(s.geom, Geom::Table(_)) => Some(crate::strokes::stroke_bounds(&s.geom.to_bez(), &s.stroke)),
             Kind::Text(t) if t.stroke.visible() => Some(crate::strokes::stroke_bounds(&kurbo::Shape::to_path(&Rect::new(0.0, 0.0, t.w, t.h), 0.1), &t.stroke)),
             _ => self.local_bounds(),
+        }?;
+        // The strokes added in Appearance reach out too (a shape's; a text's go on its letters,
+        // inside its frame, and its width is room enough).
+        let mut b = own;
+        if let Kind::Shape(s) = &self.kind {
+            for a in &self.appearance {
+                if let Appearance::Stroke(st) = a {
+                    if st.visible() && !matches!(s.geom, Geom::Table(_)) {
+                        b = b.union(crate::strokes::stroke_bounds(&s.geom.to_bez(), st));
+                    }
+                }
+            }
+        } else if let Kind::Text(_) = &self.kind {
+            let w = self.appearance.iter().filter_map(|a| if let Appearance::Stroke(st) = a { st.visible().then_some(st.width) } else { None }).fold(0.0, f64::max);
+            b = b.inflate(w, w);
         }
+        Some(b)
     }
     /// The box of its geometry alone (no outline), on the page.
     pub fn geom_page_bounds(&self) -> Option<Rect> {
@@ -2249,6 +2344,10 @@ pub struct Document {
     /// The document's own dash patterns, width profiles and line brushes.
     #[serde(default)]
     pub library: StrokeLibrary,
+    /// The printing condition a CMYK document is made for: the name of a CMYK colour profile
+    /// installed on the computer (FOGRA39, SWOP...). Its PDFs carry it as their output intent.
+    #[serde(default)]
+    pub cmyk_profile: Option<String>,
 }
 
 /// Where a node lives: a page (or master) and the index path down the layer tree.

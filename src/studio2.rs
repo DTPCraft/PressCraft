@@ -245,56 +245,80 @@ impl App {
 
     pub(crate) fn panel_effects(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        let Some((id, mut fx)) = self.tab().and_then(|t| t.first_selected()).map(|n| (n.id, n.effects.clone())) else {
+        let Some((id, mut fx, opacity, vfx)) = self.tab().and_then(|t| t.first_selected()).map(|n| (n.id, n.effects.clone(), n.opacity, n.vfx.clone())) else {
             small_label(ui, &pal, "Selecciona un objeto o una capa para darle efectos.");
             return;
         };
+        // The object's effects, to drag onto another one (chosen or not).
+        ui.horizontal(|ui| {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::drag());
+            ui.painter().rect_filled(r, CornerRadius::same(5), pal.accent_soft);
+            crate::icons::paint(ui, "sparkles", Rect::from_center_size(r.center(), Vec2::splat(14.0)), pal.accent);
+            crate::dropstyle::source(&resp, crate::dropstyle::StyleDrop::Effects(Box::new((fx.clone(), vfx.fade.clone(), vfx.extrude.clone()))));
+            resp.on_hover_text("Arrastra los efectos a otro objeto");
+            small_label(ui, &pal, "Arrastra para copiar estos efectos a otro objeto.");
+        });
+        ui.add_space(2.0);
         let before = fx.clone();
-        for (name, s) in [("Sombra paralela", &mut fx.drop_shadow), ("Sombra interior", &mut fx.inner_shadow), ("Resplandor exterior", &mut fx.outer_glow)] {
-            ui.checkbox(&mut s.on, RichText::new(name).font(crate::theme::semibold(12.5)));
-            if s.on {
-                ui.horizontal(|ui| {
-                    let mut c = crate::theme::to_c32(s.color);
-                    if ui.color_edit_button_srgba(&mut c).changed() {
-                        s.color = crate::theme::from_c32(c);
+        // The effects turned on last come first; while the pointer is down the list keeps its
+        // order (a control never moves under it).
+        let key = ui.id().with(("fx-order", id));
+        let down = ui.input(|i| i.pointer.any_down());
+        let kept: Option<Vec<u8>> = if down { ui.data(|d| d.get_temp(key)) } else { None };
+        let keys = kept.unwrap_or_else(|| fx.listed(&[0, 1, 2, 3, 4, 5], opacity, &vfx));
+        ui.data_mut(|d| d.insert_temp(key, keys.clone()));
+        for k in keys {
+            match k {
+                0..=2 => {
+                    let (name, s) = match k {
+                        0 => ("Sombra paralela", &mut fx.drop_shadow),
+                        1 => ("Sombra interior", &mut fx.inner_shadow),
+                        _ => ("Resplandor exterior", &mut fx.outer_glow),
+                    };
+                    ui.checkbox(&mut s.on, RichText::new(name).font(crate::theme::semibold(12.5)));
+                    if s.on {
+                        ui.horizontal(|ui| {
+                            crate::colorui::edit(ui, &mut s.color);
+                            let mut o = s.opacity * 100.0;
+                            if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                                s.opacity = o / 100.0;
+                            }
+                        });
+                        crate::theme::slider64(ui, "Desenfoque", &mut s.blur, 0.0..=100.0, " pt");
+                        if k != 2 {
+                            crate::theme::slider64(ui, "Desplazamiento X", &mut s.dx, -100.0..=100.0, " pt");
+                            crate::theme::slider64(ui, "Desplazamiento Y", &mut s.dy, -100.0..=100.0, " pt");
+                        }
                     }
-                    let mut o = s.opacity * 100.0;
-                    if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
-                        s.opacity = o / 100.0;
+                }
+                3 => {
+                    let mut outline = fx.outline.is_some();
+                    if ui.checkbox(&mut outline, RichText::new("Contorno").font(crate::theme::semibold(12.5))).changed() {
+                        fx.outline = if outline { Some((Rgba::WHITE, 3.0)) } else { None };
                     }
-                });
-                crate::theme::slider64(ui, "Desenfoque", &mut s.blur, 0.0..=100.0, " pt");
-                if name != "Resplandor exterior" {
-                    crate::theme::slider64(ui, "Desplazamiento X", &mut s.dx, -100.0..=100.0, " pt");
-                    crate::theme::slider64(ui, "Desplazamiento Y", &mut s.dy, -100.0..=100.0, " pt");
+                    if let Some((c, w)) = &mut fx.outline {
+                        ui.horizontal(|ui| {
+                            crate::colorui::edit(ui, c);
+                            ui.add(egui::DragValue::new(w).range(0.5..=50.0).suffix(" pt"));
+                        });
+                    }
+                }
+                4 => {
+                    let mut overlay = fx.color_overlay.is_some();
+                    if ui.checkbox(&mut overlay, RichText::new("Superposición de color").font(crate::theme::semibold(12.5))).changed() {
+                        fx.color_overlay = if overlay { Some(Rgba::hex(0x7B5CFF)) } else { None };
+                    }
+                    if let Some(c) = &mut fx.color_overlay {
+                        crate::colorui::edit(ui, c);
+                    }
+                }
+                _ => {
+                    crate::theme::slider64(ui, "Desenfoque gaussiano", &mut fx.gaussian_blur, 0.0..=60.0, " pt");
                 }
             }
         }
-        let mut outline = fx.outline.is_some();
-        if ui.checkbox(&mut outline, RichText::new("Contorno").font(crate::theme::semibold(12.5))).changed() {
-            fx.outline = if outline { Some((Rgba::WHITE, 3.0)) } else { None };
-        }
-        if let Some((c, w)) = &mut fx.outline {
-            ui.horizontal(|ui| {
-                let mut cc = crate::theme::to_c32(*c);
-                if ui.color_edit_button_srgba(&mut cc).changed() {
-                    *c = crate::theme::from_c32(cc);
-                }
-                ui.add(egui::DragValue::new(w).range(0.5..=50.0).suffix(" pt"));
-            });
-        }
-        let mut overlay = fx.color_overlay.is_some();
-        if ui.checkbox(&mut overlay, RichText::new("Superposición de color").font(crate::theme::semibold(12.5))).changed() {
-            fx.color_overlay = if overlay { Some(Rgba::hex(0x7B5CFF)) } else { None };
-        }
-        if let Some(c) = &mut fx.color_overlay {
-            let mut cc = crate::theme::to_c32(*c);
-            if ui.color_edit_button_srgba(&mut cc).changed() {
-                *c = crate::theme::from_c32(cc);
-            }
-        }
-        crate::theme::slider64(ui, "Desenfoque gaussiano", &mut fx.gaussian_blur, 0.0..=60.0, " pt");
         if fx != before {
+            fx.note_changes((&before, opacity, &vfx), (opacity, &vfx));
             self.live_edit("Efectos", |t| {
                 if let Some(n) = t.doc.get_mut(id) {
                     n.effects = fx;
@@ -417,32 +441,12 @@ impl App {
         }
         *budget -= 1;
         let style = self.plain_style(fam);
-        let tex = (|| {
-            let font = self.fonts.face(fam, &style)?;
-            let ppp = ctx.pixels_per_point() as f64;
-            let size = 15.0 * ppp;
-            let glyphs = font.shape(fam);
-            // A font without the name's letters (symbols, other scripts) shows it in the
-            // interface's type instead of empty boxes.
-            if glyphs.iter().filter(|g| g.gid == 0).count() * 3 > glyphs.len() {
-                return None;
-            }
-            let width: f64 = glyphs.iter().map(|g| g.adv).sum::<f64>() * size;
-            let (w, h) = ((width.ceil() as u32 + 4).clamp(4, 1600), (size * 1.45).ceil() as u32);
-            let mut pm = tiny_skia::Pixmap::new(w, h)?;
-            let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
-            paint.set_color_rgba8(255, 255, 255, 255);
-            let mut x = 2.0;
-            for g in glyphs.iter() {
-                if let Some(p) = font.glyph_path(g.gid) {
-                    let a = kurbo::Affine::translate((x + g.dx * size, size * 1.08)) * kurbo::Affine::scale(size);
-                    pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, crate::render::skia_xf(a), None);
-                }
-                x += g.adv * size;
-            }
-            let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pm.data());
-            Some(ctx.load_texture(format!("font-sample-{fam}"), img, egui::TextureOptions::LINEAR))
-        })();
+        // Drawn from the font file read for it and let go (text.rs): the list never keeps
+        // hundreds of fonts in memory, and a font that can't be drawn shows its name plainly.
+        let tex = crate::text::sample_image(&self.fonts, fam, &style, 15.0 * ctx.pixels_per_point() as f64).map(|pm| {
+            let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+            ctx.load_texture(format!("font-sample-{fam}"), img, egui::TextureOptions::LINEAR)
+        });
         self.font_samples.insert(fam.to_string(), tex.clone());
         tex
     }
@@ -492,16 +496,21 @@ impl App {
     /// chosen; then the styles.
     fn font_picker(&mut self, ui: &mut egui::Ui, cf: &CharFmt) -> Option<(String, String)> {
         let mut out = None;
-        let shown = if self.fonts.has_family(&cf.family) { cf.family.clone() } else { format!("{} (falta)", cf.family) };
         // The two pickers share the row's width; the family list is as tall as the window allows.
         let row = ui.available_width() - ui.spacing().item_spacing.x - 8.0;
         let (fw, sw) = ((row * 0.6).max(100.0), (row * 0.4).max(70.0));
         let tall = (ui.ctx().content_rect().height() - 220.0).clamp(200.0, 560.0);
         let id = ui.id().with("font-field");
-        let (typed_id, open_id, hi_id, rect_id) = (id.with("typed"), id.with("open"), id.with("hi"), id.with("list-rect"));
+        let (typed_id, open_id, hi_id, rect_id, orig_id) = (id.with("typed"), id.with("open"), id.with("hi"), id.with("list-rect"), id.with("orig"));
         let mut typed: Option<String> = ui.data(|d| d.get_temp(typed_id));
         let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         let mut hi: usize = ui.data(|d| d.get_temp(hi_id)).unwrap_or(0);
+        // While the list is open it keeps to the family it opened with: the text shows each
+        // family under the pointer, and following that would turn the name in the field into a
+        // search (the list then shrank under the pointer and the click missed the font).
+        let orig: Option<String> = ui.data(|d| d.get_temp(orig_id));
+        let base = if open { orig.unwrap_or_else(|| cf.family.clone()) } else { cf.family.clone() };
+        let shown = if self.fonts.has_family(&base) { base.clone() } else { format!("{base} (falta)") };
         let mut text = typed.clone().unwrap_or_else(|| shown.clone());
         let resp = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(fw).hint_text("Fuente"));
         let mut just_opened = false;
@@ -510,6 +519,7 @@ impl App {
             open = true;
             just_opened = true;
             typed = Some(text.clone());
+            ui.data_mut(|d| d.insert_temp(orig_id, cf.family.clone()));
             if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
                 let n = text.chars().count();
                 st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
@@ -542,7 +552,7 @@ impl App {
         }
         // With nothing typed the list opens at the family in use.
         if just_opened && q.is_empty() {
-            hi = found.iter().position(|f| *f == cf.family).unwrap_or(0);
+            hi = found.iter().position(|f| *f == base).unwrap_or(0);
         }
         let mut pick: Option<String> = None;
         let mut close = false;
@@ -573,7 +583,7 @@ impl App {
                     for i in range {
                         let fam = &found[i];
                         let (r, rr) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
-                        let on = i == hi || *fam == cf.family;
+                        let on = i == hi || *fam == base;
                         if i == hi {
                             ui.painter().rect_filled(r, 6.0, sel);
                         } else if rr.hovered() {
@@ -607,7 +617,10 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(rect_id, l.response.rect));
             }
             // A press outside the field and the list closes it.
-            let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| !resp.rect.contains(p) && !ui.data(|d| d.get_temp::<egui::Rect>(rect_id)).map(|r| r.contains(p)).unwrap_or(false)).unwrap_or(false));
+            // (The list's place is read first: asking egui for it while reading the pointer locked
+            // it up — clicking a font froze PressCraft.)
+            let list_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(rect_id));
+            let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|p| !resp.rect.contains(p) && !list_rect.map(|r| r.contains(p)).unwrap_or(false)).unwrap_or(false));
             if outside && pick.is_none() {
                 close = true;
             }
@@ -626,8 +639,12 @@ impl App {
         }
         if close {
             self.end_font_preview();
+            // The fonts shown while choosing go (the one chosen stays).
+            let chosen = out.as_ref().map(|(f, _)| f.clone());
+            self.release_unused_fonts(chosen.as_deref());
             open = false;
             typed = None;
+            ui.data_mut(|d| d.remove::<String>(orig_id));
             ui.memory_mut(|m| m.surrender_focus(id));
         }
         ui.data_mut(|d| {
@@ -665,9 +682,8 @@ impl App {
         if ui.add(egui::DragValue::new(&mut size).range(1.0..=1296.0).speed(0.2).suffix(" pt")).changed() {
             self.format_text("Tamaño", &move |f| f.size = size);
         }
-        let mut c = crate::theme::to_c32(cf.color);
-        if ui.color_edit_button_srgba(&mut c).changed() {
-            let col = crate::theme::from_c32(c);
+        let mut col = cf.color;
+        if crate::colorui::edit(ui, &mut col) {
             self.format_text("Color de texto", &move |f| f.color = col);
         }
         crate::panels::sep(ui, &pal);
@@ -713,10 +729,7 @@ impl App {
             ui.label("Línea base");
             ui.add(egui::DragValue::new(&mut v.baseline).range(-200.0..=200.0).speed(0.2).suffix(" pt"));
             ui.label("Color");
-            let mut c = crate::theme::to_c32(v.color);
-            if ui.color_edit_button_srgba(&mut c).changed() {
-                v.color = crate::theme::from_c32(c);
-            }
+            crate::colorui::edit(ui, &mut v.color);
             ui.end_row();
         });
         ui.horizontal(|ui| {
@@ -824,7 +837,9 @@ impl App {
         crate::studio::section(ui, &pal, "Estilos de párrafo");
         let mut apply_p = None;
         for (name, cf) in &paras {
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
+            // Dragged onto a text (chosen or not), it gives its paragraphs this style.
+            crate::dropstyle::source(&resp, crate::dropstyle::StyleDrop::ParaStyle(name.clone()));
             let on = current.as_deref() == Some(name.as_str());
             if on {
                 ui.painter().rect_filled(r, CornerRadius::same(5), pal.accent_soft);
@@ -838,7 +853,7 @@ impl App {
                 apply_p = Some(name.clone());
             }
         }
-        if ui.button("＋ Nuevo estilo a partir del texto").clicked() {
+        if ui.button("+ Nuevo estilo a partir del texto").clicked() {
             let cf = self.current_char_fmt();
             let pf = self.current_para().map(|p| p.0).unwrap_or_default();
             self.edit("Nuevo estilo de párrafo", |t| {
@@ -850,10 +865,13 @@ impl App {
         crate::studio::section(ui, &pal, "Estilos de carácter");
         let mut apply_c = None;
         for name in &chars {
-            if ui.selectable_label(false, format!("A  {name}")).clicked() {
+            let r = ui.selectable_label(false, format!("A  {name}")).interact(Sense::drag());
+            crate::dropstyle::source(&r, crate::dropstyle::StyleDrop::CharStyle(name.clone()));
+            if r.clicked() {
                 apply_c = Some(name.clone());
             }
         }
+        small_label(ui, &pal, "Arrastra un estilo a un texto para aplicárselo.");
         if let Some(n) = apply_p {
             self.apply_para_style(&n);
         }

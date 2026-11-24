@@ -41,7 +41,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t == "guides" || t == "seltext" || t == "widths" => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || t == "guides" || t == "seltext" || t == "widths" || t == "startform" => return,
         // =flyoutall opens it on «Todas» (app.rs sets the filter first).
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
@@ -119,7 +119,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // two nodes chosen with ⇧.
         Ok("nodes") => {
             let shift = Modifiers { shift: true, ..Modifiers::NONE };
-            let star = p(800.0, 650.0);
+            let star = p(std::env::var("PRESSCRAFT_AT_X").ok().and_then(|v| v.parse().ok()).unwrap_or(800.0), std::env::var("PRESSCRAFT_AT_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(650.0));
             match frame {
                 20 => {
                     ev.push(Event::PointerMoved(star));
@@ -135,6 +135,43 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
             let _ = shift;
             return;
         }
+        // The selection's box: the logo picked, then the pointer just outside its top right corner
+        // (=handlesrot: the rotation handle and pointer) or its right side's middle (=handlesskew:
+        // the skew handle and pointer).
+        Ok(v @ ("handlesrot" | "handlesskew")) => {
+            let logo = p(752.0, 608.0);
+            let near = if v == "handlesrot" { p(856.0, 510.0) } else { p(858.0, 610.0) };
+            match frame {
+                20 => ev.push(Event::PointerMoved(logo)),
+                21 => ev.push(down(logo)),
+                22 => ev.push(up(logo)),
+                40 => ev.push(Event::PointerMoved(near)),
+                _ => {}
+            }
+            return;
+        }
+        // A font chosen for real text: the text frame of page 2 picked with the selection tool,
+        // the font field clicked, the pointer over a few families (each shown on the text) and
+        // one clicked. PRESSCRAFT_FONTFIELD=x,y places the field.
+        Ok("fontspick") => {
+            let text = p(880.0, 170.0);
+            let (fx, fy) = std::env::var("PRESSCRAFT_FONTFIELD").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)))).unwrap_or((150.0, 168.0));
+            let field = p(fx, fy);
+            match frame {
+                20 => ev.push(Event::PointerMoved(text)),
+                21 => ev.push(down(text)),
+                22 => ev.push(up(text)),
+                40 => ev.push(Event::PointerMoved(field)),
+                41 => ev.push(down(field)),
+                42 => ev.push(up(field)),
+                // Over the rows below the field, one after another.
+                60..=120 if frame % 10 == 0 => ev.push(Event::PointerMoved(p(fx, fy + 40.0 + (frame - 60) as f32 * 4.0))),
+                130 => ev.push(down(p(fx, fy + 40.0 + 60.0 * 4.0))),
+                131 => ev.push(up(p(fx, fy + 40.0 + 60.0 * 4.0))),
+                _ => {}
+            }
+            return;
+        }
         // The font field: a click, then «hn» typed (Helvetica Neue's initials).
         Ok(v @ ("fonts" | "fontsall")) => {
             let field = p(150.0, 168.0);
@@ -144,6 +181,72 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
                 42 => ev.push(up(field)),
                 50 if v == "fonts" => ev.push(Event::Text("hn".into())),
                 _ => {}
+            }
+            return;
+        }
+        // Something carried from PRESSCRAFT_FROM to PRESSCRAFT_TO (x,y each: a swatch onto an
+        // object...), let go there (=drag) or still held when the picture is taken (=draghold).
+        // PRESSCRAFT_PALETTE=n opens a palette first; PRESSCRAFT_TOOL=x,y clicks a tool button.
+        Ok(v @ ("drag" | "draghold")) => {
+            let at = |k: &str, d: (f32, f32)| std::env::var(k).ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)))).unwrap_or(d);
+            let (a, b) = (at("PRESSCRAFT_FROM", (60.0, 300.0)), at("PRESSCRAFT_TO", (720.0, 450.0)));
+            let (a, b) = (p(a.0, a.1), p(b.0, b.1));
+            // First PRESSCRAFT_SELECT (x,y) clicked and PRESSCRAFT_PREKEY pressed.
+            if let Some(s) = std::env::var("PRESSCRAFT_SELECT").ok().and_then(|v| v.split_once(',').and_then(|(x, y)| Some(p(x.parse().ok()?, y.parse().ok()?)))) {
+                match frame {
+                    40 => {
+                        ev.push(Event::PointerMoved(s));
+                        ev.push(down(s));
+                    }
+                    41 => ev.push(up(s)),
+                    _ => {}
+                }
+            }
+            if frame == 50 {
+                if let Some(k) = std::env::var("PRESSCRAFT_PREKEY").ok().and_then(|k| Key::from_name(&k.to_uppercase())) {
+                    ev.push(key(k));
+                    ev.push(key_up(k));
+                }
+            }
+            match frame {
+                60 => ev.push(Event::PointerMoved(a)),
+                61 => ev.push(down(a)),
+                62..=100 => ev.push(Event::PointerMoved(a + (b - a) * ((frame - 61) as f32 / 39.0))),
+                120 if v == "drag" => ev.push(up(b)),
+                _ => {}
+            }
+            // Then PRESSCRAFT_KEY (a letter: a tool's key) and the clicks of PRESSCRAFT_CLICKS
+            // (x,y;x,y...), ten frames apart; a click marked with * is a double click.
+            if frame == 125 {
+                if let Some(k) = std::env::var("PRESSCRAFT_KEY").ok().and_then(|k| Key::from_name(&k.to_uppercase())) {
+                    ev.push(key(k));
+                    ev.push(key_up(k));
+                }
+            }
+            let clicks: Vec<(Pos2, bool)> = std::env::var("PRESSCRAFT_CLICKS")
+                .ok()
+                .map(|v| {
+                    v.split(';')
+                        .filter_map(|c| {
+                            let dbl = c.ends_with('*');
+                            let (x, y) = c.trim_end_matches('*').split_once(',')?;
+                            Some((p(x.trim().parse().ok()?, y.trim().parse().ok()?), dbl))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (i, (c, dbl)) in clicks.into_iter().enumerate() {
+                let f = 130 + 10 * i as u64;
+                if frame == f {
+                    ev.push(Event::PointerMoved(c));
+                    ev.push(down(c));
+                } else if frame == f + 1 {
+                    ev.push(up(c));
+                    if dbl {
+                        ev.push(down(c));
+                        ev.push(up(c));
+                    }
+                }
             }
             return;
         }
@@ -261,6 +364,41 @@ fn shape_sheet(path: &str) {
     let _ = pm.save_png(path);
 }
 
+/// `--fonttest`: every installed family as the font list and the text use it — its usual face
+/// loaded, its name and a sentence shaped and drawn — with any panic caught and named, and the
+/// memory the fonts kept.
+pub fn font_test() -> bool {
+    let t0 = std::time::Instant::now();
+    let mut db = crate::text::FontDb::new();
+    db.set_faces(crate::text::scan_system());
+    let fams: Vec<String> = db.families.keys().cloned().collect();
+    println!("{} familias ({:.1} s para encontrarlas)", fams.len(), t0.elapsed().as_secs_f64());
+    // The panics are counted here, not printed for each one.
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut failed = vec![];
+    for fam in &fams {
+        let styles = db.styles(fam);
+        let style = styles.iter().find(|s| *s == "Regular" || *s == "Roman" || *s == "Book").cloned().or_else(|| styles.first().cloned()).unwrap_or_default();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(f) = db.face(fam, &style) {
+                for text in [fam.as_str(), "Ágil murciélago comía kiwi feliz ñ ç — 123"] {
+                    for g in f.shape(text).iter() {
+                        let _ = f.glyph_path(g.gid);
+                    }
+                }
+            }
+            let _ = crate::text::sample_image(&db, fam, &style, 15.0);
+        }));
+        if res.is_err() {
+            failed.push(fam.clone());
+        }
+    }
+    let _ = std::panic::take_hook();
+    println!("{} familias probadas en {:.1} s; fallan: {}", fams.len(), t0.elapsed().as_secs_f64(), if failed.is_empty() { "ninguna".to_string() } else { failed.join(", ") });
+    println!("memoria de las fuentes cargadas: {:.0} MB", db.loaded_bytes() as f64 / 1e6);
+    failed.is_empty()
+}
+
 pub fn run() -> bool {
     if let Ok(path) = std::env::var("PRESSCRAFT_SHAPES") {
         shape_sheet(&path);
@@ -288,8 +426,13 @@ pub fn run() -> bool {
     let bytes = std::fs::read(&f).unwrap_or_default();
     check("guardar como PDF de PressCraft", saved && bytes.starts_with(b"%PDF-") && bytes.ends_with(b"%%EOF\n"), &mut r);
     check("el PDF lleva páginas y el documento adjunto", bytes.windows(10).filter(|w| w == b"/Type /Pag").count() > tab.doc.pages.len() && bytes.windows(13).any(|w| w == b"/EmbeddedFile"), &mut r);
+    // A CMYK document carries its printing condition (a profile installed on the computer).
+    let cmyk = crate::icc::cmyk();
+    eprintln!("perfiles CMYK instalados: {} (por omisión: {})", cmyk.len(), crate::icc::default_cmyk().unwrap_or_else(|| "ninguno".into()));
+    let intent_ok = cmyk.is_empty() || (tab.doc.cmyk_profile.is_some() && bytes.windows(14).any(|w| w == b"/OutputIntents") && bytes.windows(18).any(|w| w == b"/DestOutputProfile"));
+    check("documento CMYK: el PDF lleva su perfil de impresión", intent_ok && cmyk.iter().all(|p| !p.name.is_empty() && crate::icc::find(&p.name).is_some()), &mut r);
     let loaded = crate::fileio::open_any(&f);
-    check("abrir el PDF para seguir editando", loaded.as_ref().map(|d| d.pages.len() == tab.doc.pages.len() && d.stories.len() == tab.doc.stories.len() && d.next_id == tab.doc.next_id).unwrap_or(false), &mut r);
+    check("abrir el PDF para seguir editando", loaded.as_ref().map(|d| d.pages.len() == tab.doc.pages.len() && d.stories.len() == tab.doc.stories.len() && d.next_id == tab.doc.next_id && d.cmyk_profile == tab.doc.cmyk_profile).unwrap_or(false), &mut r);
     // A copy rewritten by another program still opens if the document's zip is in it.
     let mut rewritten = bytes.clone();
     if let Some(m) = rewritten.windows(crate::export::PDF_DATA_KEY.len()).position(|w| w == crate::export::PDF_DATA_KEY.as_bytes()) {
@@ -422,6 +565,41 @@ pub fn run() -> bool {
         let kept = back.as_ref().map(|b| b.library == d.library && b.look.grid_kind == 2 && b.pages[0].zero() == kurbo::Point::new(10.0, 20.0)).unwrap_or(false);
         let defaults = older.map(|o| o.library.brushes.is_empty() && o.look == GuideLook::default() && o.pages[0].origin.is_none()).unwrap_or(false);
         check("biblioteca de contornos, guías y punto cero del documento (y archivos anteriores)", kept && defaults, &mut r);
+    }
+    // Appearance: a fill and a stroke added over a rectangle's own are drawn (the stroke out to
+    // its outer edge, the box grows with it) and saved; the palettes list effects newest first.
+    {
+        let mut d = tab.doc.clone();
+        let page = &mut d.pages[0];
+        page.layers = vec![Node::new(9000, "Capa", Kind::Group)];
+        page.bg = Some(Rgba::WHITE);
+        let mut n = Node::new(9001, "Caja", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 60.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::rgb(0, 0, 255)), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
+        let b0 = n.page_bounds();
+        n.appearance.push(Appearance::Fill(Paint::Solid(Rgba::rgb(0, 255, 0).with_a(0.5))));
+        n.appearance.push(Appearance::Stroke(StrokeStyle::solid(Rgba::rgb(255, 0, 0), 10.0)));
+        let b1 = n.page_bounds();
+        page.layers[0].children.push(n);
+        let layouts = std::collections::HashMap::new();
+        let ctx = crate::render::Ctx { doc: &d, fonts: &fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+        let pm = crate::render::render_page_image(&ctx, &d.pages[0], 1.0, false);
+        let px = |x: u32, y: u32| pm.as_ref().and_then(|p| p.pixel(x, y)).map(|c| (c.red(), c.green(), c.blue())).unwrap_or((0, 0, 0));
+        // Inside: blue under half-green; on the edge's outer half (x 96..100): red.
+        let (inside, edge) = (px(150, 130), px(97, 130));
+        let grew = matches!((b0, b1), (Some(a), Some(b)) if (a.x0 - b.x0 - 5.0).abs() < 0.6);
+        let saved = serde_json::to_string(&d).ok().and_then(|s| serde_json::from_str::<Document>(&s).ok()).map(|back| back.pages[0].layers[0].children[0].appearance.len() == 2).unwrap_or(false);
+        let mut fx = Effects::default();
+        let before = fx.clone();
+        fx.outer_glow.on = true;
+        fx.note_changes((&before, 1.0, &VectorFx::default()), (1.0, &VectorFx::default()));
+        let b2 = fx.clone();
+        fx.drop_shadow.on = true;
+        fx.note_changes((&b2, 1.0, &VectorFx::default()), (1.0, &VectorFx::default()));
+        let listed = fx.listed(&[0, 1, 2, 3, 4, 5], 1.0, &VectorFx::default());
+        check(
+            "apariencia: relleno y trazo añadidos (se dibujan, amplían la caja y se guardan); el último efecto primero",
+            inside.1 > 100 && inside.2 > 100 && edge.0 > 200 && edge.1 < 60 && grew && saved && listed.starts_with(&[0, 2]),
+            &mut r,
+        );
     }
     // The Outline view draws lines only.
     {
@@ -634,6 +812,32 @@ pub fn run() -> bool {
         node_op(&mut p, 0, None, NodeOp::Reverse);
         let back = p.subs[0].nodes[0].p == [100.0, 0.0] && p.subs[0].nodes[3].p == [100.0, 100.0];
         check("nodos: simétrico, punto inicial y dirección invertida", sym && start && back, &mut r);
+        // A double click goes round the types: cúspide → simétrico → suavizado → cúspide.
+        let mut q = VPath { subs: vec![SubPath { nodes: vec![PNode::corner(0.0, 0.0), PNode::corner(50.0, 40.0), PNode::corner(100.0, 0.0)], closed: false }] };
+        let mut types = vec![];
+        for _ in 0..3 {
+            let op = crate::palettes::next_node_type(&q.subs[0].nodes[1]);
+            node_op(&mut q, 0, Some(1), op);
+            let nd = q.subs[0].nodes[1];
+            types.push(if !nd.smooth { "cúspide" } else if nd.sym { "simétrico" } else { "suavizado" });
+        }
+        check(&format!("nodos: doble clic cambia el tipo ({})", types.join(" → ")), types == ["simétrico", "suavizado", "cúspide"], &mut r);
+        // A curve, then its next stretch made straight: the node between them keeps the curve's
+        // handle along the line (a connector), its handle towards the line hidden.
+        let mut c = VPath {
+            subs: vec![SubPath {
+                nodes: vec![
+                    PNode { p: [0.0, 0.0], cin: [0.0, 0.0], cout: [30.0, -30.0], smooth: false, sym: false, connector: false },
+                    PNode { p: [100.0, 0.0], cin: [70.0, -30.0], cout: [130.0, 30.0], smooth: true, sym: false, connector: false },
+                    PNode { p: [200.0, 0.0], cin: [170.0, 30.0], cout: [200.0, 0.0], smooth: false, sym: false, connector: false },
+                ],
+                closed: false,
+            }],
+        };
+        node_op(&mut c, 0, Some(1), NodeOp::ToLine);
+        let b = c.subs[0].nodes[1];
+        let joined = b.connector && b.cout == b.p && b.cin[1].abs() < 1e-9 && (b.cin[0] - (100.0 - 30.0f64.hypot(30.0))).abs() < 1e-9;
+        check("nodos: curva que sigue en recta, nodo de unión con el manejador en la dirección de la recta", joined, &mut r);
     }
     // Live shapes by their handles: one corner of a rectangle alone or all of them, a star's
     // inner point (sharpness and turn) and the rounding of its corners.
@@ -656,6 +860,30 @@ pub fn run() -> bool {
         }
         let curved = s.to_bez().elements().iter().any(|e| matches!(e, kurbo::PathEl::QuadTo(..)));
         check("formas interactivas: una esquina o todas, nitidez de la estrella y redondeo", one && all && clamp && sharp && curved, &mut r);
+    }
+    // Text is an object: artistic text scales with its handles (its letters too), a text frame
+    // turns and slants and is drawn that way.
+    {
+        let art = |kind: TextKind| Node::new(7, "T", Kind::Text(TextData { kind, w: 80.0, h: 20.0, xf: Xf::translate(10.0, 10.0), story: 1, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() }));
+        let mut a = art(TextKind::Artistic);
+        crate::tools::resize_node(&mut a, Affine::translate((10.0, 10.0)) * Affine::scale(2.0) * Affine::translate((-10.0, -10.0)), true);
+        let scaled = matches!(&a.kind, Kind::Text(t) if (t.xf.a().as_coeffs()[0] - 2.0).abs() < 1e-9 && t.w == 80.0);
+        let mut f = art(TextKind::Frame);
+        crate::tools::resize_node(&mut f, Affine::translate((10.0, 10.0)) * Affine::scale(2.0) * Affine::translate((-10.0, -10.0)), true);
+        let reflowed = matches!(&f.kind, Kind::Text(t) if t.w == 160.0 && (t.xf.a().as_coeffs()[0] - 1.0).abs() < 1e-9);
+        let mut t = DocTab::new(crate::sample::sample_document(), None);
+        t.relayout(&fonts);
+        let ctx = |t: &DocTab| crate::render::render_page_image(&crate::render::Ctx { doc: &t.doc, fonts: &fonts, layouts: &t.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None }, &t.doc.pages[0], 0.5, false).map(|p| p.data().to_vec()).unwrap_or_default();
+        let before = ctx(&t);
+        let frame = t.doc.pages[0].layers.iter().flat_map(|l| l.children.iter()).find(|c| matches!(c.kind, Kind::Text(_))).map(|c| c.id);
+        let (m, _) = crate::tools::skew_affine(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), 1, kurbo::Point::ZERO, kurbo::Point::new(20.0, 0.0), None, false);
+        if let Some(n) = frame.and_then(|id| t.doc.get_mut(id)) {
+            n.transform_by(Affine::translate((150.0, 150.0)) * Affine::rotate(0.4) * Affine::translate((-150.0, -150.0)) * m);
+        }
+        t.touch();
+        t.relayout(&fonts);
+        let after = ctx(&t);
+        check("texto como objeto: el artístico escala, el de párrafo cambia su marco, y se dibuja girado e inclinado", scaled && reflowed && frame.is_some() && !after.is_empty() && after != before, &mut r);
     }
     // The person's own shapes: kept from the canvas in a 0..1 box with their proportions, drawn
     // into any box, and saved with the settings.

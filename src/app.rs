@@ -171,6 +171,8 @@ pub struct DocTab {
     /// within the selection's box (0..1 across and down, or beyond it), so it moves and grows
     /// with it; for another selection it's the box's middle again.
     pub pivot: Option<(Vec<u64>, kurbo::Point)>,
+    /// An HDR document's view exposure in stops (colours brighter than white come in below 0).
+    pub exposure: f32,
 }
 
 impl DocTab {
@@ -202,28 +204,45 @@ impl DocTab {
             fit_state: None,
             last_view: Rect::NOTHING,
             pivot: None,
+            exposure: 0.0,
         }
     }
-    /// The selection's centre point on its page (the box's middle unless it was moved).
+    /// The selection's centre point on its page (the box's middle unless it was moved). It sits
+    /// in the selection's own box, so it turns and slants with the object.
     pub fn pivot_point(&self) -> Option<kurbo::Point> {
-        let b = self.sel_bounds()?;
-        match &self.pivot {
-            Some((ids, uv)) if *ids == self.sel => Some(kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height())),
-            _ => Some(b.center()),
-        }
+        let (f, b) = self.sel_box()?;
+        Some(self.pivot_in_box(f, b))
     }
-    /// The centre point for the selection when its box was `b` (while it's being changed).
-    pub fn pivot_in(&self, b: kurbo::Rect) -> kurbo::Point {
-        match &self.pivot {
-            Some((ids, uv)) if *ids == self.sel => kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height()),
-            _ => b.center(),
-        }
+    /// The centre point for the selection when its box was `b` in the units `f` puts on the page
+    /// (while it's being changed).
+    pub fn pivot_in_box(&self, f: kurbo::Affine, b: kurbo::Rect) -> kurbo::Point {
+        let uv = match &self.pivot {
+            Some((ids, uv)) if *ids == self.sel => *uv,
+            _ => kurbo::Point::new(0.5, 0.5),
+        };
+        f * kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height())
     }
     /// Puts the selection's centre point at `p` (on its page).
     pub fn set_pivot(&mut self, p: kurbo::Point) {
-        let Some(b) = self.sel_bounds() else { return };
-        let rel = |v: f64, a: f64, w: f64| if w > 1e-9 { (v - a) / w } else { 0.5 };
-        self.pivot = Some((self.sel.clone(), kurbo::Point::new(rel(p.x, b.x0, b.width()), rel(p.y, b.y0, b.height()))));
+        let Some((f, b)) = self.sel_box() else { return };
+        let q = f.inverse() * p;
+        let rel = |v: f64, a: f64, w: f64| if w.abs() > 1e-9 { (v - a) / w } else { 0.5 };
+        self.pivot = Some((self.sel.clone(), kurbo::Point::new(rel(q.x, b.x0, b.width()), rel(q.y, b.y0, b.height()))));
+    }
+    /// The selection's box: one object's own box (it turns, slants and scales with it: the
+    /// limits it was made with), or for several the box round them all on the page. Returns the
+    /// box in its own units and the transform that puts those units on the page.
+    pub fn sel_box(&self) -> Option<(kurbo::Affine, kurbo::Rect)> {
+        let sel = self.selected();
+        if sel.len() == 1 {
+            if let Some((f, b)) = sel[0].own_box() {
+                if f.determinant().abs() > 1e-12 {
+                    return Some((f, b));
+                }
+            }
+        }
+        let r = sel.iter().filter_map(|n| n.box_page_bounds()).reduce(|a, b| a.union(b))?;
+        Some((kurbo::Affine::IDENTITY, r))
     }
     /// Remembers the document before a change (one undo step) and marks it changed.
     pub fn snapshot(&mut self, label: &str) {
@@ -343,6 +362,11 @@ impl DocTab {
                     if t.kind == TextKind::Artistic {
                         t.w = w.max(4.0);
                         t.h = h.max(4.0);
+                    } else if t.opts.autosize {
+                        // A frame that grows with its text (InDesign's Auto-Size): as tall as it,
+                        // its bottom inset under it.
+                        let bottom = t.opts.insets.map(|i| i[2]).unwrap_or(t.inset);
+                        t.h = (h + bottom).max(12.0);
                     }
                 }
             }
@@ -360,14 +384,9 @@ impl DocTab {
     pub fn first_selected(&self) -> Option<&Node> {
         self.sel.first().and_then(|id| self.doc.get(*id))
     }
+    /// The selection's box on the page, axis-aligned (out to the outlines, effects left out).
     pub fn sel_bounds(&self) -> Option<kurbo::Rect> {
-        let mut r: Option<kurbo::Rect> = None;
-        for n in self.selected() {
-            if let Some(b) = n.page_bounds() {
-                r = Some(r.map(|x| x.union(b)).unwrap_or(b));
-            }
-        }
-        r
+        self.selected().iter().filter_map(|n| n.box_page_bounds()).reduce(|a, b| a.union(b))
     }
     /// The page the selection is on.
     pub fn sel_page(&self) -> Option<usize> {
@@ -452,6 +471,8 @@ pub struct Settings {
     pub guides: bool,
     pub grid: bool,
     pub frame_edges: bool,
+    /// Spaces, tabs, line and paragraph ends shown in text (InDesign's hidden characters).
+    pub hidden_chars: bool,
     pub snap: bool,
     /// What snaps (the magnet's list).
     pub snap_to: crate::tools::SnapOpts,
@@ -493,6 +514,7 @@ impl Default for Settings {
             guides: true,
             grid: false,
             frame_edges: true,
+            hidden_chars: false,
             snap: true,
             snap_to: crate::tools::SnapOpts::default(),
             shape_libs: vec![],
@@ -582,6 +604,8 @@ pub struct App {
     pub text_fmt: CharFmt,
     pub fonts: FontDb,
     pub font_rx: Option<std::sync::mpsc::Receiver<Vec<crate::text::FaceInfo>>>,
+    /// New font lists from the font folders' watcher (a font turned on or off while open).
+    pub font_watch: Option<std::sync::mpsc::Receiver<Vec<crate::text::FaceInfo>>>,
     pub tabs: HashMap<(Persona, u8), u8>,
     pub drag: Drag,
     pub stroke_buf: Option<crate::raster::StrokeBuf>,
@@ -704,6 +728,11 @@ impl App {
             text_fmt: CharFmt { family: "Avenir Next".into(), style: "Regular".into(), size: 24.0, ..Default::default() },
             fonts,
             font_rx: Some(rx),
+            font_watch: {
+                let (wtx, wrx) = std::sync::mpsc::channel();
+                crate::text::watch_fonts(wtx);
+                Some(wrx)
+            },
             tabs: HashMap::new(),
             drag: Drag::None,
             stroke_buf: None,
@@ -988,6 +1017,9 @@ impl eframe::App for App {
         let ctx = root.ctx().clone();
         self.frame_no += 1;
         let now = ctx.input(|i| i.time);
+        // How the document in front shows its colours (its mode and profile, an HDR view's
+        // exposure): the colour chips, the editor and the CMYK conversions follow it.
+        crate::colormgmt::set_active(self.tab().map(|t| crate::colormgmt::view_for(&t.doc, t.exposure)).unwrap_or_default());
         // The scripted session reports what was typed into its text frame (keys, then dead keys
         // composed through the input method), so the checks can read it.
         if self.frame_no == 89 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("1") {
@@ -1101,7 +1133,7 @@ impl eframe::App for App {
             }
         }
         // PRESSCRAFT_TEST=seltext: the page's first text frame selected with Mover (its options).
-        if self.frame_no == 20 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("seltext") {
+        if self.frame_no == 20 && (matches!(std::env::var("PRESSCRAFT_TEST").as_deref(), Ok("seltext" | "textframe")) || std::env::var_os("PRESSCRAFT_SELTEXT").is_some()) {
             self.set_tool(Tool::Move);
             if let Some(t) = self.tab_mut() {
                 let mut first = None;
@@ -1142,6 +1174,24 @@ impl eframe::App for App {
                     t.touch();
                 }
             }
+        }
+        // Fonts turned on or off while PressCraft is open (FontCraft, the system): the list and
+        // the text follow at once, as in design apps.
+        let latest = self.font_watch.as_ref().and_then(|rx| rx.try_iter().last());
+        if let (Some(faces), None) = (latest, &self.font_rx) {
+            let before: std::collections::HashSet<String> = self.fonts.family_names().into_iter().collect();
+            self.fonts.set_faces(faces);
+            let added: Vec<String> = self.fonts.family_names().into_iter().filter(|f| !before.contains(f)).collect();
+            self.font_samples.clear();
+            for t in &mut self.docs {
+                t.touch();
+            }
+            if !added.is_empty() {
+                let list = added.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                let more = if added.len() > 3 { format!(" y {} más", added.len() - 3) } else { String::new() };
+                self.notify(format!("Fuentes nuevas disponibles: {list}{more}"), now);
+            }
+            ctx.request_repaint();
         }
         #[cfg(target_os = "macos")]
         self.poll_native_menu(&ctx);
@@ -1475,16 +1525,14 @@ impl App {
                 let k = unit.pts(doc.dpi);
                 if let Some(p) = tab.pages().get(tab.page) {
                     let info = match doc.kind {
-                        DocKind::Pixel => format!("{} × {} px · {:.0} ppp · {}", (p.w * doc.dpi / 72.0).round(), (p.h * doc.dpi / 72.0).round(), doc.dpi, match doc.color_mode {
-                            ColorMode::Rgb => "RGB",
-                            ColorMode::Cmyk => "CMYK",
-                            ColorMode::Gray => "Gris",
-                        }),
-                        _ => format!("{:.1} × {:.1} {} · {}", p.w / k, p.h / k, unit.short(), match doc.color_mode {
-                            ColorMode::Rgb => "RGB",
-                            ColorMode::Cmyk => "CMYK",
-                            ColorMode::Gray => "Gris",
-                        }),
+                        DocKind::Pixel => format!("{} × {} px · {:.0} ppp · {}", (p.w * doc.dpi / 72.0).round(), (p.h * doc.dpi / 72.0).round(), doc.dpi, doc.color_mode.name()),
+                        _ => format!("{:.1} × {:.1} {} · {}", p.w / k, p.h / k, unit.short(), doc.color_mode.name()),
+                    };
+                    // The profile the colours show through, and an HDR view's exposure.
+                    let info = match (&doc.profile, doc.color_mode) {
+                        (_, ColorMode::Hdr) if tab.exposure != 0.0 => format!("{info} · exposición {:+.1}", tab.exposure),
+                        (Some(pr), _) if pr != crate::icc::SRGB => format!("{info} · {pr}"),
+                        _ => info,
                     };
                     ui.label(egui::RichText::new(info).size(12.0).color(pal.muted));
                     let pname = if tab.masters_view { format!("Maestra {}", p.name) } else { format!("Página {} de {}", tab.page + 1, tab.pages().len()) };

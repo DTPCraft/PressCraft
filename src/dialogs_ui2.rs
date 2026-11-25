@@ -306,8 +306,11 @@ impl App {
                     }
                 });
             }
-            Dialog::TextFrame { columns, gutter, inset, valign } => {
+            Dialog::TextFrame { columns, gutter, inset, valign, opts } => {
                 close = escape;
+                // InDesign's Text Frame Options: columns and their rule, the insets (all round or
+                // per side), where the first baseline sits, vertical alignment and justification,
+                // and a frame that grows with its text.
                 egui::Grid::new("tframe").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Columnas");
                     ui.add(egui::DragValue::new(columns).range(1..=12));
@@ -315,11 +318,57 @@ impl App {
                     ui.label("Medianil");
                     ui.add(egui::DragValue::new(gutter).range(0.0..=200.0).suffix(" pt"));
                     ui.end_row();
+                    ui.label("Filete entre columnas");
+                    ui.horizontal(|ui| {
+                        let mut on = opts.col_rule.is_some();
+                        if ui.checkbox(&mut on, "").changed() {
+                            opts.col_rule = on.then_some((0.5, Rgba::BLACK));
+                        }
+                        if let Some((w, c)) = &mut opts.col_rule {
+                            ui.add(egui::DragValue::new(w).range(0.1..=20.0).speed(0.1).suffix(" pt"));
+                            crate::colorui::edit(ui, c);
+                        }
+                    });
+                    ui.end_row();
                     ui.label("Margen interior");
-                    ui.add(egui::DragValue::new(inset).range(0.0..=200.0).suffix(" pt"));
+                    ui.horizontal(|ui| {
+                        let mut per_side = opts.insets.is_some();
+                        if !per_side {
+                            ui.add(egui::DragValue::new(inset).range(0.0..=200.0).suffix(" pt"));
+                        }
+                        if ui.checkbox(&mut per_side, "por lado").changed() {
+                            opts.insets = per_side.then_some([*inset; 4]);
+                        }
+                    });
+                    ui.end_row();
+                    if let Some(ins) = &mut opts.insets {
+                        for (i, name) in ["Arriba", "Derecha", "Abajo", "Izquierda"].iter().enumerate() {
+                            ui.label(*name);
+                            ui.add(egui::DragValue::new(&mut ins[i]).range(0.0..=200.0).suffix(" pt"));
+                            ui.end_row();
+                        }
+                    }
+                    ui.label("Primera línea base");
+                    let names = [(FirstBaseline::Ascent, "Ascendente"), (FirstBaseline::CapHeight, "Altura de mayúsculas"), (FirstBaseline::XHeight, "Altura de la x"), (FirstBaseline::Leading, "Interlineado"), (FirstBaseline::Fixed(12.0), "Fija")];
+                    let shown = names.iter().find(|(f, _)| std::mem::discriminant(f) == std::mem::discriminant(&opts.first_baseline)).map(|(_, n)| *n).unwrap_or("Ascendente");
+                    ui.horizontal(|ui| {
+                        crate::theme::combo("first-baseline").width(150.0).selected_text(shown).show_ui(ui, |ui| {
+                            for (f, n) in names {
+                                if ui.selectable_label(std::mem::discriminant(&f) == std::mem::discriminant(&opts.first_baseline), n).clicked() {
+                                    opts.first_baseline = f;
+                                }
+                            }
+                        });
+                        if let FirstBaseline::Fixed(v) = &mut opts.first_baseline {
+                            ui.add(egui::DragValue::new(v).range(0.0..=500.0).suffix(" pt"));
+                        }
+                    });
                     ui.end_row();
                     ui.label("Alineación vertical");
-                    crate::theme::segmented(ui, &pal, valign, &[(VAlign::Top, "Arriba"), (VAlign::Center, "Centro"), (VAlign::Bottom, "Abajo")], 220.0);
+                    crate::theme::segmented(ui, &pal, valign, &[(VAlign::Top, "Arriba"), (VAlign::Center, "Centro"), (VAlign::Bottom, "Abajo"), (VAlign::Justify, "Justificar")], 280.0);
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut opts.autosize, "El marco crece con su texto (ajuste automático de altura)");
                     ui.end_row();
                 });
                 ui.add_space(12.0);
@@ -328,7 +377,7 @@ impl App {
                         close = true;
                     }
                     if primary(ui, &pal, "Aplicar") {
-                        let (c, g, i, v) = (*columns, *gutter, *inset, *valign);
+                        let (c, g, i, v, o) = (*columns, *gutter, *inset, *valign, opts.clone());
                         let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                         self.edit("Opciones de marco de texto", |t| {
                             for id in ids {
@@ -337,6 +386,7 @@ impl App {
                                     td.gutter = g;
                                     td.inset = i;
                                     td.valign = v;
+                                    td.opts = o.clone();
                                 }
                             }
                         });

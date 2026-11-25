@@ -119,7 +119,7 @@ impl App {
                     }
                 });
             }
-            Dialog::DocSetup { unit, dpi, w, h, facing, bleed, color, profile } => {
+            Dialog::DocSetup { unit, dpi, w, h, facing, bleed, color, profile, scale, anchor } => {
                 close = escape;
                 egui::Grid::new("docsetup").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Ancho");
@@ -140,31 +140,49 @@ impl App {
                     unit_field(ui, bleed, *unit, *dpi);
                     ui.checkbox(facing, "Páginas enfrentadas");
                     ui.end_row();
+                    // The colour mode, and its profile among the ones that suit it (PressCraft's
+                    // own and the computer's), Affinity's way.
                     ui.label("Color");
-                    crate::theme::segmented(ui, &pal, color, &[(ColorMode::Rgb, "RGB"), (ColorMode::Cmyk, "CMYK"), (ColorMode::Gray, "Gris")], 150.0);
-                    if *color == ColorMode::Cmyk {
-                        ui.label("Perfil");
-                        crate::colorui::profile_combo(ui, &pal, "ds-profile", profile, 150.0);
+                    let was = *color;
+                    crate::theme::segmented(ui, &pal, color, &ColorMode::ALL, 220.0);
+                    if *color != was {
+                        *profile = crate::icc::default_for(*color);
                     }
+                    ui.label("Perfil");
+                    crate::colorui::profile_combo(ui, &pal, "ds-profile", *color, profile, 170.0);
                     ui.end_row();
                 });
+                // What the page's content does when its size changes (Affinity's «Escalar
+                // contenido» / «Anclar a la página»).
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label("Contenido");
+                    crate::theme::segmented(ui, &pal, scale, &[(false, "Anclar a la página"), (true, "Escalar con la página")], 260.0);
+                });
+                if !*scale {
+                    ui.horizontal(|ui| {
+                        ui.add_space(70.0);
+                        crate::theme::anchor_picker(ui, &pal, anchor);
+                        ui.add(egui::Label::new(RichText::new("El contenido se queda en el punto elegido: una esquina, el centro de un lado o el centro de la página.").size(11.0).color(pal.muted)).wrap());
+                    });
+                } else {
+                    ui.label(RichText::new("Todo lo de la página crece o se reduce con ella (los trazos y el texto conservan su tamaño).").size(11.0).color(pal.muted));
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary(ui, "Cancelar") {
                         close = true;
                     }
                     if primary(ui, &pal, "Aplicar") {
-                        let (u, r, ww, hh, f, b, c, pr) = (*unit, *dpi, *w, *h, *facing, *bleed, *color, profile.clone());
+                        let (u, r, ww, hh, f, b, c, pr, sc, (ax, ay)) = (*unit, *dpi, *w, *h, *facing, *bleed, *color, profile.clone(), *scale, *anchor);
                         self.edit("Configuración del documento", |t| {
                             t.doc.unit = u;
                             t.doc.dpi = r;
                             t.doc.facing = f;
                             t.doc.bleed = b;
-                            crate::actions::set_color_mode(&mut t.doc, c, None);
-                            if c == ColorMode::Cmyk {
-                                t.doc.cmyk_profile = pr;
-                            }
+                            crate::actions::set_color_mode(&mut t.doc, c, pr);
                             for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
+                                crate::actions::resize_page_content(p, ww, hh, sc, (ax, ay));
                                 p.w = ww;
                                 p.h = hh;
                             }
@@ -220,17 +238,7 @@ impl App {
                     unit_field(ui, h, unit, rdpi);
                     ui.end_row();
                     ui.label("Ancla");
-                    egui::Grid::new("anchor").spacing([2.0, 2.0]).show(ui, |ui| {
-                        for y in 0..3u8 {
-                            for x in 0..3u8 {
-                                let on = *anchor == (x, y);
-                                if ui.selectable_label(on, if on { "●" } else { "○" }).clicked() {
-                                    *anchor = (x, y);
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
+                    crate::theme::anchor_picker(ui, &pal, anchor);
                     ui.end_row();
                 });
                 ui.add_space(12.0);

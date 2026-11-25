@@ -6,7 +6,7 @@
 use crate::app::{DocTab, Persona};
 use crate::model::*;
 use crate::raster::SelOp;
-use eframe::egui::{Pos2, Rect, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 use kurbo::{Affine, BezPath, ParamCurve, ParamCurveNearest, Point, Shape as _};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -459,7 +459,9 @@ pub enum Drag {
     Pan { start_pan: Vec2, start: Pos2 },
     Marquee { page: usize, start: Point, cur: Point, add: bool },
     MoveSel { page: usize, start: Point, orig: Vec<(u64, Node)>, bounds: kurbo::Rect, moved: bool, was_dirty: bool },
-    Scale { page: usize, handle: usize, bounds: kurbo::Rect, orig: Vec<(u64, Node)> },
+    /// A handle of the selection's box: `bounds` in the box's own units, `frame` puts them on
+    /// the page (one object's box turns and slants with it).
+    Scale { page: usize, handle: usize, frame: Affine, bounds: kurbo::Rect, orig: Vec<(u64, Node)> },
     Rotate { page: usize, center: Point, start_angle: f64, orig: Vec<(u64, Node)> },
     Create { page: usize, tool: Tool, start: Point, node: Option<u64> },
     PenDrag { node: u64 },
@@ -497,7 +499,7 @@ pub enum Drag {
     ShapeHandle { node: u64, handle: ShapeHandle, start: Point, orig: Node },
     /// The selection being slanted from the middle handle of a side (1 top, 3 right, 5 bottom,
     /// 7 left), the opposite side (or the centre point, with ⌥) staying put.
-    Skew { page: usize, handle: usize, bounds: kurbo::Rect, start: Point, orig: Vec<(u64, Node)> },
+    Skew { page: usize, handle: usize, frame: Affine, bounds: kurbo::Rect, start: Point, orig: Vec<(u64, Node)> },
 }
 
 /// What the pointer is over around the selection's box, Affinity's way: a handle scales; just
@@ -514,19 +516,69 @@ pub enum HandleZone {
 /// out from the box).
 pub const ZONE_OUT: f32 = 16.0;
 
-/// The zone of the selection box `r` (on screen) under `pos`.
-pub fn handle_zone(r: Rect, pos: Pos2) -> Option<HandleZone> {
-    let hs = handle_points(r);
+/// The corners of a box `b` (in its own units) once `a` puts it on the screen: top left, top
+/// right, bottom right, bottom left in the box's own sense (turned or slanted with its object).
+pub fn box_corners(a: Affine, b: kurbo::Rect) -> [Pos2; 4] {
+    let q = |x: f64, y: f64| {
+        let p = a * Point::new(x, y);
+        Pos2::new(p.x as f32, p.y as f32)
+    };
+    [q(b.x0, b.y0), q(b.x1, b.y0), q(b.x1, b.y1), q(b.x0, b.y1)]
+}
+
+/// The handles of a box given by its corners: nw, n, ne, e, se, s, sw, w.
+pub fn quad_handles(c: &[Pos2; 4]) -> [Pos2; 8] {
+    let mid = |a: Pos2, b: Pos2| Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    [c[0], mid(c[0], c[1]), c[1], mid(c[1], c[2]), c[2], mid(c[2], c[3]), c[3], mid(c[3], c[0])]
+}
+
+/// The middle of a box given by its corners.
+pub fn quad_center(c: &[Pos2; 4]) -> Pos2 {
+    Pos2::new((c[0].x + c[1].x + c[2].x + c[3].x) / 4.0, (c[0].y + c[1].y + c[2].y + c[3].y) / 4.0)
+}
+
+/// Whether `p` is inside the box given by its corners (turned, slanted or flipped).
+pub fn in_quad(c: &[Pos2; 4], p: Pos2) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b) = (c[i], c[(i + 1) % 4]);
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if cross.abs() < 1e-4 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+/// The zone of the selection box (its corners on screen) under `pos`.
+pub fn handle_zone(c: &[Pos2; 4], pos: Pos2) -> Option<HandleZone> {
+    let hs = quad_handles(c);
     if let Some(i) = (0..8).find(|i| hs[*i].distance(pos) <= 7.0) {
         return Some(HandleZone::Scale(i));
     }
-    if r.contains(pos) {
+    if in_quad(c, pos) {
         return None;
     }
     if let Some(i) = [0usize, 2, 4, 6].into_iter().find(|i| (hs[*i].distance(pos) - 7.0) > 0.0 && hs[*i].distance(pos) <= 26.0) {
         return Some(HandleZone::Rotate(i));
     }
     [1usize, 3, 5, 7].into_iter().find(|i| hs[*i].distance(pos) > 7.0 && hs[*i].distance(pos) <= 22.0).map(HandleZone::Skew)
+}
+
+/// The resize pointer for a handle pointing `dir` away from the box's middle.
+pub fn resize_cursor(dir: Vec2) -> egui::CursorIcon {
+    let a = dir.y.atan2(dir.x).to_degrees().rem_euclid(180.0);
+    match a {
+        a if !(22.5..157.5).contains(&a) => egui::CursorIcon::ResizeHorizontal,
+        a if a < 67.5 => egui::CursorIcon::ResizeNwSe,
+        a if a < 112.5 => egui::CursorIcon::ResizeVertical,
+        _ => egui::CursorIcon::ResizeNeSw,
+    }
 }
 
 /// The slant that takes the selection box `b` from `start` to `p` by the middle handle `handle`
@@ -751,29 +803,37 @@ pub fn handle_points(r: Rect) -> [Pos2; 8] {
     [Pos2::new(l, t), Pos2::new(cx, t), Pos2::new(rr, t), Pos2::new(rr, cy), Pos2::new(rr, b), Pos2::new(cx, b), Pos2::new(l, b), Pos2::new(l, cy)]
 }
 
-/// Resizes a node by `m` (page space, scale and move only): frames, rectangles and ellipses
-/// change size (strokes and text keep theirs), paths move their nodes, pixels scale; a picture
-/// inside a frame stays (the frame crops it), as in page layout apps.
+/// Resizes a node by `m` (page space). When the change keeps the object's own axes (it scales
+/// along them, turned or not: its own box scaled), frames, rectangles and ellipses change size
+/// (strokes and text keep theirs) and paths move their nodes; otherwise, and for pixels and
+/// artistic text, it scales. A picture inside a frame stays (the frame crops it), as in page
+/// layout apps.
 pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
-    let plain = |a: Affine| {
+    // The change in the object's own units, when it keeps them axis-aligned.
+    let own = |xf: Affine| {
+        let a = xf.inverse() * m * xf;
         let c = a.as_coeffs();
-        c[1].abs() < 1e-9 && c[2].abs() < 1e-9 && (c[0] - 1.0).abs() < 1e-9 && (c[3] - 1.0).abs() < 1e-9
+        (c[1].abs() < 1e-7 && c[2].abs() < 1e-7).then_some(a)
     };
-    let mc = m.as_coeffs();
-    let (sx, sy) = (mc[0], mc[3]);
     match &mut n.kind {
         // A text frame grows or shrinks and its text flows again (as in layout apps); artistic
         // text is an object of its own size: it scales, its letters with it.
-        Kind::Text(t) if plain(t.xf.a()) && t.kind == TextKind::Frame => {
-            let r = m.transform_rect_bbox(t.xf.a().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, t.w, t.h)));
-            t.xf = Xf::translate(r.x0, r.y0);
+        Kind::Text(t) if t.kind == TextKind::Frame && own(t.xf.a()).is_some() => {
+            let xf = t.xf.a();
+            let a = own(xf).unwrap_or(Affine::IDENTITY);
+            let r = a.transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, t.w, t.h));
+            t.xf.set(xf * Affine::translate((r.x0, r.y0)));
             t.w = r.width().max(4.0);
             t.h = r.height().max(4.0);
         }
-        Kind::Shape(s) if plain(s.xf.a()) && !matches!(s.geom, Geom::Path(_)) => {
-            let old = s.xf.a().transform_rect_bbox(s.local_bounds());
-            let r = m.transform_rect_bbox(old);
-            s.xf = Xf::translate(r.x0, r.y0);
+        Kind::Shape(s) if !matches!(s.geom, Geom::Path(_)) && own(s.xf.a()).is_some() => {
+            let xf = s.xf.a();
+            let a = own(xf).unwrap_or(Affine::IDENTITY);
+            let ac = a.as_coeffs();
+            let (sx, sy) = (ac[0], ac[3]);
+            let lb = s.local_bounds();
+            let r = a.transform_rect_bbox(lb);
+            s.xf.set(xf * Affine::translate((r.x0 - lb.x0, r.y0 - lb.y0)));
             let (w, h) = (r.width().max(0.5), r.height().max(0.5));
             if let Some((gw, gh)) = s.geom.size_mut() {
                 *gw = w;
@@ -784,7 +844,7 @@ pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
                 s.xf.set(s.xf.a() * flip);
             }
         }
-        Kind::Shape(s) if plain(s.xf.a()) => {
+        Kind::Shape(s) if own(s.xf.a()).is_some() => {
             let xf = s.xf.a();
             let a = xf.inverse() * m * xf;
             if let Geom::Path(p) = &mut s.geom {
@@ -1346,7 +1406,7 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
             let sid = doc.new_id();
             let style = doc.para_style("Cuerpo").or_else(|| doc.para_styles.first()).cloned().unwrap();
             doc.stories.push(Story { id: sid, paras: vec![Para::new("", &style.name, style.char.clone(), style.para.clone())], frames: vec![id] });
-            Node::new(id, "Marco de texto", Kind::Text(TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(r.x0, r.y0), story: sid, columns: 1, gutter: 12.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() }))
+            Node::new(id, "Marco de texto", Kind::Text(TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(r.x0, r.y0), story: sid, columns: 1, gutter: 12.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() }))
         }
         _ => mk(Geom::Rect { w, h, r: 0.0, rc: None }, "Rectángulo", fill.clone(), stroke.clone(), false),
     }

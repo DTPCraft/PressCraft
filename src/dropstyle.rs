@@ -280,7 +280,6 @@ impl App {
                 };
                 if let Some(b) = outline {
                     for line in crate::canvas::bez_to_screen(a, &b) {
-                        painter.add(egui::Shape::line(line.clone(), Stroke::new(4.0, Color32::WHITE)));
                         painter.add(egui::Shape::line(line, Stroke::new(2.0, accent)));
                     }
                 }

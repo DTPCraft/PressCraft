@@ -420,7 +420,7 @@ impl App {
         }
         let title = tab.title();
         let intent = crate::export::doc_intent(&tab.doc);
-        let bytes = crate::export::pdf(&title, &imgs, None, intent.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())));
+        let bytes = crate::export::pdf(&title, &imgs, None, crate::export::intent_ref(&intent));
         let to_file = save_pdf || st.printers.get(st.printer).map(|p| p == TO_FILE).unwrap_or(true);
         if to_file {
             if let Some(path) = crate::fileio::pick_save(&format!("{title} — impresión"), "pdf") {

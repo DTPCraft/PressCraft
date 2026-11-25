@@ -1,18 +1,23 @@
-//! The colour profiles (ICC) installed on this computer: macOS's ColorSync folders and Adobe's,
-//! Windows' colour folder, Linux's. Each one's header says its colour space (CMYK, RGB, grey)
-//! and what it is for (a printing condition, a screen...), and its description tag gives its
-//! name. A CMYK document chooses one as the printing condition it is made for (at creation and in
-//! its setup): it travels with the document and goes into the PDFs it makes (their output
-//! intent), which is how print shops know what the colours were meant for.
+//! Colour profiles (ICC) for each colour mode, Affinity's way: the ones built into PressCraft
+//! (sRGB, Display P3, Adobe RGB, ProPhoto, Rec. 2020; linear and HDR spaces; grey gammas;
+//! CIE L*a*b*) and the ones installed on this computer (macOS's ColorSync folders and Adobe's,
+//! Windows' colour folder, Linux's). Each one's header says its colour space (CMYK, RGB, grey,
+//! Lab) and what it is for; its description tag gives its name. A document chooses one for its
+//! mode (at creation and in its setup): colours show through it on screen and in what it
+//! exports, and its PDFs carry it as their output intent.
 
+use crate::model::ColorMode;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Space {
     Cmyk,
     Rgb,
     Gray,
+    Lab,
     Other,
 }
 
@@ -23,6 +28,9 @@ pub struct Profile {
     pub space: Space,
     /// A printing condition (output class), not a screen's or a scanner's.
     pub output: bool,
+    /// Its class can describe a document's colours (not an abstract effect, a device link or a
+    /// named-colour list).
+    pub usable: bool,
 }
 
 /// Where each system keeps colour profiles.
@@ -30,7 +38,7 @@ fn folders() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = vec![];
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
-        v.extend(["/System/Library/ColorSync/Profiles", "/Library/ColorSync/Profiles", "/Library/Application Support/Adobe/Color/Profiles", "/Library/Application Support/Adobe/Color/Profiles/Recommended"].map(PathBuf::from));
+        v.extend(["/System/Library/ColorSync/Profiles", "/Library/ColorSync/Profiles", "/Library/Application Support/Adobe/Color/Profiles"].map(PathBuf::from));
         if let Some(h) = &home {
             v.push(h.join("Library/ColorSync/Profiles"));
         }
@@ -61,9 +69,12 @@ pub fn read(path: &Path) -> Option<Profile> {
         b"CMYK" => Space::Cmyk,
         b"RGB " => Space::Rgb,
         b"GRAY" => Space::Gray,
+        b"Lab " => Space::Lab,
         _ => Space::Other,
     };
-    let output = b.get(12..16)? == b"prtr";
+    let class = b.get(12..16)?;
+    let output = class == b"prtr";
+    let usable = matches!(class, b"prtr" | b"mntr" | b"scnr" | b"spac");
     let count = be32(&b, 128)? as usize;
     let mut name = None;
     for i in 0..count.min(200) {
@@ -91,7 +102,7 @@ pub fn read(path: &Path) -> Option<Profile> {
         break;
     }
     let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
-    Some(Profile { name, path: path.to_path_buf(), space, output })
+    Some(Profile { name, path: path.to_path_buf(), space, output, usable })
 }
 
 /// The profiles in a folder and the folders inside it (Recommended, Profiles...), two levels down.
@@ -130,18 +141,9 @@ pub fn installed() -> &'static [Profile] {
     })
 }
 
-/// A profile's bytes, to carry in a PDF (none when it can't be read or isn't CMYK).
-pub fn cmyk_bytes(name: &str) -> Option<Vec<u8>> {
-    let p = find(name)?;
-    if p.space != Space::Cmyk {
-        return None;
-    }
-    std::fs::read(&p.path).ok()
-}
-
 /// The CMYK printing conditions installed, the usual ones first (FOGRA, SWOP, GRACoL, Japan...).
 pub fn cmyk() -> Vec<&'static Profile> {
-    let mut v: Vec<&Profile> = installed().iter().filter(|p| p.space == Space::Cmyk).collect();
+    let mut v: Vec<&Profile> = installed().iter().filter(|p| p.space == Space::Cmyk && p.usable).collect();
     let rank = |p: &Profile| {
         let n = p.name.to_lowercase().replace(' ', "");
         if n.contains("fogra39") {
@@ -160,7 +162,7 @@ pub fn cmyk() -> Vec<&'static Profile> {
     v
 }
 
-/// A profile by its name.
+/// A profile installed on the computer, by its name.
 pub fn find(name: &str) -> Option<&'static Profile> {
     installed().iter().find(|p| p.name == name)
 }
@@ -168,4 +170,154 @@ pub fn find(name: &str) -> Option<&'static Profile> {
 /// The profile a new CMYK document starts with: the first of the usual ones.
 pub fn default_cmyk() -> Option<String> {
     cmyk().first().map(|p| p.name.clone())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Built-in profiles and the choices of each mode
+
+pub const SRGB: &str = "sRGB IEC61966-2.1";
+pub const SRGB_LINEAR: &str = "sRGB IEC61966-2.1 (lineal)";
+pub const LAB_D50: &str = "CIE L*a*b* D50";
+pub const GRAY_22: &str = "Gris gamma 2.2";
+
+/// PressCraft's own profiles, for every computer: (name, the mode they serve).
+const BUILTIN: [(&str, ColorMode); 15] = [
+    (SRGB, ColorMode::Rgb),
+    ("Display P3", ColorMode::Rgb),
+    ("Adobe RGB (1998)", ColorMode::Rgb),
+    ("ProPhoto RGB", ColorMode::Rgb),
+    ("Rec. ITU-R BT.2020", ColorMode::Rgb),
+    (SRGB_LINEAR, ColorMode::Hdr),
+    ("ACEScg (lineal)", ColorMode::Hdr),
+    ("ACES 2065-1 (lineal)", ColorMode::Hdr),
+    ("Rec. 2020 PQ (HDR10)", ColorMode::Hdr),
+    ("Rec. 2020 HLG", ColorMode::Hdr),
+    ("Display P3 PQ", ColorMode::Hdr),
+    (GRAY_22, ColorMode::Gray),
+    ("Gris gamma 1.8", ColorMode::Gray),
+    ("Gris lineal", ColorMode::Gray),
+    (LAB_D50, ColorMode::Lab),
+];
+
+/// Whether `name` is one of PressCraft's own profiles.
+pub fn is_builtin(name: &str) -> bool {
+    BUILTIN.iter().any(|(n, _)| *n == name)
+}
+
+fn linear(mut p: moxcms::ColorProfile) -> moxcms::ColorProfile {
+    let one = moxcms::ToneReprCurve::Parametric(vec![1.0]);
+    p.red_trc = Some(one.clone());
+    p.green_trc = Some(one.clone());
+    p.blue_trc = Some(one.clone());
+    p.gray_trc = Some(one);
+    p
+}
+
+fn builtin(name: &str) -> Option<moxcms::ColorProfile> {
+    use moxcms::ColorProfile as P;
+    Some(match name {
+        SRGB => P::new_srgb(),
+        "Display P3" => P::new_display_p3(),
+        "Adobe RGB (1998)" => P::new_adobe_rgb(),
+        "ProPhoto RGB" => P::new_pro_photo_rgb(),
+        "Rec. ITU-R BT.2020" => P::new_bt2020(),
+        SRGB_LINEAR => linear(P::new_srgb()),
+        "ACEScg (lineal)" => P::new_aces_cg_linear(),
+        "ACES 2065-1 (lineal)" => P::new_aces_aces_2065_1_linear(),
+        "Rec. 2020 PQ (HDR10)" => P::new_bt2020_pq(),
+        "Rec. 2020 HLG" => P::new_bt2020_hlg(),
+        "Display P3 PQ" => P::new_display_p3_pq(),
+        GRAY_22 => P::new_gray_with_gamma(2.2),
+        "Gris gamma 1.8" => P::new_gray_with_gamma(1.8),
+        "Gris lineal" => P::new_gray_with_gamma(1.0),
+        LAB_D50 => P::new_lab(),
+        _ => return None,
+    })
+}
+
+/// The space a mode's colours are in.
+pub fn space_of(mode: ColorMode) -> Space {
+    match mode {
+        ColorMode::Rgb | ColorMode::Hdr => Space::Rgb,
+        ColorMode::Cmyk => Space::Cmyk,
+        ColorMode::Gray => Space::Gray,
+        ColorMode::Lab => Space::Lab,
+    }
+}
+
+/// The profiles a mode can use: PressCraft's own first, then the ones installed on the computer
+/// in that colour space (an HDR document lists every RGB profile, its linear ones first).
+pub fn choices(mode: ColorMode) -> Vec<String> {
+    let mut v: Vec<String> = BUILTIN.iter().filter(|(_, m)| *m == mode).map(|(n, _)| n.to_string()).collect();
+    if mode == ColorMode::Cmyk {
+        v.extend(cmyk().into_iter().map(|p| p.name.clone()));
+        return v;
+    }
+    let space = space_of(mode);
+    let mut more: Vec<&Profile> = installed().iter().filter(|p| p.space == space && p.usable && !is_builtin(&p.name)).collect();
+    if mode == ColorMode::Hdr {
+        more.sort_by_key(|p| (!p.name.to_lowercase().contains("linear") && !p.name.to_lowercase().contains("lineal"), p.name.to_lowercase()));
+    }
+    v.extend(more.into_iter().map(|p| p.name.clone()));
+    v
+}
+
+/// The profile a new document of `mode` starts with.
+pub fn default_for(mode: ColorMode) -> Option<String> {
+    match mode {
+        ColorMode::Rgb => Some(SRGB.into()),
+        ColorMode::Cmyk => default_cmyk(),
+        ColorMode::Gray => Some(GRAY_22.into()),
+        ColorMode::Lab => Some(LAB_D50.into()),
+        ColorMode::Hdr => Some(SRGB_LINEAR.into()),
+    }
+}
+
+/// Whether `name` suits `mode` (a CMYK profile for a CMYK document...).
+pub fn suits(name: &str, mode: ColorMode) -> bool {
+    choices(mode).iter().any(|n| n == name)
+}
+
+thread_local! {
+    static LOADED: RefCell<HashMap<String, Option<Arc<moxcms::ColorProfile>>>> = RefCell::new(HashMap::new());
+}
+
+/// A profile ready to convert colours with: built in, or read from the computer.
+pub fn load(name: &str) -> Option<Arc<moxcms::ColorProfile>> {
+    if let Some(p) = LOADED.with(|l| l.borrow().get(name).cloned()) {
+        return p;
+    }
+    let p = builtin(name).or_else(|| {
+        let f = find(name)?;
+        let bytes = std::fs::read(&f.path).ok()?;
+        moxcms::ColorProfile::new_from_slice(&bytes).ok()
+    });
+    let p = p.map(Arc::new);
+    LOADED.with(|l| l.borrow_mut().insert(name.to_string(), p.clone()));
+    p
+}
+
+/// A profile's bytes, to carry in a PDF: the installed file, or PressCraft's own written out.
+pub fn bytes(name: &str) -> Option<Vec<u8>> {
+    if let Some(p) = builtin(name) {
+        return p.encode().ok();
+    }
+    std::fs::read(&find(name)?.path).ok()
+}
+
+/// The number of colour channels of a profile's space (for a PDF's output intent).
+pub fn channels(name: &str) -> Option<u8> {
+    if let Some((_, m)) = BUILTIN.iter().find(|(n, _)| *n == name) {
+        return Some(match m {
+            ColorMode::Gray => 1,
+            ColorMode::Cmyk => 4,
+            _ => 3,
+        });
+    }
+    match find(name)?.space {
+        Space::Cmyk => Some(4),
+        Space::Gray => Some(1),
+        Space::Rgb | Space::Lab => Some(3),
+        Space::Other => None,
+    }
 }

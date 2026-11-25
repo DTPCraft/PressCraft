@@ -39,9 +39,8 @@ fn mark_color(c: Option<crate::model::Rgba>) -> Color32 {
     options.into_iter().max_by(|a, b| dist(a).total_cmp(&dist(b))).unwrap_or(options[0])
 }
 
-/// A node mark (arrow, triangle) in `c` over a white edge, so it shows on any colour.
+/// A node mark (arrow, triangle) in `c`, a colour chosen to stand out (no white edge).
 fn mark_line(painter: &egui::Painter, pts: Vec<Pos2>, c: Color32) {
-    painter.add(Shape::line(pts.clone(), Stroke::new(4.2, Color32::WHITE)));
     painter.add(Shape::line(pts, Stroke::new(2.0, c)));
 }
 
@@ -50,38 +49,38 @@ fn nearest_corner(hs: &[Pos2; 8], p: Pos2) -> usize {
     [0usize, 2, 4, 6].into_iter().min_by(|a, b| hs[*a].distance(p).total_cmp(&hs[*b].distance(p))).unwrap_or(0)
 }
 
-/// A line drawn twice, white under dark, so it shows on any colour.
-fn halo_line(painter: &egui::Painter, pts: Vec<Pos2>) {
-    painter.add(Shape::line(pts.clone(), Stroke::new(3.2, Color32::WHITE)));
-    painter.add(Shape::line(pts, Stroke::new(1.4, Color32::from_rgb(0x1D, 0x1D, 0x1F))));
+/// A pointer's line, in the selection colour (no white edge).
+fn glyph_line(painter: &egui::Painter, pts: Vec<Pos2>, c: Color32) {
+    painter.add(Shape::line(pts, Stroke::new(1.6, c)));
 }
 
 /// The pointer for turning (Affinity's): an arc with an arrow at each end, round the corner it
 /// faces (`out`, away from the box).
-fn rotate_glyph(painter: &egui::Painter, c: Pos2, out: Vec2) {
+fn rotate_glyph(painter: &egui::Painter, c: Pos2, out: Vec2, col: Color32) {
     let a0 = out.y.atan2(out.x);
     let r = 8.5f32;
     let arc: Vec<Pos2> = (0..=12).map(|k| a0 - 0.95 + 1.9 * k as f32 / 12.0).map(|a| c + Vec2::new(a.cos(), a.sin()) * r).collect();
     let ends = [(arc[0], a0 - 0.95, -1.0f32), (arc[12], a0 + 0.95, 1.0)];
-    halo_line(painter, arc);
+    glyph_line(painter, arc, col);
     for (tip, a, dir) in ends {
         // The arrow points along the arc, away from its middle.
         let t = Vec2::new(-a.sin(), a.cos()) * dir;
         let n = Vec2::new(a.cos(), a.sin());
-        halo_line(painter, vec![tip - t * 4.0 + n * 3.0, tip, tip - t * 4.0 - n * 3.0]);
+        glyph_line(painter, vec![tip - t * 4.0 + n * 3.0, tip, tip - t * 4.0 - n * 3.0], col);
     }
 }
 
-/// The pointer for slanting: two arrows side by side, pointing opposite ways along the side.
-fn skew_glyph(painter: &egui::Painter, c: Pos2, horizontal: bool) {
-    let (along, across) = if horizontal { (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)) } else { (Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)) };
+/// The pointer for slanting: two arrows side by side, pointing opposite ways along the side
+/// (`along`, the side's direction on screen).
+fn skew_glyph(painter: &egui::Painter, c: Pos2, along: Vec2, col: Color32) {
+    let across = Vec2::new(-along.y, along.x);
     for s in [-1.0f32, 1.0] {
         let base = c + across * 3.0 * s;
         let (a, b) = (base - along * 7.0, base + along * 7.0);
         let tip = if s < 0.0 { b } else { a };
         let back = if s < 0.0 { -along } else { along };
-        halo_line(painter, vec![a, b]);
-        halo_line(painter, vec![tip + back * 3.5 + across * 2.5 * s, tip]);
+        glyph_line(painter, vec![a, b], col);
+        glyph_line(painter, vec![tip + back * 3.5 + across * 2.5 * s, tip], col);
     }
 }
 
@@ -289,7 +288,7 @@ impl App {
         let draft = !matches!(self.drag, Drag::None);
         let mode = self.view_mode;
         let grid = self.settings.grid;
-        let key = (tab.rev, [tab.zoom.to_bits(), (tab.pan.x as f64).to_bits(), (tab.pan.y as f64).to_bits(), (view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), tab.masters_view as u64 | (mode as u64) << 1 | (grid as u64) << 8]);
+        let key = (tab.rev, [tab.zoom.to_bits(), (tab.pan.x as f64).to_bits(), (tab.pan.y as f64).to_bits(), (view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), tab.masters_view as u64 | (mode as u64) << 1 | (grid as u64) << 8 | (tab.exposure.to_bits() as u64) << 16]);
         let need = tab.canvas.key != Some(key) || tab.canvas.tex.is_none();
         if need && view.is_positive() {
             let (w, h) = (((view.width() * ppp).ceil() as u32).max(1), ((view.height() * ppp).ceil() as u32).max(1));
@@ -306,6 +305,11 @@ impl App {
                 let pixel_view = matches!(mode, crate::app::ViewMode::Pixel | crate::app::ViewMode::Retina);
                 let px_per_pt = tab.doc.dpi / 72.0 * if mode == crate::app::ViewMode::Retina { 2.0 } else { 1.0 };
                 let clip = tab.doc.kind == DocKind::Pixel || pixel_view;
+                // The document's colours as its mode and profile show them (a CMYK document as it
+                // will print, an HDR one with the view's exposure).
+                let cview = crate::colormgmt::view_for(&tab.doc, tab.exposure);
+                let exposure = (cview.hdr && !outline).then_some(tab.exposure);
+                let was_exposure = crate::colormgmt::swap_exposure(exposure);
                 for (i, page) in tab.pages().iter().enumerate() {
                     let o = origins[i];
                     let r = page_rect_to_screen(tab, view, i, page.rect());
@@ -332,6 +336,10 @@ impl App {
                     } else {
                         crate::render::render_page(&ctx, page, &mut pm, page_xf, clip);
                     }
+                }
+                crate::colormgmt::swap_exposure(was_exposure);
+                if !outline {
+                    crate::colormgmt::proof_pixmap(&cview, &mut pm);
                 }
                 let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pm.data());
                 let tab = &mut self.docs[ai];
@@ -404,7 +412,7 @@ impl App {
                 None => {
                     // A new frame where the click was.
                     let id = tab.doc.new_id();
-                    let t = TextData { kind: TextKind::Frame, w: 220.0, h: 220.0, xf: Xf::translate(p.x, p.y), story: sid, columns: 1, gutter: 12.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() };
+                    let t = TextData { kind: TextKind::Frame, w: 220.0, h: 220.0, xf: Xf::translate(p.x, p.y), story: sid, columns: 1, gutter: 12.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
                     tab.insert(page, Node::new(id, "Marco de texto", Kind::Text(t)));
                     id
                 }
@@ -443,8 +451,60 @@ impl App {
         });
     }
 
+    /// The hidden characters of the text in view (InDesign's Show Hidden Characters): · spaces,
+    /// ° fixed spaces, » tabs, ¬ line breaks, ↓ column and ⇣ frame breaks, ¶ paragraph ends, # the
+    /// story's end.
+    fn hidden_chars(&self, painter: &egui::Painter, view: Rect) {
+        let tab = &self.docs[self.active];
+        let c = Color32::from_rgb(0x3D, 0x8B, 0xFF);
+        for (pi, page) in tab.pages().iter().enumerate() {
+            let a0 = xf_to_screen(tab, view, pi);
+            for l in &page.layers {
+                l.walk(&mut |n| {
+                    let Kind::Text(t) = &n.kind else { return };
+                    let (Some(story), Some(fl)) = (tab.doc.story(t.story), tab.layouts.get(&t.story).and_then(|l| l.frame(n.id))) else { return };
+                    let a = a0 * t.xf.a();
+                    let last_frame = story.frames.last().copied() == Some(n.id);
+                    for (li, line) in fl.lines.iter().enumerate() {
+                        let Some(p) = story.paras.get(line.para) else { continue };
+                        let chars: Vec<char> = p.text.chars().collect();
+                        let px = ((line.bottom - line.top) * tab.zoom * 0.55).clamp(6.0, 18.0) as f32;
+                        let font = FontId::proportional(px);
+                        let at = |x: f64| pt(a * Point::new(x, line.baseline));
+                        for k in line.start..line.end.min(chars.len()) {
+                            let x0 = line.carets.get(k - line.start).copied().unwrap_or(0.0);
+                            let x1 = line.carets.get(k - line.start + 1).copied().unwrap_or(x0);
+                            let mark = match chars[k] {
+                                ' ' | '\u{2002}' | '\u{2003}' | '\u{2009}' | '\u{200A}' | '\u{2004}' | '\u{2005}' | '\u{2006}' | '\u{2007}' | '\u{2008}' => Some(("·", (x0 + x1) / 2.0, Align2::CENTER_BOTTOM)),
+                                '\u{00A0}' | '\u{202F}' => Some(("°", (x0 + x1) / 2.0, Align2::CENTER_BOTTOM)),
+                                '\t' => Some(("»", x0, Align2::LEFT_BOTTOM)),
+                                '\u{2028}' => Some(("¬", x0, Align2::LEFT_BOTTOM)),
+                                '\u{E000}' => Some(("↓", x0, Align2::LEFT_BOTTOM)),
+                                '\u{E001}' => Some(("⇣", x0, Align2::LEFT_BOTTOM)),
+                                _ => None,
+                            };
+                            if let Some((s, x, align)) = mark {
+                                painter.text(at(x), align, s, font.clone(), c);
+                            }
+                        }
+                        // The paragraph's end, and the story's.
+                        let para_ends = line.end >= chars.len() && fl.lines.get(li + 1).is_none_or(|nx| nx.para != line.para);
+                        if para_ends {
+                            let x = line.carets.last().copied().unwrap_or(0.0);
+                            let story_ends = last_frame && line.para + 1 == story.paras.len();
+                            painter.text(at(x + 1.0), Align2::LEFT_BOTTOM, if story_ends { "#" } else { "¶" }, font.clone(), c);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     fn overlays(&mut self, ui: &egui::Ui, painter: &egui::Painter, view: Rect) {
         self.overlays_extra(painter, view);
+        if self.settings.hidden_chars {
+            self.hidden_chars(painter, view);
+        }
         let pal = self.pal;
         let (sel_c, _, _) = crate::app::overlay_colors(&pal);
         let tab = &self.docs[self.active];
@@ -535,20 +595,25 @@ impl App {
         // The selection.
         let pixel_tool = crate::tools::is_pixel_brush(tool) || matches!(tool, Tool::MarqueeRect | Tool::MarqueeEllipse | Tool::Lasso | Tool::PolyLasso | Tool::Wand | Tool::Crop | Tool::Bucket);
         if !pixel_tool && tab.text.is_none() {
-            if let (Some(b), Some(page)) = (tab.sel_bounds(), tab.sel_page()) {
+            if let (Some((frame, b)), Some(page)) = (tab.sel_box(), tab.sel_page()) {
                 for id in &tab.sel {
                     if let Some(n) = tab.doc.get(*id) {
                         self.outline_node(painter, tab, view, page, n, thin);
                     }
                 }
-                let r = page_rect_to_screen(tab, view, page, b);
+                // One object's own box (the limits it was made with) turns, slants and scales with
+                // it; several share the box round them all.
+                let corners = crate::tools::box_corners(xf_to_screen(tab, view, page) * frame, b);
                 if crate::tools::shows_handles(tool) {
-                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_c), egui::StrokeKind::Middle);
-                    let hs = crate::tools::handle_points(r);
+                    let mut edge = corners.to_vec();
+                    edge.push(corners[0]);
+                    painter.add(Shape::line(edge, Stroke::new(1.0, sel_c)));
+                    let hs = crate::tools::quad_handles(&corners);
+                    let mid = crate::tools::quad_center(&corners);
+                    // The handles: plain squares in the selection colour, no white edge.
                     for h in hs {
-                        let hr = Rect::from_center_size(h, Vec2::splat(8.0));
-                        painter.rect_filled(hr, CornerRadius::same(2), Color32::WHITE);
-                        painter.rect_stroke(hr, CornerRadius::same(2), Stroke::new(1.0, sel_c), egui::StrokeKind::Inside);
+                        let hr = Rect::from_center_size(h, Vec2::splat(7.0));
+                        painter.rect_filled(hr, CornerRadius::same(2), sel_c);
                     }
                     // Affinity's way: near a corner its rotation handle shows, near a side's middle
                     // handle its skew handle; the pointer becomes a turning or slanting arrow.
@@ -556,36 +621,40 @@ impl App {
                     let zone = match &self.drag {
                         Drag::Rotate { .. } => hover.map(|p| crate::tools::HandleZone::Rotate(nearest_corner(&hs, p))),
                         Drag::Skew { handle, .. } => Some(crate::tools::HandleZone::Skew(*handle)),
-                        Drag::None => hover.and_then(|p| crate::tools::handle_zone(r, p)),
+                        Drag::None => hover.and_then(|p| crate::tools::handle_zone(&corners, p)),
                         _ => None,
                     };
                     if let (Some(z), Some(p)) = (zone, hover) {
-                        let out = |i: usize| (hs[i] - r.center()).normalized();
+                        let out = |i: usize| {
+                            let d = hs[i] - mid;
+                            if d.length() > 1e-3 {
+                                d.normalized()
+                            } else {
+                                Vec2::new(0.0, -1.0)
+                            }
+                        };
                         match z {
                             crate::tools::HandleZone::Rotate(i) => {
                                 let at = hs[i] + out(i) * crate::tools::ZONE_OUT;
-                                painter.circle_filled(at, 4.5, Color32::WHITE);
-                                painter.circle_stroke(at, 4.5, Stroke::new(1.2, sel_c));
+                                painter.circle_filled(at, 4.5, sel_c);
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-                                rotate_glyph(painter, p, out(i));
+                                rotate_glyph(painter, p, out(i), sel_c);
                             }
                             crate::tools::HandleZone::Skew(i) => {
                                 let at = hs[i] + out(i) * crate::tools::ZONE_OUT;
-                                let horizontal = matches!(i, 1 | 5);
-                                let s = if horizontal { Vec2::new(5.0, 0.0) } else { Vec2::new(0.0, 5.0) };
-                                let t = if horizontal { Vec2::new(1.5, -3.5) } else { Vec2::new(-3.5, 1.5) };
+                                // Along the side it slants (turned with the box).
+                                let (a, z) = if matches!(i, 1 | 5) { (corners[0], corners[1]) } else { (corners[1], corners[2]) };
+                                let along = if (z - a).length() > 1e-3 { (z - a).normalized() } else { Vec2::new(1.0, 0.0) };
+                                let across = Vec2::new(-along.y, along.x);
+                                let s = along * 5.0;
+                                let t = along * 1.5 - across * 3.5;
                                 let quad = vec![at - s + t, at + s + t, at + s - t, at - s - t];
-                                painter.add(Shape::convex_polygon(quad, Color32::WHITE, Stroke::new(1.2, sel_c)));
+                                painter.add(Shape::convex_polygon(quad, sel_c, Stroke::NONE));
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-                                skew_glyph(painter, p, horizontal);
+                                skew_glyph(painter, p, along, sel_c);
                             }
                             crate::tools::HandleZone::Scale(i) => {
-                                ui.ctx().set_cursor_icon(match i {
-                                    0 | 4 => egui::CursorIcon::ResizeNwSe,
-                                    2 | 6 => egui::CursorIcon::ResizeNeSw,
-                                    1 | 5 => egui::CursorIcon::ResizeVertical,
-                                    _ => egui::CursorIcon::ResizeHorizontal,
-                                });
+                                ui.ctx().set_cursor_icon(crate::tools::resize_cursor(out(i)));
                             }
                         }
                     }
@@ -594,11 +663,11 @@ impl App {
                     // it back in the middle.
                     if let Some(c) = tab.pivot_point() {
                         let c = page_to_screen(tab, view, page, c);
-                        painter.circle_filled(c, 5.0, Color32::WHITE);
-                        painter.circle_stroke(c, 5.0, Stroke::new(1.2, sel_c));
+                        painter.circle_stroke(c, 5.0, Stroke::new(1.5, sel_c));
+                        painter.circle_filled(c, 1.6, sel_c);
                         for d in [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)] {
-                            painter.line_segment([c - d * 9.0, c - d * 2.0], Stroke::new(1.2, sel_c));
-                            painter.line_segment([c + d * 2.0, c + d * 9.0], Stroke::new(1.2, sel_c));
+                            painter.line_segment([c - d * 9.5, c - d * 5.0], Stroke::new(1.2, sel_c));
+                            painter.line_segment([c + d * 5.0, c + d * 9.5], Stroke::new(1.2, sel_c));
                         }
                     }
                 }
@@ -653,7 +722,7 @@ impl App {
                     }
                     let chosen = matches!(h, crate::tools::ShapeHandle::Corner(i) if self.corner_sel.contains(&(*id, i)));
                     let diamond = vec![c + Vec2::new(0.0, -5.5), c + Vec2::new(5.5, 0.0), c + Vec2::new(0.0, 5.5), c + Vec2::new(-5.5, 0.0)];
-                    painter.add(Shape::convex_polygon(diamond, if chosen { sel_c } else { orange }, Stroke::new(1.2, Color32::WHITE)));
+                    painter.add(Shape::convex_polygon(diamond, if chosen { sel_c } else { orange }, Stroke::new(1.0, if chosen { sel_c } else { Color32::from_rgb(0xC8, 0x6E, 0x00) })));
                 }
             }
         }
@@ -675,8 +744,7 @@ impl App {
                     painter.add(Shape::line(line, Stroke::new(1.0, sel_c)));
                 }
                 // The direction arrows, the start's circle and the end's triangle in a colour far
-                // from the path's own, over a white edge, so they show on the path and on what's
-                // behind it.
+                // from the path's own, so they show on the path and on what's behind it.
                 let mark = mark_color(s.stroke.visible().then(|| s.stroke.paint.main_color()).flatten().or_else(|| s.fill.main_color()));
                 // The path's direction: a small arrow along each stretch (where it's long
                 // enough); "Invertir dirección" turns them round.
@@ -725,7 +793,6 @@ impl App {
                         if tool == Tool::Node {
                             // The start: a circle round its first node.
                             if ni == 0 {
-                                painter.circle_stroke(p, 8.5, Stroke::new(4.2, Color32::WHITE));
                                 painter.circle_stroke(p, 8.5, Stroke::new(2.0, mark));
                             }
                             // The end: a triangle round its last node, pointing the way the path

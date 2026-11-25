@@ -41,7 +41,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || t == "guides" || t == "seltext" || t == "widths" || t == "startform" => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages") => return,
         // =flyoutall opens it on «Todas» (app.rs sets the filter first).
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
@@ -429,10 +429,10 @@ pub fn run() -> bool {
     // A CMYK document carries its printing condition (a profile installed on the computer).
     let cmyk = crate::icc::cmyk();
     eprintln!("perfiles CMYK instalados: {} (por omisión: {})", cmyk.len(), crate::icc::default_cmyk().unwrap_or_else(|| "ninguno".into()));
-    let intent_ok = cmyk.is_empty() || (tab.doc.cmyk_profile.is_some() && bytes.windows(14).any(|w| w == b"/OutputIntents") && bytes.windows(18).any(|w| w == b"/DestOutputProfile"));
+    let intent_ok = cmyk.is_empty() || (tab.doc.profile.is_some() && bytes.windows(14).any(|w| w == b"/OutputIntents") && bytes.windows(18).any(|w| w == b"/DestOutputProfile"));
     check("documento CMYK: el PDF lleva su perfil de impresión", intent_ok && cmyk.iter().all(|p| !p.name.is_empty() && crate::icc::find(&p.name).is_some()), &mut r);
     let loaded = crate::fileio::open_any(&f);
-    check("abrir el PDF para seguir editando", loaded.as_ref().map(|d| d.pages.len() == tab.doc.pages.len() && d.stories.len() == tab.doc.stories.len() && d.next_id == tab.doc.next_id && d.cmyk_profile == tab.doc.cmyk_profile).unwrap_or(false), &mut r);
+    check("abrir el PDF para seguir editando", loaded.as_ref().map(|d| d.pages.len() == tab.doc.pages.len() && d.stories.len() == tab.doc.stories.len() && d.next_id == tab.doc.next_id && d.profile == tab.doc.profile).unwrap_or(false), &mut r);
     // A copy rewritten by another program still opens if the document's zip is in it.
     let mut rewritten = bytes.clone();
     if let Some(m) = rewritten.windows(crate::export::PDF_DATA_KEY.len()).position(|w| w == crate::export::PDF_DATA_KEY.as_bytes()) {
@@ -864,7 +864,7 @@ pub fn run() -> bool {
     // Text is an object: artistic text scales with its handles (its letters too), a text frame
     // turns and slants and is drawn that way.
     {
-        let art = |kind: TextKind| Node::new(7, "T", Kind::Text(TextData { kind, w: 80.0, h: 20.0, xf: Xf::translate(10.0, 10.0), story: 1, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() }));
+        let art = |kind: TextKind| Node::new(7, "T", Kind::Text(TextData { kind, w: 80.0, h: 20.0, xf: Xf::translate(10.0, 10.0), story: 1, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() }));
         let mut a = art(TextKind::Artistic);
         crate::tools::resize_node(&mut a, Affine::translate((10.0, 10.0)) * Affine::scale(2.0) * Affine::translate((-10.0, -10.0)), true);
         let scaled = matches!(&a.kind, Kind::Text(t) if (t.xf.a().as_coeffs()[0] - 2.0).abs() < 1e-9 && t.w == 80.0);
@@ -1012,10 +1012,115 @@ pub fn run() -> bool {
     let mut rect = Node::new(9998, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 50.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::translate(5.0, 5.0), frame: false }));
     crate::tools::resize_node(&mut rect, Affine::translate((5.0, 5.0)) * Affine::scale(2.0) * Affine::translate((-5.0, -5.0)), true);
     check("escalar un rectángulo cambia su tamaño, no su trazo", matches!(&rect.kind, Kind::Shape(ShapeData { geom: Geom::Rect { w, .. }, stroke, .. }) if (*w - 100.0).abs() < 1e-6 && (stroke.width - 2.0).abs() < 1e-9), &mut r);
+    more_checks(&fonts, &mut r);
     let ok = r.iter().all(|l| l.starts_with('✓'));
     for l in &r {
         println!("{l}");
     }
     println!("{} de {} comprobaciones correctas", r.iter().filter(|l| l.starts_with('✓')).count(), r.len());
     ok
+}
+
+/// Checks of this round: the shape's own box, content anchored or scaled with its page, colour
+/// modes and profiles, the composer, rich text and glyph fallbacks.
+fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    // A rectangle turned 30°: its box turns with it, and scaling along its own sides changes its
+    // size (not its turn or its outline).
+    {
+        let turn = Affine::translate((200.0, 200.0)) * Affine::rotate(30f64.to_radians());
+        let mut n = Node::new(1, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 50.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::BLACK), stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::from(turn), frame: false }));
+        let (f, b) = n.own_box().unwrap_or((Affine::IDENTITY, kurbo::Rect::ZERO));
+        let same_turn = (f.as_coeffs()[1].atan2(f.as_coeffs()[0]).to_degrees() - 30.0).abs() < 1e-6;
+        let fits = (b.width() - 102.0).abs() < 0.01 && (b.height() - 52.0).abs() < 0.01;
+        // Twice as wide along its own side, from its left edge.
+        let m = f * crate::tools::outline_resize(n.local_bounds().unwrap_or_default(), b, kurbo::Rect::new(b.x0, b.y0, b.x0 + b.width() * 2.0 - 2.0, b.y1)) * f.inverse();
+        crate::tools::resize_node(&mut n, m, true);
+        let grown = matches!(&n.kind, Kind::Shape(ShapeData { geom: Geom::Rect { w, h, .. }, xf, stroke, .. }) if (*w - 200.0).abs() < 0.05 && (*h - 50.0).abs() < 0.05 && (stroke.width - 2.0).abs() < 1e-9 && (xf.a().as_coeffs()[1].atan2(xf.a().as_coeffs()[0]).to_degrees() - 30.0).abs() < 1e-6);
+        check("la caja de un objeto girado gira con él y escala sobre sus lados", same_turn && fits && grown, r);
+    }
+    // The page's content anchored to its bottom right corner, or scaled with it.
+    {
+        let mut p = Page::new(1, "P", 100.0, 100.0);
+        let mut l = Node::new(2, "Capa", Kind::Group);
+        l.children.push(Node::new(3, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 10.0, h: 10.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(10.0, 10.0), frame: false })));
+        p.layers.push(l);
+        let mut q = p.clone();
+        crate::actions::resize_page_content(&mut p, 200.0, 150.0, false, (2, 2));
+        let moved = p.layers[0].children[0].box_page_bounds().map(|b| (b.x0 - 110.0).abs() < 1e-6 && (b.y0 - 60.0).abs() < 1e-6).unwrap_or(false);
+        crate::actions::resize_page_content(&mut q, 200.0, 150.0, true, (1, 1));
+        let scaled = q.layers[0].children[0].box_page_bounds().map(|b| (b.x0 - 20.0).abs() < 1e-6 && (b.width() - 20.0).abs() < 1e-6 && (b.height() - 15.0).abs() < 1e-6).unwrap_or(false);
+        check("configurar el documento: el contenido se ancla a un punto o escala con la página", moved && scaled, r);
+    }
+    // Colour modes: every mode has profiles; CIE L*a*b* both ways; a CMYK profile changes what an
+    // RGB blue looks like (it can't print it) and turns CMYK values into colours.
+    {
+        let modes_ok = [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Gray, ColorMode::Hdr].iter().all(|m| !crate::icc::choices(*m).is_empty() || *m == ColorMode::Cmyk);
+        let white = crate::colormgmt::rgb_to_lab(Rgba::WHITE);
+        let back = crate::colormgmt::lab_to_rgb(crate::colormgmt::rgb_to_lab(Rgba::rgb(200, 80, 40)));
+        let lab_ok = (white[0] - 100.0).abs() < 0.1 && white[1].abs() < 0.1 && white[2].abs() < 0.1 && (back.r - 200.0 / 255.0).abs() < 0.01 && (back.g - 80.0 / 255.0).abs() < 0.01;
+        let proof_ok = match crate::icc::default_cmyk() {
+            Some(name) => {
+                let lut = crate::colormgmt::lut_for(ColorMode::Cmyk, &name);
+                let blue = lut.as_ref().map(|l| l.map([0.0, 0.0, 1.0])).unwrap_or([0.0, 0.0, 1.0]);
+                crate::colormgmt::set_active(crate::colormgmt::View { lut: None, exposure: 0.0, hdr: false, cmyk: Some(name) });
+                let black = crate::colormgmt::cmyk_to_rgb([0.0, 0.0, 0.0, 1.0]);
+                crate::colormgmt::set_active(crate::colormgmt::View::default());
+                lut.is_some() && (blue[0] > 0.05 || blue[2] < 0.95) && black.r < 0.35 && black.r > 0.05
+            }
+            None => true,
+        };
+        check("modos de color RGB, CMYK, LAB, gris y HDR con sus perfiles; simulación CMYK y L*a*b*", modes_ok && lab_ok && proof_ok, r);
+    }
+    // The composer: Spanish hyphenation, the Paragraph Composer's even lines, tabs to their stops,
+    // list numbers in roman, wider letters.
+    {
+        let mut doc = crate::sample::sample_document();
+        let fam = "Georgia";
+        let cf = CharFmt { family: fam.into(), style: "Regular".into(), size: 10.0, ..Default::default() };
+        let text = "La composición tipográfica profesional necesita separación silábica automática, justificación equilibrada y espaciado uniforme entre las palabras de cada línea del párrafo.";
+        let pf = ParaFmt { align: Align::Justify, composer: Composer::Paragraph, ..Default::default() };
+        let mut tabbed = ParaFmt { tabs: vec![TabStop { pos: 150.0, align: TabAlign::Right, leader: ".".into() }], ..Default::default() };
+        tabbed.list = ListKind::Number;
+        tabbed.list_style.numbers = NumStyle::UpperRoman;
+        let wide = CharFmt { hscale: 200.0, ..cf.clone() };
+        let (sid, fid) = (70_000, 70_001);
+        doc.stories.push(Story { id: sid, paras: vec![Para::new(text, "[Párrafo básico]", cf.clone(), pf), Para::new("Capítulo\t12", "[Párrafo básico]", cf.clone(), tabbed), Para::new("ab", "[Párrafo básico]", wide, ParaFmt::default())], frames: vec![fid] });
+        let t = TextData { kind: TextKind::Frame, w: 160.0, h: 400.0, xf: Xf::translate(0.0, 0.0), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
+        doc.pages[0].layers[0].children.push(Node::new(fid, "Prueba", Kind::Text(t)));
+        let l = doc.story(sid).map(|s| crate::text::layout_story(&doc, fonts, s)).unwrap_or_default();
+        let fl = l.frame(fid);
+        let lines: Vec<&crate::compose::LLine> = fl.map(|f| f.lines.iter().filter(|x| x.para == 0).collect()).unwrap_or_default();
+        // Justified lines end at the column's edge.
+        let tchars: Vec<char> = text.chars().collect();
+        let ink_end = |x: &crate::compose::LLine| {
+            let mut t = x.end;
+            while t > x.start && tchars.get(t - 1).is_some_and(|c| *c == ' ') {
+                t -= 1;
+            }
+            x.carets.get(t - x.start).copied().unwrap_or(0.0)
+        };
+        let even = lines.len() >= 3 && lines[..lines.len() - 1].iter().all(|x| (ink_end(x) - 160.0).abs() < 1.5);
+        let chars: Vec<char> = text.chars().collect();
+        let hyphenated = lines.iter().any(|x| x.end < chars.len() && x.end > 0 && chars[x.end - 1].is_alphabetic() && chars[x.end].is_alphabetic());
+        let tab_ok = fl.and_then(|f| f.lines.iter().find(|x| x.para == 1)).map(|x| (x.carets.last().copied().unwrap_or(0.0) - 150.0).abs() < 1.0).unwrap_or(false);
+        let normal_w = fonts.face(fam, "Regular").map(|f| f.shape("ab").iter().map(|g| g.adv * 10.0).sum::<f64>()).unwrap_or(0.0);
+        let wide_ok = fl.and_then(|f| f.lines.iter().find(|x| x.para == 2)).map(|x| ((x.carets.last().copied().unwrap_or(0.0) - x.carets[0]) - 2.0 * normal_w).abs() < 0.5).unwrap_or(false);
+        let roman = crate::compose::list_number(4, NumStyle::UpperRoman) == "IV" && crate::compose::list_number(28, NumStyle::LowerAlpha) == "ab";
+        check(&format!("composición: sílabas en español, párrafo justificado parejo, tabulación a la derecha, escala horizontal, listas romanas ({} líneas; parejo {even}, sílabas {hyphenated}, tab {tab_ok}, ancho {wide_ok}, romanas {roman}; fines {:?})", lines.len(), lines.iter().map(|x| (x.end, x.carets.last().copied().unwrap_or(0.0).round())).collect::<Vec<_>>()), even && hyphenated && tab_ok && wide_ok && roman, r);
+    }
+    // Rich text: RTF and HTML give text with its fonts; PostScript names find their family; a
+    // character the font lacks is drawn with one that has it.
+    {
+        let rtf = r"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;\f1\fnil Georgia-Bold;}\f0 Hola \f1 mundoSTAR?\par}".replace("STAR", &format!("{}u9733", char::from(92u8)));
+        let runs = crate::richtext::from_rtf(&rtf);
+        let rtf_ok = crate::richtext::plain(&runs) == "Hola mundo★" && runs.first().and_then(|x| x.font.clone()).as_deref() == Some("Helvetica") && runs.last().and_then(|x| x.font.clone()).as_deref() == Some("Georgia-Bold");
+        let html = r#"<p><span style="font-family: 'Times New Roman', serif; font-weight: bold">Título</span> &amp; texto<br>nuevo</p>"#;
+        let hr = crate::richtext::from_html(html);
+        let html_ok = crate::richtext::plain(&hr) == "Título & texto\nnuevo" && hr.first().map(|x| x.font.as_deref() == Some("Times New Roman") && x.bold).unwrap_or(false);
+        let resolved = crate::richtext::resolve_font(fonts, "Georgia-Bold", false, false).map(|(f, s)| f == "Georgia" && s.to_lowercase().contains("bold")).unwrap_or(!fonts.families.contains_key("Georgia"));
+        let mut all = crate::text::FontDb::new();
+        all.set_faces(crate::text::scan_system());
+        let fallback = all.face("Georgia", "Regular").map(|f| f.has_char('★') || all.fallback_for('★').is_some()).unwrap_or(true);
+        check(&format!("pegar texto con sus fuentes (RTF «{}», HTML «{}»), nombres PostScript y glifos de respaldo ({rtf_ok} {html_ok} {resolved} {fallback})", crate::richtext::plain(&runs), crate::richtext::plain(&hr).replace('\n', "⏎")), rtf_ok && html_ok && resolved && fallback, r);
+    }
 }

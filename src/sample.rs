@@ -112,7 +112,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
         start_number: 1,
         look: GuideLook::default(),
         library: StrokeLibrary::default(),
-        cmyk_profile: if nd.color == ColorMode::Cmyk { nd.profile.clone().or_else(crate::icc::default_cmyk) } else { None },
+        profile: nd.profile.clone().filter(|p| crate::icc::suits(p, nd.color)).or_else(|| crate::icc::default_for(nd.color)),
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();
@@ -156,7 +156,7 @@ pub fn text_node(doc: &mut Document, name: &str, x: f64, y: f64, w: f64, h: f64,
     let sid = doc.new_id();
     let id = doc.new_id();
     doc.stories.push(Story { id: sid, paras, frames: vec![id] });
-    let t = TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(x, y), story: sid, columns: cols, gutter: 14.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() };
+    let t = TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(x, y), story: sid, columns: cols, gutter: 14.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
     (Node::new(id, name, Kind::Text(t)), sid)
 }
 
@@ -309,7 +309,7 @@ pub fn sample_document() -> Document {
     let cont = Node::new(
         cont_id,
         "Texto principal (cont.)",
-        Kind::Text(TextData { kind: TextKind::Frame, w: inner_w, h: 360.0, xf: Xf::translate(m, m + 10.0), story: sid, columns: 2, gutter: 5.0 * MM, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() }),
+        Kind::Text(TextData { kind: TextKind::Frame, w: inner_w, h: 360.0, xf: Xf::translate(m, m + 10.0), story: sid, columns: 2, gutter: 5.0 * MM, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() }),
     );
     if let Some(s) = doc.story_mut(sid) {
         s.frames.push(cont_id);

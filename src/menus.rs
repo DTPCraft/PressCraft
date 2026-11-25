@@ -135,6 +135,8 @@ pub enum Action {
     RotateCanvas(i32),
     FlipCanvas(bool),
     SetColorMode(ColorMode),
+    /// An HDR view's exposure: up or down half a stop, or back to 0.
+    HdrExposure(i8),
     TransparentBg,
     Flatten,
     FontBigger,
@@ -152,6 +154,11 @@ pub enum Action {
     CreateOutlines,
     InsertChar(&'static str),
     FillPlaceholder,
+    /// Spaces, tabs and line ends shown in text.
+    ToggleHiddenChars,
+    /// Text styles from the selection (Affinity's Text Styles menu): 0 new paragraph style, 1
+    /// update it, 2 delete it, 3 clear the overrides, 4 new character style, 5 update it, 6 delete it.
+    TextStyle(u8),
     TextFrameOptions,
     Wrap(WrapMode),
     Unthread,
@@ -398,7 +405,15 @@ impl App {
                     sub("Rotar lienzo", vec![a("90° a la derecha", A::RotateCanvas(90), None), a("90° a la izquierda", A::RotateCanvas(-90), None), a("180°", A::RotateCanvas(180), None), S(), a("Voltear lienzo horizontal", A::FlipCanvas(true), None), a("Voltear lienzo vertical", A::FlipCanvas(false), None)]),
                     sub("Modo de color", {
                         let m = tab.map(|t| t.doc.color_mode);
-                        vec![ck("Color RGB", A::SetColorMode(ColorMode::Rgb), None, m == Some(ColorMode::Rgb)), ck("Color CMYK", A::SetColorMode(ColorMode::Cmyk), None, m == Some(ColorMode::Cmyk)), ck("Escala de grises", A::SetColorMode(ColorMode::Gray), None, m == Some(ColorMode::Gray))]
+                        vec![
+                            ck("Color RGB", A::SetColorMode(ColorMode::Rgb), None, m == Some(ColorMode::Rgb)),
+                            ck("Color CMYK", A::SetColorMode(ColorMode::Cmyk), None, m == Some(ColorMode::Cmyk)),
+                            ck("Color LAB", A::SetColorMode(ColorMode::Lab), None, m == Some(ColorMode::Lab)),
+                            ck("Escala de grises", A::SetColorMode(ColorMode::Gray), None, m == Some(ColorMode::Gray)),
+                            ck("HDR (RGB de 32 bits)", A::SetColorMode(ColorMode::Hdr), None, m == Some(ColorMode::Hdr)),
+                            S(),
+                            a("Perfil de color…", A::DocSetup, None),
+                        ]
                     }),
                     ck("Fondo transparente", A::TransparentBg, None, tab.and_then(|t| t.pages().get(t.page)).map(|p| p.bg.is_none()).unwrap_or(false)),
                     S(),
@@ -410,35 +425,145 @@ impl App {
                 vec![
                     sub("Tamaño", vec![a("Más grande", A::FontBigger, Some("Shift+Cmd+.")), a("Más pequeño", A::FontSmaller, Some("Shift+Cmd+,"))]),
                     sub("Rasgos", vec![a("Negrita", A::Bold, Some("Cmd+B")), a("Cursiva", A::Italic, Some("Cmd+I")), a("Subrayado", A::Underline, Some("Cmd+U")), a("Tachado", A::Strike, None)]),
-                    sub("Mayúsculas", vec![a("Ninguna", A::SetCaps(Caps::Normal), None), a("Todo en mayúsculas", A::SetCaps(Caps::All), None), a("Versalitas", A::SetCaps(Caps::Small), None), S(), a("Cambiar a MAYÚSCULAS", A::ChangeCase(0), None), a("Cambiar a minúsculas", A::ChangeCase(1), None), a("Tipo Título", A::ChangeCase(2), None), a("Tipo frase", A::ChangeCase(3), None)]),
+                    sub("Mayúsculas", vec![a("Ninguna", A::SetCaps(Caps::Normal), None), a("Todo en mayúsculas", A::SetCaps(Caps::All), None), a("Versalitas", A::SetCaps(Caps::Small), None), a("Todo en versalitas", A::SetCaps(Caps::AllSmall), None), S(), a("Cambiar a MAYÚSCULAS", A::ChangeCase(0), None), a("Cambiar a minúsculas", A::ChangeCase(1), None), a("Tipo Título", A::ChangeCase(2), None), a("Tipo frase", A::ChangeCase(3), None)]),
                     sub("Línea de base", vec![a("Superíndice", A::Superscript, Some("Ctrl+Cmd+=")), a("Subíndice", A::Subscript, Some("Ctrl+Cmd+-")), a("Normal", A::BaselineNormal, None)]),
-                    sub("Alineación", vec![a("Izquierda", A::TextAlign(Align::Left), None), a("Centro", A::TextAlign(Align::Center), None), a("Derecha", A::TextAlign(Align::Right), None), a("Justificar", A::TextAlign(Align::Justify), None), a("Justificar todo", A::TextAlign(Align::JustifyAll), None)]),
+                    sub(
+                        "Alineación",
+                        vec![
+                            a("Izquierda", A::TextAlign(Align::Left), None),
+                            a("Centro", A::TextAlign(Align::Center), None),
+                            a("Derecha", A::TextAlign(Align::Right), None),
+                            S(),
+                            a("Justificar, última a la izquierda", A::TextAlign(Align::Justify), None),
+                            a("Justificar, última centrada", A::TextAlign(Align::JustifyCenter), None),
+                            a("Justificar, última a la derecha", A::TextAlign(Align::JustifyRight), None),
+                            a("Justificar todo", A::TextAlign(Align::JustifyAll), None),
+                            S(),
+                            a("Hacia el lomo", A::TextAlign(Align::ToSpine), None),
+                            a("Lejos del lomo", A::TextAlign(Align::AwayFromSpine), None),
+                        ],
+                    ),
                     S(),
                     a("Carácter", A::ShowTab(0, crate::studio::P_CHARACTER), None),
                     a("Párrafo", A::ShowTab(0, crate::studio::P_PARAGRAPH), None),
                     a("Estilos de texto", A::ShowTab(0, crate::studio::P_STYLES), None),
                     a("Glifos", A::ShowTab(0, crate::studio::P_GLYPHS), None),
+                    sub(
+                        "Estilos de texto",
+                        vec![
+                            a("Crear estilo de párrafo", A::TextStyle(0), None),
+                            a("Actualizar estilo de párrafo", A::TextStyle(1), None),
+                            a("Eliminar estilo de párrafo", A::TextStyle(2), None),
+                            a("Borrar modificaciones", A::TextStyle(3), None),
+                            S(),
+                            a("Crear estilo de carácter", A::TextStyle(4), None),
+                            a("Actualizar estilo de carácter", A::TextStyle(5), None),
+                            a("Eliminar estilo de carácter", A::TextStyle(6), None),
+                        ],
+                    ),
                     S(),
                     a("Crear contornos", A::CreateOutlines, Some("Shift+Cmd+O")),
                     S(),
                     sub(
                         "Insertar",
                         vec![
-                            a("Número de página", A::InsertChar("#"), None),
-                            a("Viñeta •", A::InsertChar("•"), None),
-                            a("Copyright ©", A::InsertChar("©"), None),
-                            a("Marca registrada ®", A::InsertChar("®"), None),
-                            a("Marca comercial ™", A::InsertChar("™"), None),
-                            a("Puntos suspensivos …", A::InsertChar("…"), None),
-                            a("Raya —", A::InsertChar("—"), None),
-                            a("Semirraya –", A::InsertChar("–"), None),
-                            a("Comillas « »", A::InsertChar("«»"), None),
-                            a("Espacio largo", A::InsertChar("\u{2003}"), None),
-                            a("Espacio fino", A::InsertChar("\u{2009}"), None),
-                            a("Salto de línea forzado", A::InsertChar("\u{2028}"), None),
+                            a("Texto de relleno", A::FillPlaceholder, None),
+                            sub("Campos", vec![a("Número de página", A::InsertChar("#"), None)]),
+                            sub(
+                                "Símbolos",
+                                vec![
+                                    a("Viñeta •", A::InsertChar("•"), None),
+                                    a("Cruz †", A::InsertChar("†"), None),
+                                    a("Cruz doble ‡", A::InsertChar("‡"), None),
+                                    a("Puntos suspensivos …", A::InsertChar("…"), None),
+                                    S(),
+                                    a("Interrogación de apertura ¿", A::InsertChar("¿"), None),
+                                    a("Exclamación de apertura ¡", A::InsertChar("¡"), None),
+                                    S(),
+                                    a("Copyright ©", A::InsertChar("©"), None),
+                                    a("Marca comercial ™", A::InsertChar("™"), None),
+                                    a("Marca registrada ®", A::InsertChar("®"), None),
+                                    S(),
+                                    a("Marcador de párrafo ¶", A::InsertChar("¶"), None),
+                                    a("Marcador de sección §", A::InsertChar("§"), None),
+                                ],
+                            ),
+                            sub(
+                                "Matemáticas",
+                                vec![
+                                    a("Más/menos ±", A::InsertChar("±"), None),
+                                    a("Multiplicar ×", A::InsertChar("×"), None),
+                                    a("Dividir ÷", A::InsertChar("÷"), None),
+                                    S(),
+                                    a("Aproximadamente igual ≈", A::InsertChar("≈"), None),
+                                    a("No igual ≠", A::InsertChar("≠"), None),
+                                    a("Menor o igual ≤", A::InsertChar("≤"), None),
+                                    a("Mayor o igual ≥", A::InsertChar("≥"), None),
+                                    S(),
+                                    a("Grado °", A::InsertChar("°"), None),
+                                    a("Por mil ‰", A::InsertChar("‰"), None),
+                                    a("Pi π", A::InsertChar("π"), None),
+                                    a("Infinito ∞", A::InsertChar("∞"), None),
+                                ],
+                            ),
+                            sub(
+                                "Comillas",
+                                vec![
+                                    a("Angulares « »", A::InsertChar("«»"), None),
+                                    a("Doble izquierda “", A::InsertChar("“"), None),
+                                    a("Doble derecha ”", A::InsertChar("”"), None),
+                                    a("Simple izquierda ‘", A::InsertChar("‘"), None),
+                                    a("Simple derecha ’", A::InsertChar("’"), None),
+                                    S(),
+                                    a("Doble baja „", A::InsertChar("„"), None),
+                                    a("Simple baja ‚", A::InsertChar("‚"), None),
+                                    a("Angular simple izquierda ‹", A::InsertChar("‹"), None),
+                                    a("Angular simple derecha ›", A::InsertChar("›"), None),
+                                ],
+                            ),
+                            sub(
+                                "Guiones",
+                                vec![
+                                    a("Raya —", A::InsertChar("—"), Some("Alt+Shift+-")),
+                                    a("Semirraya –", A::InsertChar("–"), Some("Alt+-")),
+                                    a("Guion numérico ‒", A::InsertChar("‒"), None),
+                                    S(),
+                                    a("Guion opcional (separa aquí si hace falta)", A::InsertChar("\u{00AD}"), Some("Shift+Cmd+-")),
+                                    a("Guion de no separación", A::InsertChar("\u{2011}"), Some("Alt+Cmd+-")),
+                                ],
+                            ),
+                            sub(
+                                "Espacios y tabulaciones",
+                                vec![
+                                    a("Espacio largo (eme)", A::InsertChar("\u{2003}"), None),
+                                    a("Espacio corto (ene)", A::InsertChar("\u{2002}"), None),
+                                    S(),
+                                    a("Espacio de no separación", A::InsertChar("\u{00A0}"), Some("Alt+Space")),
+                                    a("Espacio de no separación estrecho", A::InsertChar("\u{202F}"), None),
+                                    S(),
+                                    a("Espacio de anchura cero (punto de corte)", A::InsertChar("\u{200B}"), None),
+                                    a("Espacio muy fino", A::InsertChar("\u{200A}"), None),
+                                    a("Sexto de espacio", A::InsertChar("\u{2006}"), None),
+                                    a("Espacio fino", A::InsertChar("\u{2009}"), None),
+                                    a("Cuarto de espacio", A::InsertChar("\u{2005}"), None),
+                                    a("Tercio de espacio", A::InsertChar("\u{2004}"), None),
+                                    a("Espacio de puntuación", A::InsertChar("\u{2008}"), None),
+                                    a("Espacio de cifra", A::InsertChar("\u{2007}"), None),
+                                    S(),
+                                    a("Tabulación", A::InsertChar("\t"), None),
+                                ],
+                            ),
+                            sub(
+                                "Saltos",
+                                vec![
+                                    a("Salto de línea", A::InsertChar("\u{2028}"), Some("Shift+Enter")),
+                                    a("Salto de columna", A::InsertChar(crate::compose::COLUMN_BREAK), None),
+                                    a("Salto de marco", A::InsertChar(crate::compose::FRAME_BREAK), None),
+                                ],
+                            ),
                         ],
                     ),
-                    a("Rellenar con texto falso", A::FillPlaceholder, None),
+                    ck("Mostrar caracteres ocultos", A::ToggleHiddenChars, Some("Alt+Cmd+I"), st.hidden_chars),
                     S(),
                     a("Opciones de marco de texto…", A::TextFrameOptions, Some("Alt+Cmd+B")),
                     a("Desenlazar marco", A::Unthread, None),
@@ -572,6 +697,15 @@ impl App {
                             ck("Contorno", A::ToggleViewMode(ViewMode::Outline), Some("Cmd+Y"), self.view_mode == ViewMode::Outline),
                         ],
                     ),
+                    // An HDR document's colours above white: the view's exposure brings them in.
+                    sub(
+                        "Exposición HDR",
+                        vec![
+                            MItem::Act { label: "Aumentar ½ paso".into(), act: A::HdrExposure(1), key: None, checked: None, enabled: tab.map(|t| t.doc.color_mode == ColorMode::Hdr).unwrap_or(false) },
+                            MItem::Act { label: "Reducir ½ paso".into(), act: A::HdrExposure(-1), key: None, checked: None, enabled: tab.map(|t| t.doc.color_mode == ColorMode::Hdr).unwrap_or(false) },
+                            MItem::Act { label: "Restablecer (0)".into(), act: A::HdrExposure(0), key: None, checked: None, enabled: tab.map(|t| t.doc.color_mode == ColorMode::Hdr).unwrap_or(false) },
+                        ],
+                    ),
                     S(),
                     ck("Reglas", A::ToggleRulers, Some("Cmd+R"), st.rulers),
                     ck("Guías, márgenes y columnas", A::ToggleGuides, Some("Cmd+;"), st.guides),
@@ -639,7 +773,7 @@ impl App {
         let mut chosen: Option<Action> = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, items) in &model {
-                ui.menu_button(title, |ui| draw_items(ui, items, &mut chosen));
+                ui.menu_button(title, |ui| menu_list(ui, items, &mut chosen));
             }
         });
         if let Some(a) = chosen {
@@ -861,7 +995,15 @@ impl App {
 }
 
 pub fn draw_menu_items(ui: &mut egui::Ui, items: &[MItem], chosen: &mut Option<Action>) {
-    draw_items(ui, items, chosen)
+    menu_list(ui, items, chosen)
+}
+
+/// A menu's items, scrolling when the window is too short to show them all (long menus such as
+/// Texto on a small screen never run past the window's edge; macOS's own menu bar scrolls by
+/// itself).
+fn menu_list(ui: &mut egui::Ui, items: &[MItem], chosen: &mut Option<Action>) {
+    let max_h = (ui.ctx().content_rect().height() - 48.0).max(160.0);
+    egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| draw_items(ui, items, chosen));
 }
 
 fn draw_items(ui: &mut egui::Ui, items: &[MItem], chosen: &mut Option<Action>) {
@@ -872,7 +1014,7 @@ fn draw_items(ui: &mut egui::Ui, items: &[MItem], chosen: &mut Option<Action>) {
             }
             MItem::Sub { label, items } => {
                 // The submenu arrow is the system's chevron (the font's "›"), not a triangle.
-                egui::containers::menu::SubMenuButton::from_button(egui::Button::new(label.as_str()).right_text("›")).ui(ui, |ui| draw_items(ui, items, chosen));
+                egui::containers::menu::SubMenuButton::from_button(egui::Button::new(label.as_str()).right_text("›")).ui(ui, |ui| menu_list(ui, items, chosen));
             }
             MItem::Act { label, act, key, checked, enabled } => {
                 let text = match checked {

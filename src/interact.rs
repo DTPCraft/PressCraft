@@ -297,21 +297,22 @@ impl App {
     fn press_handles(&mut self, page: usize, pt: Point, pos: Pos2) -> bool {
         let rect = self.canvas_rect;
         let tab = &self.docs[self.active];
-        let (Some(b), Some(sp)) = (tab.sel_bounds(), tab.sel_page()) else { return false };
+        let (Some((frame, b)), Some(sp)) = (tab.sel_box(), tab.sel_page()) else { return false };
         if sp != page || tab.text.is_some() {
             return false;
         }
-        let r = crate::canvas::page_rect_to_screen(tab, rect, sp, b);
-        let center = tab.pivot_point().unwrap_or(b.center());
+        // The box as it is on screen: one object's turns and slants with it.
+        let corners = crate::tools::box_corners(crate::canvas::xf_to_screen(tab, rect, sp) * frame, b);
+        let center = tab.pivot_point().unwrap_or(frame * b.center());
         if crate::canvas::page_to_screen(tab, rect, sp, center).distance(pos) <= 7.0 {
             self.drag = Drag::Pivot { page };
             return true;
         }
         let orig: Vec<(u64, Node)> = tab.sel.iter().filter_map(|id| tab.doc.get(*id).map(|n| (*id, n.clone()))).collect();
-        match crate::tools::handle_zone(r, pos) {
+        match crate::tools::handle_zone(&corners, pos) {
             Some(crate::tools::HandleZone::Scale(i)) => {
                 self.docs[self.active].snapshot("Escalar");
-                self.drag = Drag::Scale { page, handle: i, bounds: b, orig };
+                self.drag = Drag::Scale { page, handle: i, frame, bounds: b, orig };
                 true
             }
             Some(crate::tools::HandleZone::Rotate(_)) => {
@@ -322,7 +323,7 @@ impl App {
             }
             Some(crate::tools::HandleZone::Skew(i)) => {
                 self.docs[self.active].snapshot("Inclinar");
-                self.drag = Drag::Skew { page, handle: i, bounds: b, start: pt, orig };
+                self.drag = Drag::Skew { page, handle: i, frame, bounds: b, start: pt, orig };
                 true
             }
             None => false,
@@ -665,10 +666,13 @@ impl App {
             Drag::Pan { start_pan, start } => {
                 self.docs[ai].pan = *start_pan + (pos - *start);
             }
-            Drag::Skew { page, handle, bounds, start, orig } => {
-                let pt = self.to_page(*page, pos);
-                let fixed = mods.alt.then(|| self.docs[ai].pivot_in(*bounds));
-                let (m, deg) = crate::tools::skew_affine(*bounds, *handle, *start, pt, fixed, mods.shift);
+            Drag::Skew { page, handle, frame, bounds, start, orig } => {
+                // Slanted in the box's own units (a turned object slants along its own sides).
+                let inv = frame.inverse();
+                let pt = inv * self.to_page(*page, pos);
+                let fixed = mods.alt.then(|| inv * self.docs[ai].pivot_in_box(*frame, *bounds));
+                let (k, deg) = crate::tools::skew_affine(*bounds, *handle, inv * *start, pt, fixed, mods.shift);
+                let m = *frame * k * inv;
                 let tab = &mut self.docs[ai];
                 for (id, n) in orig.iter() {
                     let mut c = n.clone();
@@ -748,10 +752,13 @@ impl App {
                 }
                 tab.touch();
             }
-            Drag::Scale { page, handle, bounds, orig } => {
+            Drag::Scale { page, handle, frame, bounds, orig } => {
                 let skip: Vec<u64> = orig.iter().map(|(i, _)| *i).collect();
                 let raw = self.to_page(*page, pos);
-                let pt = self.snapped(*page, raw, &skip, mods);
+                // Everything below is in the box's own units: one object scales along its own
+                // sides, turned or slanted as it is.
+                let (frame, inv) = (*frame, frame.inverse());
+                let pt = inv * self.snapped(*page, raw, &skip, mods);
                 let b = *bounds;
                 let (mut x0, mut y0, mut x1, mut y1) = (b.x0, b.y0, b.x1, b.y1);
                 match handle {
@@ -797,7 +804,7 @@ impl App {
                 }
                 if mods.alt {
                     // From the centre point: it stays where it is and the box grows round it.
-                    let c = self.docs[ai].pivot_in(b);
+                    let c = inv * self.docs[ai].pivot_in_box(frame, b);
                     let h = handle_points(Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32)))[*handle];
                     let (hx, hy) = (h.x as f64, h.y as f64);
                     let mut sx = if matches!(handle, 1 | 5) || (hx - c.x).abs() < 1e-6 { 1.0 } else { (pt.x - c.x) / (hx - c.x) };
@@ -814,8 +821,13 @@ impl App {
                 }
                 // The box reaches the outline's outer edge, and the outline keeps its width: the
                 // geometry fills the new box less the outline, so the box ends exactly where dragged.
-                let gb = orig.iter().filter_map(|(_, n)| n.geom_page_bounds()).reduce(|a, c| a.union(c)).unwrap_or(b);
-                let m = crate::tools::outline_resize(gb, b, kurbo::Rect { x0, y0, x1, y1 });
+                let one = orig.len() == 1 && orig[0].1.own_box().map(|(f, _)| f == frame).unwrap_or(false);
+                let gb = if one {
+                    orig[0].1.local_bounds().map(|lb| orig[0].1.vfx.warped_box(lb)).unwrap_or(b)
+                } else {
+                    orig.iter().filter_map(|(_, n)| n.geom_page_bounds()).reduce(|a, c| a.union(c)).unwrap_or(b)
+                };
+                let m = frame * crate::tools::outline_resize(gb, b, kurbo::Rect { x0, y0, x1, y1 }) * inv;
                 let tab = &mut self.docs[ai];
                 for (id, n) in orig.iter() {
                     let mut c = n.clone();
@@ -823,8 +835,10 @@ impl App {
                     replace_node(&mut tab.doc, *id, c);
                 }
                 tab.touch();
+                // Its sides as long as they are on the page.
                 let k = tab.doc.unit.pts(tab.doc.dpi);
-                self.hint = format!("An {:.1}  Al {:.1} {}", (x1 - x0).abs() / k, (y1 - y0).abs() / k, tab.doc.unit.short());
+                let (wv, hv) = (frame * kurbo::Point::new(x1 - x0, 0.0) - frame * kurbo::Point::ZERO, frame * kurbo::Point::new(0.0, y1 - y0) - frame * kurbo::Point::ZERO);
+                self.hint = format!("An {:.1}  Al {:.1} {}", wv.hypot() / k, hv.hypot() / k, tab.doc.unit.short());
             }
             Drag::Rotate { page, center, start_angle, orig } => {
                 let pt = self.to_page(*page, pos);
@@ -1395,7 +1409,7 @@ impl App {
         let sid = tab.doc.new_id();
         let id = tab.doc.new_id();
         tab.doc.stories.push(Story { id: sid, paras: vec![Para::new("", "[Párrafo básico]", fmt.clone(), ParaFmt::default())], frames: vec![id] });
-        let t = TextData { kind: TextKind::Artistic, w: 10.0, h: fmt.size * 1.2, xf: Xf::translate(pt.x, pt.y - fmt.size * 0.9), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default() };
+        let t = TextData { kind: TextKind::Artistic, w: 10.0, h: fmt.size * 1.2, xf: Xf::translate(pt.x, pt.y - fmt.size * 0.9), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
         tab.insert(page, Node::new(id, "Texto artístico", Kind::Text(t)));
         tab.text = Some(TextEdit { node: id, story: sid, caret: (0, 0), anchor: (0, 0) });
         tab.typing_snap = true;

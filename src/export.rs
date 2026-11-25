@@ -18,7 +18,11 @@ fn ctx<'a>(tab: &'a DocTab, fonts: &'a FontDb) -> crate::render::Ctx<'a> {
 fn page_image(tab: &DocTab, fonts: &FontDb, i: usize, dpi: f64, transparent: bool) -> Option<tiny_skia::Pixmap> {
     let c = ctx(tab, fonts);
     c.page_number.set(Some(tab.doc.page_number(i)));
-    crate::render::render_page_image(&c, &tab.doc.pages[i], dpi / 72.0, transparent)
+    let mut pm = crate::render::render_page_image(&c, &tab.doc.pages[i], dpi / 72.0, transparent)?;
+    // The picture shows the colours as the document's mode and profile make them (a CMYK
+    // document's as they will print), as on screen.
+    crate::colormgmt::proof_pixmap(&crate::colormgmt::view_for(&tab.doc, 0.0), &mut pm);
+    Some(pm)
 }
 
 fn rgb_over_white(pm: &tiny_skia::Pixmap) -> Vec<u8> {
@@ -76,7 +80,7 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
             }
             let data = if st.keep_editing { Some(crate::fileio::document_bytes(&tab.doc)?) } else { None };
             let intent = doc_intent(&tab.doc);
-            std::fs::write(path, pdf(&tab.doc.title, &imgs, data.as_deref(), intent.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())))).map_err(|e| e.to_string())?;
+            std::fs::write(path, pdf(&tab.doc.title, &imgs, data.as_deref(), crate::export::intent_ref(&intent))).map_err(|e| e.to_string())?;
             Ok(1)
         }
         ExportKind::Svg => {
@@ -107,7 +111,7 @@ pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), Stri
         imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 88)?));
     }
     let intent = doc_intent(&tab.doc);
-    let bytes = pdf(&tab.doc.title, &imgs, Some(&data), intent.as_ref().map(|(n, b)| (n.as_str(), b.as_slice())));
+    let bytes = pdf(&tab.doc.title, &imgs, Some(&data), crate::export::intent_ref(&intent));
     let tmp = path.with_extension("pdf-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -116,15 +120,22 @@ pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), Stri
 /// The key that marks the editable document inside a PressCraft PDF.
 pub const PDF_DATA_KEY: &str = "/PressCraftDocument true";
 
-/// The printing condition a CMYK document's PDFs carry (its profile's name and bytes), when it has
-/// one installed on this computer.
-pub(crate) fn doc_intent(doc: &Document) -> Option<(String, Vec<u8>)> {
-    if doc.color_mode != ColorMode::Cmyk {
+/// The colour profile a document's PDFs carry as their output intent (its name, bytes and number
+/// of channels): a CMYK printing condition, a grey or an RGB profile (a LAB document's PDFs carry
+/// none: their pictures are RGB).
+pub(crate) fn doc_intent(doc: &Document) -> Option<(String, Vec<u8>, u8)> {
+    if doc.color_mode == ColorMode::Lab {
         return None;
     }
-    let name = doc.cmyk_profile.clone()?;
-    let bytes = crate::icc::cmyk_bytes(&name)?;
-    Some((name, bytes))
+    let name = doc.profile.clone().or_else(|| crate::icc::default_for(doc.color_mode))?;
+    let n = crate::icc::channels(&name)?;
+    let bytes = crate::icc::bytes(&name)?;
+    Some((name, bytes, n))
+}
+
+/// A document's output intent as `pdf` takes it.
+pub(crate) fn intent_ref(i: &Option<(String, Vec<u8>, u8)>) -> Option<(&str, &[u8], u8)> {
+    i.as_ref().map(|(n, b, c)| (n.as_str(), b.as_slice(), *c))
 }
 
 /// Text for a PDF string literal: ASCII, with its brackets and backslashes escaped.
@@ -141,7 +152,7 @@ fn pdf_text(s: &str) -> String {
 /// A PDF whose pages are JPEG pictures (width and height in points, pixel size, JPEG data),
 /// optionally carrying PressCraft's editable document as an embedded file and the printing
 /// condition it's made for (a CMYK profile's name and bytes: the PDF's output intent).
-pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Option<&[u8]>, intent: Option<(&str, &[u8])>) -> Vec<u8> {
+pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Option<&[u8]>, intent: Option<(&str, &[u8], u8)>) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets: Vec<usize> = vec![];
     let n = pages.len();
@@ -158,7 +169,7 @@ pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Op
     if data.is_some() {
         extra.push_str(&format!(" /Names << /EmbeddedFiles << /Names [(Documento PressCraft.presscraft) {spec} 0 R] >> >> /AF [{spec} 0 R] /PressCraft << /Version 1 /Document {file} 0 R >>"));
     }
-    if let Some((name, _)) = intent {
+    if let Some((name, _, _)) = intent {
         let id = pdf_text(name);
         extra.push_str(&format!(" /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputCondition ({id}) /OutputConditionIdentifier ({id}) /Info ({id}) /DestOutputProfile {icc} 0 R >>]"));
     }
@@ -185,9 +196,9 @@ pub(crate) fn pdf(title: &str, pages: &[(f64, f64, u32, u32, Vec<u8>)], data: Op
         body.extend_from_slice(b"\nendstream\nendobj\n");
         obj(&mut out, &mut offsets, &body);
     }
-    if let Some((_, profile)) = intent {
+    if let Some((_, profile, n)) = intent {
         let z = miniz_oxide::deflate::compress_to_vec_zlib(profile, 6);
-        let mut body = format!("{icc} 0 obj\n<< /N 4 /Alternate /DeviceCMYK /Filter /FlateDecode /Length {} >>\nstream\n", z.len()).into_bytes();
+        let mut body = format!("{icc} 0 obj\n<< /N {n} /Alternate /{} /Filter /FlateDecode /Length {} >>\nstream\n", match n { 1 => "DeviceGray", 3 => "DeviceRGB", _ => "DeviceCMYK" }, z.len()).into_bytes();
         body.extend_from_slice(&z);
         body.extend_from_slice(b"\nendstream\nendobj\n");
         obj(&mut out, &mut offsets, &body);

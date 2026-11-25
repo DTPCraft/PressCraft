@@ -311,6 +311,38 @@ pub fn capsule_divider(p: &egui::Painter, x: f32, r: Rect, pal: &Pal) {
     p.line_segment([Pos2::new(x, r.top() + 6.0), Pos2::new(x, r.bottom() - 6.0)], Stroke::new(1.0, c));
 }
 
+/// The anchor of a resize (Pixelmator's): a small page with its eight reference points round it
+/// and its centre; the chosen one filled, arrows from it to where the page grows. True when it
+/// changed. `anchor` is (column, row), each 0..=2.
+pub fn anchor_picker(ui: &mut Ui, pal: &Pal, anchor: &mut (u8, u8)) -> bool {
+    let size = 66.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let page = rect.shrink(9.0);
+    let p = ui.painter();
+    p.rect_filled(page, CornerRadius::same(3), if pal.dark { Color32::from_gray(52) } else { Color32::from_gray(236) });
+    p.rect_stroke(page, CornerRadius::same(3), Stroke::new(1.0, pal.faint), egui::StrokeKind::Inside);
+    let mut changed = false;
+    for row in 0..3u8 {
+        for col in 0..3u8 {
+            let c = egui::pos2(page.left() + page.width() * col as f32 / 2.0, page.top() + page.height() * row as f32 / 2.0);
+            let hit = Rect::from_center_size(c, Vec2::splat(16.0));
+            let resp = ui.interact(hit, ui.id().with(("anchor", col, row)), Sense::click());
+            let on = *anchor == (col, row);
+            if on {
+                ui.painter().circle_filled(c, 5.0, pal.accent);
+            } else {
+                ui.painter().circle_filled(c, 4.0, if resp.hovered() { pal.muted } else { pal.card });
+                ui.painter().circle_stroke(c, 4.0, Stroke::new(1.2, pal.muted));
+            }
+            if resp.on_hover_text("Ancla: el contenido se queda en este punto").clicked() && !on {
+                *anchor = (col, row);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// macOS segmented control in PressCraft's grouping style: options side by side in a capsule
 /// track (Affinity's), the chosen one raised.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, options: &[(T, &str)], width: f32) -> bool {
@@ -610,6 +642,8 @@ pub fn from_c32(c: Color32) -> crate::model::Rgba {
 
 /// A colour chip (swatch); `none` draws the red slash of "no colour".
 pub fn paint_chip(p: &egui::Painter, r: Rect, paint: &crate::model::Paint, radius: f32) {
+    // Colours as the document in front shows them (a CMYK one as it will print).
+    let screen_c32 = |c: crate::model::Rgba| to_c32(crate::colormgmt::screen(c));
     use crate::model::Paint;
     match paint {
         Paint::None => {
@@ -620,7 +654,7 @@ pub fn paint_chip(p: &egui::Painter, r: Rect, paint: &crate::model::Paint, radiu
             if c.a < 1.0 {
                 checker(p, r, 4.0);
             }
-            p.rect_filled(r, radius, to_c32(*c));
+            p.rect_filled(r, radius, screen_c32(*c));
         }
         Paint::Linear(g) => {
             let n = 24;
@@ -628,7 +662,7 @@ pub fn paint_chip(p: &egui::Painter, r: Rect, paint: &crate::model::Paint, radiu
                 let t0 = i as f32 / n as f32;
                 let x0 = r.left() + r.width() * t0;
                 let x1 = r.left() + r.width() * (i + 1) as f32 / n as f32;
-                p.rect_filled(Rect::from_min_max(Pos2::new(x0, r.top()), Pos2::new(x1 + 0.5, r.bottom())), 0.0, to_c32(g.color_at(t0)));
+                p.rect_filled(Rect::from_min_max(Pos2::new(x0, r.top()), Pos2::new(x1 + 0.5, r.bottom())), 0.0, screen_c32(g.color_at(t0)));
             }
         }
         other => {
@@ -640,7 +674,7 @@ pub fn paint_chip(p: &egui::Painter, r: Rect, paint: &crate::model::Paint, radiu
                 for ix in 0..n {
                     let c = other.sample((ix as f64 + 0.5) / n as f64, (iy as f64 + 0.5) / n as f64);
                     let cell = Rect::from_min_size(Pos2::new(r.left() + ix as f32 * cw, r.top() + iy as f32 * ch), Vec2::new(cw + 0.5, ch + 0.5));
-                    p.rect_filled(cell, 0.0, to_c32(c));
+                    p.rect_filled(cell, 0.0, screen_c32(c));
                 }
             }
         }

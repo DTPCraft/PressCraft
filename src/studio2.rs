@@ -329,16 +329,13 @@ impl App {
 
     pub(crate) fn panel_transform(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        let Some(tab) = self.tab() else { return };
-        let Some(b) = tab.sel_bounds() else {
+        let Some(was) = self.box_fields() else {
             small_label(ui, &pal, "Selecciona un objeto para ver su posición y tamaño.");
             return;
         };
-        let k = tab.doc.unit.pts(tab.doc.dpi);
+        let Some(tab) = self.tab() else { return };
         let u = format!(" {}", tab.doc.unit.short());
-        // X and Y count from the rulers' zero of the selection's page.
-        let z = tab.zero_of(tab.sel_page().unwrap_or(tab.page));
-        let (mut x, mut y, mut w, mut h) = ((b.x0 - z.x) / k, (b.y0 - z.y) / k, b.width() / k, b.height() / k);
+        let (mut x, mut y, mut w, mut h) = (was[0], was[1], was[2], was[3]);
         let mut changed = false;
         // The four fields share the card's width (labels in a narrow column), so the card never
         // grows past the sidebar.
@@ -355,18 +352,8 @@ impl App {
             row(ui, "X", &mut x, "Y", &mut y);
             row(ui, "An", &mut w, "Al", &mut h);
         });
-        if changed && w > 0.0 && h > 0.0 {
-            let nb = kurbo::Rect::new(x * k + z.x, y * k + z.y, x * k + z.x + w * k, y * k + z.y + h * k);
-            let gb = tab.sel.iter().filter_map(|id| tab.doc.get(*id).and_then(|n| n.geom_page_bounds())).reduce(|a, c| a.union(c)).unwrap_or(b);
-            let m = crate::tools::outline_resize(gb, b, nb);
-            let ids = tab.sel.clone();
-            self.live_edit("Transformar", |t| {
-                for id in &ids {
-                    if let Some(n) = t.doc.get_mut(*id) {
-                        crate::tools::resize_node(n, m, true);
-                    }
-                }
-            });
+        if changed {
+            self.set_box_fields(was, [x, y, w, h]);
         }
         // Rotation of a single object (from its transform).
         let rot = self.tab().and_then(|t| if t.sel.len() == 1 { t.first_selected().and_then(|n| n.xf()) } else { None }).map(|a| {
@@ -494,7 +481,7 @@ impl App {
     /// initials find it at once; ↑ ↓ move, ↩ chooses, Esc leaves it as it was), its list shows
     /// each family in its own type, and the text shows the family under the pointer before it's
     /// chosen; then the styles.
-    fn font_picker(&mut self, ui: &mut egui::Ui, cf: &CharFmt) -> Option<(String, String)> {
+    pub(crate) fn font_picker(&mut self, ui: &mut egui::Ui, cf: &CharFmt) -> Option<(String, String)> {
         let mut out = None;
         // The two pickers share the row's width; the family list is as tall as the window allows.
         let row = ui.available_width() - ui.spacing().item_spacing.x - 8.0;
@@ -708,126 +695,6 @@ impl App {
         }
     }
 
-    pub(crate) fn panel_character(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let cf = self.current_char_fmt();
-        ui.horizontal(|ui| {
-            if let Some((fam, sty)) = self.font_picker(ui, &cf) {
-                self.format_text("Fuente", &move |f| {
-                    f.family = fam.clone();
-                    f.style = sty.clone();
-                });
-            }
-        });
-        let mut v = cf.clone();
-        egui::Grid::new("charfmt").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Tamaño");
-            ui.add(egui::DragValue::new(&mut v.size).range(1.0..=1296.0).speed(0.2).suffix(" pt"));
-            ui.label("Espaciado");
-            ui.add(egui::DragValue::new(&mut v.tracking).range(-500.0..=2000.0).speed(1.0));
-            ui.end_row();
-            ui.label("Línea base");
-            ui.add(egui::DragValue::new(&mut v.baseline).range(-200.0..=200.0).speed(0.2).suffix(" pt"));
-            ui.label("Color");
-            crate::colorui::edit(ui, &mut v.color);
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut v.underline, "Subrayado");
-            ui.checkbox(&mut v.strike, "Tachado");
-        });
-        // Capitals and position, each across the card.
-        let w = ui.available_width();
-        crate::theme::segmented(ui, &pal, &mut v.caps, &[(Caps::Normal, "Aa"), (Caps::All, "AA"), (Caps::Small, "Versalitas")], w);
-        crate::theme::segmented(ui, &pal, &mut v.position, &[(0i8, "Normal"), (1i8, "x²"), (-1i8, "x₂")], w);
-        if v != cf {
-            let n = v.clone();
-            let f = move |f: &mut CharFmt| {
-                f.size = n.size;
-                f.tracking = n.tracking;
-                f.baseline = n.baseline;
-                f.color = n.color;
-                f.underline = n.underline;
-                f.strike = n.strike;
-                f.caps = n.caps;
-                f.position = n.position;
-            };
-            self.format_text("Carácter", &f);
-        }
-    }
-
-    pub(crate) fn panel_paragraph(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let Some((pf, _)) = self.current_para() else {
-            small_label(ui, &pal, "Haz clic en un texto o selecciona un marco de texto.");
-            return;
-        };
-        let mut v = pf.clone();
-        ui.horizontal(|ui| {
-            for (icon, a) in [("text-align-start", Align::Left), ("text-align-center", Align::Center), ("text-align-end", Align::Right), ("text-align-justify", Align::Justify)] {
-                if icon_button(ui, &pal, icon, 28.0, v.align == a, "Alineación").clicked() {
-                    v.align = a;
-                }
-            }
-            if ui.selectable_label(v.align == Align::JustifyAll, "≡ todo").on_hover_text("Justificar todas las líneas").clicked() {
-                v.align = Align::JustifyAll;
-            }
-        });
-        // One value per row (name, then its field across the rest of the card): it fits the
-        // sidebar's width whatever its size.
-        let (lw, fw) = (112.0, (ui.available_width() - 112.0 - 10.0).max(70.0));
-        egui::Grid::new("parafmt").num_columns(2).spacing([10.0, 6.0]).min_col_width(0.0).show(ui, |ui| {
-            let mut row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.allocate_ui_with_layout(Vec2::new(lw, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(label).truncate());
-                });
-                ui.allocate_ui_with_layout(Vec2::new(fw, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui));
-                ui.end_row();
-            };
-            row(ui, "Sangría izquierda", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.left_indent).range(0.0..=500.0).suffix(" pt"));
-            });
-            row(ui, "Sangría derecha", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.right_indent).range(0.0..=500.0).suffix(" pt"));
-            });
-            row(ui, "Primera línea", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.first_indent).range(-200.0..=500.0).suffix(" pt"));
-            });
-            let mut auto = matches!(v.leading, Leading::Auto(_));
-            let mut val = match v.leading {
-                Leading::Auto(p) => p,
-                Leading::Fixed(p) => p,
-            };
-            row(ui, "Interlineado", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut val).range(1.0..=1000.0).suffix(if auto { " %" } else { " pt" }));
-                if ui.checkbox(&mut auto, "auto").changed() {
-                    val = if auto { 120.0 } else { 14.0 };
-                }
-            });
-            v.leading = if auto { Leading::Auto(val) } else { Leading::Fixed(val) };
-            row(ui, "Espacio antes", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.space_before).range(0.0..=500.0).suffix(" pt"));
-            });
-            row(ui, "Espacio después", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.space_after).range(0.0..=500.0).suffix(" pt"));
-            });
-            row(ui, "Capitular", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.drop_lines).range(0..=10).suffix(" líneas"));
-            });
-            row(ui, "Letras capitulares", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut v.drop_chars).range(0..=10));
-            });
-        });
-        ui.label("Lista");
-        let w = ui.available_width();
-        crate::theme::segmented(ui, &pal, &mut v.list, &[(ListKind::None, "Ninguna"), (ListKind::Bullet, "• Viñetas"), (ListKind::Number, "1. Números")], w);
-        ui.checkbox(&mut v.hyphenate, "Separación de sílabas");
-        if v != pf {
-            let n = v.clone();
-            self.format_para("Párrafo", &move |p| *p = n.clone());
-        }
-    }
-
     pub(crate) fn panel_styles(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let Some(tab) = self.tab() else { return };
@@ -853,14 +720,15 @@ impl App {
                 apply_p = Some(name.clone());
             }
         }
-        if ui.button("+ Nuevo estilo a partir del texto").clicked() {
-            let cf = self.current_char_fmt();
-            let pf = self.current_para().map(|p| p.0).unwrap_or_default();
-            self.edit("Nuevo estilo de párrafo", |t| {
-                let n = t.doc.para_styles.len();
-                t.doc.para_styles.push(ParaStyle { name: format!("Estilo de párrafo {n}"), based_on: None, next: None, char: cf, para: pf });
-            });
-        }
+        // Affinity's Text Styles actions on the text at the caret or selected.
+        let now = ui.input(|i| i.time);
+        ui.horizontal_wrapped(|ui| {
+            for (label, k, tip) in [("+ Nuevo", 0u8, "Crear un estilo de párrafo con el formato del texto"), ("Actualizar", 1, "El estilo toma el formato del texto"), ("Borrar modificaciones", 3, "Vuelve a aplicar el estilo tal cual"), ("Eliminar", 2, "Elimina el estilo; el texto conserva su aspecto")] {
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    self.text_style_action(k, now);
+                }
+            }
+        });
         ui.add_space(6.0);
         crate::studio::section(ui, &pal, "Estilos de carácter");
         let mut apply_c = None;

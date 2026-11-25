@@ -1235,9 +1235,18 @@ pub enum Align {
     Left,
     Center,
     Right,
+    /// Justified, last line to the left.
     Justify,
     /// Justified, last line too.
     JustifyAll,
+    /// Justified, last line centred.
+    JustifyCenter,
+    /// Justified, last line to the right.
+    JustifyRight,
+    /// Towards the spine (InDesign and Affinity): left on right-hand pages, right on left-hand ones.
+    ToSpine,
+    /// Away from the spine.
+    AwayFromSpine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1245,13 +1254,77 @@ pub enum VAlign {
     Top,
     Center,
     Bottom,
+    /// The lines spread over the frame's height (vertical justification).
+    Justify,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Caps {
     Normal,
     All,
+    /// Small capitals: the font's own (OpenType smcp) or lowercase set as smaller capitals.
     Small,
+    /// Everything in small capitals (capitals too: c2sc).
+    AllSmall,
+}
+
+/// How letters are spaced in pairs (InDesign's and Affinity's kerning).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Kerning {
+    /// The font's own pairs.
+    #[default]
+    Metrics,
+    /// Worked out from the letters' shapes (for fonts with poor pairs, and mixed fonts).
+    Optical,
+    /// None.
+    None,
+}
+
+/// The figures a font draws (OpenType lnum, onum, tnum, pnum).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Figures {
+    #[default]
+    Default,
+    TabularLining,
+    ProportionalOldstyle,
+    ProportionalLining,
+    TabularOldstyle,
+}
+
+/// The OpenType features of a piece of text (Affinity's Typography panel, InDesign's OpenType
+/// menu).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtFeatures {
+    /// Standard ligatures (fi, fl...).
+    pub liga: bool,
+    /// Discretionary ligatures (ct, st...).
+    pub dlig: bool,
+    /// Contextual alternates.
+    pub calt: bool,
+    /// Swashes.
+    pub swsh: bool,
+    /// Fractions (1/2 → ½).
+    pub frac: bool,
+    /// Ordinals (1o → 1º).
+    pub ordn: bool,
+    /// Slashed zero.
+    pub zero: bool,
+    /// Stylistic alternates.
+    pub salt: bool,
+    /// Stylistic sets on: bit 0 is ss01 … bit 19 ss20.
+    pub ss: u32,
+    pub figures: Figures,
+}
+
+impl Default for OtFeatures {
+    fn default() -> Self {
+        OtFeatures { liga: true, dlig: false, calt: true, swsh: false, frac: false, ordn: false, zero: false, salt: false, ss: 0, figures: Figures::Default }
+    }
+}
+
+fn hundred() -> f64 {
+    100.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1272,6 +1345,30 @@ pub struct CharFmt {
     /// The character style applied, if any (its name).
     #[serde(default)]
     pub char_style: Option<String>,
+    /// How letter pairs are spaced.
+    #[serde(default)]
+    pub kerning: Kerning,
+    /// Manual kerning after this character (thousandths of an em), set at the caret.
+    #[serde(default)]
+    pub kern: f64,
+    /// Horizontal and vertical scale, percent.
+    #[serde(default = "hundred")]
+    pub hscale: f64,
+    #[serde(default = "hundred")]
+    pub vscale: f64,
+    /// Slant (a false italic), degrees.
+    #[serde(default)]
+    pub skew: f64,
+    /// OpenType features.
+    #[serde(default)]
+    pub ot: OtFeatures,
+    /// The language (ISO code: es, en, pt...) for hyphenation and the font's local forms; empty:
+    /// Spanish.
+    #[serde(default)]
+    pub lang: String,
+    /// Never broken at the end of a line (InDesign's No Break).
+    #[serde(default)]
+    pub nobreak: bool,
 }
 
 impl Default for CharFmt {
@@ -1288,8 +1385,161 @@ impl Default for CharFmt {
             caps: Caps::Normal,
             position: 0,
             char_style: None,
+            kerning: Kerning::Metrics,
+            kern: 0.0,
+            hscale: 100.0,
+            vscale: 100.0,
+            skew: 0.0,
+            ot: OtFeatures::default(),
+            lang: String::new(),
+            nobreak: false,
         }
     }
+}
+
+/// Where a paragraph starts (InDesign's Keep Options).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ParaStart {
+    #[default]
+    Anywhere,
+    NextColumn,
+    NextFrame,
+}
+
+/// How words are split at the end of lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hyphenation {
+    /// Words with at least this many letters.
+    pub min_word: u32,
+    /// Letters kept before and after the hyphen.
+    pub before: u32,
+    pub after: u32,
+    /// Hyphenated lines in a row, at most (0: no limit).
+    pub limit: u32,
+    /// Words in capitals too.
+    pub caps: bool,
+}
+
+impl Default for Hyphenation {
+    fn default() -> Self {
+        Hyphenation { min_word: 5, before: 2, after: 2, limit: 3, caps: true }
+    }
+}
+
+/// How justified lines take their space (InDesign's Justification): word and letter spacing and
+/// glyph scaling, each minimum, desired and maximum (percent).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Justification {
+    pub word: [f64; 3],
+    pub letter: [f64; 3],
+    pub glyph: [f64; 3],
+    /// A line of one word: where it goes.
+    pub single: Align,
+}
+
+impl Default for Justification {
+    fn default() -> Self {
+        Justification { word: [80.0, 100.0, 133.0], letter: [0.0, 0.0, 0.0], glyph: [100.0, 100.0, 100.0], single: Align::Left }
+    }
+}
+
+/// How a paragraph's lines are chosen: line by line, or the whole paragraph at once (the
+/// Knuth–Plass way, InDesign's Paragraph Composer: even spacing, fewer hyphens).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Composer {
+    SingleLine,
+    #[default]
+    Paragraph,
+}
+
+/// A rule above or below a paragraph.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParaRule {
+    pub weight: f64,
+    pub color: Rgba,
+    /// From the baseline (above: up from the first line's; below: down from the last's).
+    pub offset: f64,
+    pub left: f64,
+    pub right: f64,
+    /// As wide as the column (else as the text).
+    pub column: bool,
+}
+
+impl Default for ParaRule {
+    fn default() -> Self {
+        ParaRule { weight: 1.0, color: Rgba::BLACK, offset: 6.0, left: 0.0, right: 0.0, column: true }
+    }
+}
+
+/// A colour behind a paragraph (InDesign's Paragraph Shading).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shading {
+    pub color: Rgba,
+    /// Room round the text: top, right, bottom, left.
+    pub pad: [f64; 4],
+}
+
+impl Default for Shading {
+    fn default() -> Self {
+        Shading { color: Rgba::hex(0xEDE7FF), pad: [2.0, 4.0, 2.0, 4.0] }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// On the decimal point (or comma).
+    Decimal,
+}
+
+/// A tab stop: where text after a tab goes (from the column's left edge), how it lines up there,
+/// and the leader that fills the gap (". " for dotted leaders).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct TabStop {
+    pub pos: f64,
+    pub align: TabAlign,
+    #[serde(default)]
+    pub leader: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NumStyle {
+    #[default]
+    Arabic,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+/// How a list's marks look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListStyle {
+    pub bullet: String,
+    pub numbers: NumStyle,
+    /// After the number (".", ")", "—").
+    pub sep: String,
+    pub start: u32,
+    /// Room the mark takes (0: as the type size calls for).
+    pub indent: f64,
+}
+
+impl Default for ListStyle {
+    fn default() -> Self {
+        ListStyle { bullet: "•".into(), numbers: NumStyle::Arabic, sep: ".".into(), start: 1, indent: 0.0 }
+    }
+}
+
+fn default_tab() -> f64 {
+    36.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1315,6 +1565,41 @@ pub struct ParaFmt {
     pub list: ListKind,
     #[serde(default = "yes")]
     pub hyphenate: bool,
+    /// Right indent of the last line.
+    #[serde(default)]
+    pub last_indent: f64,
+    /// Keep options: with the next paragraph's first lines, all lines together, at least this
+    /// many lines at the start of a column, where it starts.
+    #[serde(default)]
+    pub keep_next: u32,
+    #[serde(default)]
+    pub keep_together: bool,
+    #[serde(default)]
+    pub keep_start: u32,
+    #[serde(default)]
+    pub start: ParaStart,
+    #[serde(default)]
+    pub hyph: Hyphenation,
+    #[serde(default)]
+    pub justify: Justification,
+    #[serde(default)]
+    pub composer: Composer,
+    #[serde(default)]
+    pub rule_above: Option<ParaRule>,
+    #[serde(default)]
+    pub rule_below: Option<ParaRule>,
+    #[serde(default)]
+    pub shading: Option<Shading>,
+    #[serde(default)]
+    pub tabs: Vec<TabStop>,
+    /// Tab stops where none is set: every so many points.
+    #[serde(default = "default_tab")]
+    pub tab_every: f64,
+    #[serde(default)]
+    pub list_style: ListStyle,
+    /// Punctuation hangs outside the column (optical margin alignment).
+    #[serde(default)]
+    pub hang: bool,
 }
 
 fn yes() -> bool {
@@ -1342,6 +1627,21 @@ impl Default for ParaFmt {
             drop_chars: 0,
             list: ListKind::None,
             hyphenate: true,
+            last_indent: 0.0,
+            keep_next: 0,
+            keep_together: false,
+            keep_start: 0,
+            start: ParaStart::Anywhere,
+            hyph: Hyphenation::default(),
+            justify: Justification::default(),
+            composer: Composer::Paragraph,
+            rule_above: None,
+            rule_below: None,
+            shading: None,
+            tabs: vec![],
+            tab_every: 36.0,
+            list_style: ListStyle::default(),
+            hang: false,
         }
     }
 }
@@ -1589,6 +1889,38 @@ pub struct TextData {
     pub valign: VAlign,
     pub fill: Paint,
     pub stroke: StrokeStyle,
+    /// InDesign's Text Frame Options beyond columns, gutter and inset.
+    #[serde(default)]
+    pub opts: FrameOpts,
+}
+
+/// Where a frame's first line sits (InDesign's First Baseline Offset).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum FirstBaseline {
+    /// The tallest letter's top touches the frame's inset.
+    #[default]
+    Ascent,
+    CapHeight,
+    XHeight,
+    /// One line of leading down.
+    Leading,
+    /// This many points down.
+    Fixed(f64),
+}
+
+/// A text frame's own settings (InDesign's Text Frame Options, Affinity's Text Frame panel).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FrameOpts {
+    /// Insets per side (top, right, bottom, left); none: `inset` all round.
+    pub insets: Option<[f64; 4]>,
+    pub first_baseline: FirstBaseline,
+    /// The frame's height follows its text (Auto-Size).
+    pub autosize: bool,
+    /// A line between columns: weight and colour.
+    pub col_rule: Option<(f64, Rgba)>,
+    /// The columns end at the same depth (in the story's last frame).
+    pub balance: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2116,6 +2448,27 @@ impl Node {
             }
         }
     }
+    /// Its own box (the one it was made with, out to its outline's outer edge) in its own units,
+    /// and where those units are on the page: the box turns, slants and scales with the object.
+    pub fn own_box(&self) -> Option<(Affine, Rect)> {
+        if self.is_group() {
+            return None;
+        }
+        let lb = self.outline_bounds()?;
+        Some((self.xf()?, self.vfx.warped_box(lb)))
+    }
+    /// The page box of what the object is (out to its outline, without effects such as an
+    /// extrusion), axis-aligned; a group's spans its members'.
+    pub fn box_page_bounds(&self) -> Option<Rect> {
+        match &self.kind {
+            Kind::Group => self.children.iter().filter_map(|c| c.box_page_bounds()).reduce(|a, b| a.union(b)),
+            Kind::Adjust(_) => None,
+            _ => {
+                let (a, r) = self.own_box()?;
+                Some(a.transform_rect_bbox(r))
+            }
+        }
+    }
     /// Bounds on the page (axis-aligned), including children for groups.
     pub fn page_bounds(&self) -> Option<Rect> {
         match &self.kind {
@@ -2314,11 +2667,31 @@ impl Unit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A document's colour mode (Affinity's colour formats): what its colours are made of and which
+/// profiles it can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ColorMode {
     Rgb,
     Cmyk,
     Gray,
+    /// CIE L*a*b*: colours chosen by lightness and two opponent axes, independent of devices.
+    Lab,
+    /// RGB of 32 bits per channel with a linear (or HDR) profile: colours may be brighter than
+    /// white.
+    Hdr,
+}
+
+impl ColorMode {
+    pub const ALL: [(ColorMode, &'static str); 5] = [(ColorMode::Rgb, "RGB"), (ColorMode::Cmyk, "CMYK"), (ColorMode::Lab, "LAB"), (ColorMode::Gray, "Gris"), (ColorMode::Hdr, "HDR")];
+    pub fn name(self) -> &'static str {
+        match self {
+            ColorMode::Rgb => "RGB",
+            ColorMode::Cmyk => "CMYK",
+            ColorMode::Gray => "Gris",
+            ColorMode::Lab => "LAB",
+            ColorMode::Hdr => "HDR (RGB 32 bits)",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2344,10 +2717,12 @@ pub struct Document {
     /// The document's own dash patterns, width profiles and line brushes.
     #[serde(default)]
     pub library: StrokeLibrary,
-    /// The printing condition a CMYK document is made for: the name of a CMYK colour profile
-    /// installed on the computer (FOGRA39, SWOP...). Its PDFs carry it as their output intent.
-    #[serde(default)]
-    pub cmyk_profile: Option<String>,
+    /// The colour profile of the document's colour mode (see icc.rs): an RGB space (sRGB,
+    /// Display P3...), a CMYK printing condition (FOGRA39, SWOP...), a grey or Lab profile, a
+    /// linear or HDR one; built in or installed on the computer. Colours show through it on
+    /// screen, and PDFs carry it as their output intent.
+    #[serde(default, alias = "cmyk_profile")]
+    pub profile: Option<String>,
 }
 
 /// Where a node lives: a page (or master) and the index path down the layer tree.

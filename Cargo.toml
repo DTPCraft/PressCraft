@@ -40,6 +40,10 @@ serde_json = "1"
 base64 = "0.22"
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 miniz_oxide = "0.9"
+# Colour management (ICC profiles: CMYK soft proof, Lab, grey, wide and HDR RGB spaces), pure Rust.
+moxcms = "0.8"
+# Hyphenation (TeX patterns for Spanish, English, Portuguese, French, German, Italian…), pure Rust.
+hypher = { version = "0.1", default-features = false, features = ["alloc", "english", "spanish", "portuguese", "french", "german", "italian", "catalan", "galician", "dutch"] }
 # Boolean operations on shapes (add, subtract, intersect, exclude).
 i_overlay = "9.2"
 fastrand = "2"
@@ -73,6 +77,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 winit = { version = "0.30", default-features = false }
 # The macOS menu bar (NSMenu), as the Human Interface Guidelines ask.
 muda = { version = "0.21", default-features = false }
+# Rich text on the clipboard (RTF from FontCraft, TextEdit, Pages...): pasted with its fonts.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString"] }
 
 [profile.dev]
 opt-level = 2

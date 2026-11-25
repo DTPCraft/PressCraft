@@ -67,16 +67,14 @@ impl App {
         let full = Rect::from_min_max(egui::pos2(m.right() - GAP - CARD_W, m.top() + GAP), egui::pos2(m.right() - GAP, m.bottom() - GAP));
         crate::theme::paint_card(ui, full, &pal);
         let full = full.shrink2(Vec2::new(2.0, 2.0));
-        let form = self.persona == Persona::Layout;
+        // Layers and Pages side by side in every mode (Draw's artboards and Pixel's canvases are
+        // pages too).
         let mut tab = self.left_tab;
-        if form {
+        {
             let r = Rect::from_min_size(full.min + Vec2::new(10.0, 8.0), Vec2::new(full.width() - 20.0, 24.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
             crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Páginas")], r.width());
             self.left_tab = tab;
-        } else {
-            tab = 0;
-            ui.painter().text(full.min + Vec2::new(14.0, 20.0), Align2::LEFT_CENTER, "Capas", crate::theme::semibold(13.0), pal.ink);
         }
         let body = Rect::from_min_max(full.min + Vec2::new(8.0, 40.0), full.max - Vec2::new(8.0, 8.0));
         // A child that can't widen the panel: on the right side, wider content would push the

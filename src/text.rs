@@ -1,11 +1,10 @@
 //! Type: the fonts installed on this computer (found by reading only each file's name and OS/2
-//! tables), shaping with kerning and ligatures (harfrust, a HarfBuzz port), and the composer that
-//! sets stories into threaded text frames: columns, insets, paragraph and character formats,
-//! leading, justification, drop caps, bullets and numbering, text wrap around other objects,
-//! vertical alignment, overset text. Also caret and selection geometry for editing.
+//! tables, and watched for fonts turned on or off), shaping with OpenType features (harfrust, a
+//! HarfBuzz port), the fallback fonts for characters a font lacks, and font samples. Setting
+//! stories into frames is compose.rs.
 
-use crate::model::{Align, Caps, CharFmt, Document, Kind, ListKind, Para, Story, TextData, TextKind, VAlign, WrapMode};
-use kurbo::{Affine, Point, Rect};
+
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -155,6 +154,52 @@ pub fn font_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// A quick fingerprint of the fonts installed: every font file's path, size and time in the font
+/// folders (a font turned on or off changes it).
+pub fn fonts_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut stack: Vec<(PathBuf, u32)> = font_dirs().into_iter().map(|d| (d, 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.path());
+        for e in entries {
+            let p = e.path();
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if depth < 4 {
+                    stack.push((p, depth + 1));
+                }
+                continue;
+            }
+            p.hash(&mut h);
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Watches the font folders for the app's life, as design apps listen for font changes: when a
+/// font is added, removed or changed (a font manager such as FontCraft turning one on in
+/// ~/Library/Fonts/FontCraft), the new list is sent, so the font field lists it at once.
+pub fn watch_fonts(tx: std::sync::mpsc::Sender<Vec<FaceInfo>>) {
+    std::thread::spawn(move || {
+        let mut last = fonts_fingerprint();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let now = fonts_fingerprint();
+            if now != last {
+                last = now;
+                if tx.send(scan_system()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
 /// Every face in the font folders (runs on a background thread at start-up).
 pub fn scan_system() -> Vec<FaceInfo> {
     let mut out = vec![];
@@ -202,6 +247,10 @@ pub struct FontData {
     pub cap: f64,
     pub underline_pos: f64,
     pub underline_thick: f64,
+    /// The height of its lowercase x (em units).
+    pub xheight: f64,
+    /// The OpenType features its glyph substitutions offer (liga, smcp, ss01...).
+    pub feature_tags: Vec<[u8; 4]>,
     shaper: Option<harfrust::ShaperData>,
     glyphs: RefCell<HashMap<u16, Option<tiny_skia::Path>>>,
     shaped: RefCell<HashMap<String, Arc<Vec<ShapedGlyph>>>>,
@@ -214,15 +263,44 @@ impl FontData {
         let ascent = face.ascender() as f64 / upem;
         let descent = -(face.descender() as f64) / upem;
         let cap = face.capital_height().map(|c| c as f64 / upem).unwrap_or(0.7);
+        let xheight = face.x_height().map(|c| c as f64 / upem).unwrap_or(cap * 0.68);
         let (underline_pos, underline_thick) = face.underline_metrics().map(|m| (-(m.position as f64) / upem, m.thickness as f64 / upem)).unwrap_or((0.1, 0.05));
+        let mut feature_tags: Vec<[u8; 4]> = vec![];
+        if let Some(gsub) = face.tables().gsub {
+            for f in gsub.features {
+                let t = f.tag.to_bytes();
+                if !feature_tags.contains(&t) {
+                    feature_tags.push(t);
+                }
+            }
+        }
         // A font the shaper can't read is shaped glyph by glyph instead (never a closed app).
         let shaper = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harfrust::FontRef::from_index(&bytes, index).ok().map(|f| harfrust::ShaperData::new(&f)))).ok().flatten();
-        Some(FontData { id, bytes: bytes.clone(), index, upem, ascent, descent, cap, underline_pos, underline_thick, shaper, glyphs: RefCell::new(HashMap::new()), shaped: RefCell::new(HashMap::new()) })
+        Some(FontData { id, bytes: bytes.clone(), index, upem, ascent, descent, cap, underline_pos, underline_thick, xheight, feature_tags, shaper, glyphs: RefCell::new(HashMap::new()), shaped: RefCell::new(HashMap::new()) })
+    }
+
+    /// Whether the font offers an OpenType feature (`b"smcp"`, `b"ss01"`...).
+    pub fn has_feature(&self, tag: &[u8; 4]) -> bool {
+        self.feature_tags.iter().any(|t| t == tag)
     }
 
     /// Glyphs for `text` in em units, with the character each one belongs to.
     pub fn shape(&self, text: &str) -> Arc<Vec<ShapedGlyph>> {
-        if let Some(v) = self.shaped.borrow().get(text) {
+        self.shape_with(text, &[])
+    }
+
+    /// The same with OpenType features turned on (value 1) or off (0): ligatures, small caps,
+    /// figures, stylistic sets, kerning...
+    pub fn shape_with(&self, text: &str, feats: &[([u8; 4], u32)]) -> Arc<Vec<ShapedGlyph>> {
+        let key = if feats.is_empty() {
+            text.to_string()
+        } else {
+            let mut k: String = feats.iter().map(|(t, v)| format!("{}{v}", String::from_utf8_lossy(t))).collect();
+            k.push('\u{1}');
+            k.push_str(text);
+            k
+        };
+        if let Some(v) = self.shaped.borrow().get(&key) {
             return v.clone();
         }
         let mut out = vec![];
@@ -253,7 +331,8 @@ impl FontData {
                 let mut buf = harfrust::UnicodeBuffer::new();
                 buf.push_str(text);
                 buf.guess_segment_properties();
-                let gb = shaper.shape(buf, harfrust::ShapeOptions::new());
+                let features: Vec<harfrust::Feature> = feats.iter().map(|(t, v)| harfrust::Feature::new(harfrust::Tag::new(t), *v, ..)).collect();
+                let gb = shaper.shape(buf, harfrust::ShapeOptions::new().features(&features));
                 gb.glyph_infos()
                     .iter()
                     .zip(gb.glyph_positions())
@@ -285,8 +364,13 @@ impl FontData {
         if cache.len() > 20000 {
             cache.clear();
         }
-        cache.insert(text.to_string(), v.clone());
+        cache.insert(key, v.clone());
         v
+    }
+
+    /// Whether the font has a glyph for `c`.
+    pub fn has_char(&self, c: char) -> bool {
+        ttf_parser::Face::parse(&self.bytes, self.index).ok().and_then(|f| f.glyph_index(c)).is_some_and(|g| g.0 != 0)
     }
 
     /// The glyph's outline in em units, y down (ready to scale by the type size).
@@ -356,13 +440,15 @@ pub struct FontDb {
     /// Each font file's bytes, read once (a collection's families share them).
     files: RefCell<HashMap<PathBuf, Arc<Vec<u8>>>>,
     resolved: RefCell<HashMap<(String, String), Option<Arc<FontData>>>>,
+    /// The font found for characters the font in use lacks (family, style).
+    fallbacks: RefCell<HashMap<char, Option<(String, String)>>>,
     next_id: RefCell<usize>,
     pub ready: bool,
 }
 
 impl FontDb {
     pub fn new() -> FontDb {
-        FontDb { families: BTreeMap::new(), loaded: RefCell::new(HashMap::new()), files: RefCell::new(HashMap::new()), resolved: RefCell::new(HashMap::new()), next_id: RefCell::new(1), ready: false }
+        FontDb { families: BTreeMap::new(), loaded: RefCell::new(HashMap::new()), files: RefCell::new(HashMap::new()), resolved: RefCell::new(HashMap::new()), fallbacks: RefCell::new(HashMap::new()), next_id: RefCell::new(1), ready: false }
     }
 
     /// A first set of faces available at once (the default family and a few classics), before the
@@ -406,6 +492,62 @@ impl FontDb {
         }
         self.families = fam;
         self.resolved.borrow_mut().clear();
+        self.fallbacks.borrow_mut().clear();
+    }
+
+    /// Every family's name.
+    pub fn family_names(&self) -> Vec<String> {
+        self.families.keys().cloned().collect()
+    }
+
+    /// A font that has `c` when the one in use doesn't (a glyph pasted from a symbol font, a
+    /// character of another script): the system's usual fallbacks, in order. Remembered per
+    /// character.
+    pub fn fallback_for(&self, c: char) -> Option<Arc<FontData>> {
+        const CANDIDATES: [&str; 24] = [
+            "Helvetica Neue",
+            "Helvetica",
+            "Arial",
+            "Apple Symbols",
+            "Arial Unicode MS",
+            "Menlo",
+            "Segoe UI",
+            "Segoe UI Symbol",
+            "Segoe UI Historic",
+            "Noto Sans",
+            "Noto Sans Symbols",
+            "Noto Sans Symbols 2",
+            "DejaVu Sans",
+            "STIX Two Math",
+            "Zapf Dingbats",
+            "Wingdings",
+            "Hiragino Sans",
+            "PingFang SC",
+            "Microsoft YaHei",
+            "Noto Sans CJK SC",
+            "Apple SD Gothic Neo",
+            "Geeza Pro",
+            "Kohinoor Devanagari",
+            "Nirmala UI",
+        ];
+        if let Some(hit) = self.fallbacks.borrow().get(&c) {
+            return hit.as_ref().and_then(|(f, s)| self.face(f, s));
+        }
+        let mut found = None;
+        for fam in CANDIDATES {
+            if !self.families.contains_key(fam) {
+                continue;
+            }
+            let style = self.styles(fam).into_iter().find(|s| matches!(s.as_str(), "Regular" | "Roman" | "Book" | "Normal")).or_else(|| self.styles(fam).into_iter().next()).unwrap_or_else(|| "Regular".into());
+            if let Some(f) = self.face(fam, &style) {
+                if f.has_char(c) {
+                    found = Some((fam.to_string(), style));
+                    break;
+                }
+            }
+        }
+        self.fallbacks.borrow_mut().insert(c, found.clone());
+        found.and_then(|(f, s)| self.face(&f, &s))
     }
 
     pub fn styles(&self, family: &str) -> Vec<String> {
@@ -578,599 +720,8 @@ pub fn sample_image(db: &FontDb, family: &str, style: &str, size: f64) -> Option
     .flatten()
 }
 
+
 // ---------------------------------------------------------------------------------------------
-// Composition
+// Composition: setting stories into frames lives in compose.rs.
 
-#[derive(Clone)]
-pub struct LGlyph {
-    pub font: Arc<FontData>,
-    pub gid: u16,
-    pub x: f64,
-    pub y: f64,
-    pub size: f64,
-    pub color: crate::model::Rgba,
-}
-
-#[derive(Clone, Debug)]
-pub struct LLine {
-    pub para: usize,
-    pub start: usize,
-    pub end: usize,
-    pub baseline: f64,
-    pub top: f64,
-    pub bottom: f64,
-    /// x of every caret position start..=end.
-    pub carets: Vec<f64>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Deco {
-    pub x0: f64,
-    pub x1: f64,
-    pub y: f64,
-    pub thick: f64,
-    pub color: crate::model::Rgba,
-}
-
-#[derive(Clone, Default)]
-pub struct FrameLayout {
-    pub node: u64,
-    pub glyphs: Vec<LGlyph>,
-    pub lines: Vec<LLine>,
-    pub decos: Vec<Deco>,
-    /// Size the text needs (artistic text sizes itself to it).
-    pub natural: (f64, f64),
-}
-
-#[derive(Clone, Default)]
-pub struct StoryLayout {
-    pub story: u64,
-    pub frames: Vec<FrameLayout>,
-    pub overset: bool,
-}
-
-impl StoryLayout {
-    pub fn frame(&self, node: u64) -> Option<&FrameLayout> {
-        self.frames.iter().find(|f| f.node == node)
-    }
-    /// Frame index and line of the caret at (para, ch).
-    pub fn caret(&self, para: usize, ch: usize) -> Option<(u64, f64, f64, f64)> {
-        let mut best: Option<(u64, f64, f64, f64)> = None;
-        for f in &self.frames {
-            for l in &f.lines {
-                if l.para == para && ch >= l.start && ch <= l.end {
-                    let x = l.carets.get(ch - l.start).copied().unwrap_or(0.0);
-                    // At a line break the caret belongs to the start of the next line.
-                    if ch == l.end && best.is_none() {
-                        best = Some((f.node, x, l.top, l.bottom));
-                        continue;
-                    }
-                    return Some((f.node, x, l.top, l.bottom));
-                }
-            }
-        }
-        best
-    }
-    /// The caret nearest to a point in frame `node`'s own coordinates.
-    pub fn hit(&self, node: u64, p: Point) -> Option<(usize, usize)> {
-        let f = self.frame(node)?;
-        let line = f.lines.iter().min_by(|a, b| {
-            let da = if p.y < a.top { a.top - p.y } else if p.y > a.bottom { p.y - a.bottom } else { 0.0 };
-            let db = if p.y < b.top { b.top - p.y } else if p.y > b.bottom { p.y - b.bottom } else { 0.0 };
-            da.partial_cmp(&db).unwrap().then((a.carets[0] - p.x).abs().partial_cmp(&(b.carets[0] - p.x).abs()).unwrap())
-        })?;
-        let mut best = (0usize, f64::MAX);
-        for (i, &x) in line.carets.iter().enumerate() {
-            let d = (x - p.x).abs();
-            if d < best.1 {
-                best = (i, d);
-            }
-        }
-        Some((line.para, line.start + best.0))
-    }
-    /// Rectangles (per frame) covering a selection.
-    pub fn selection_rects(&self, a: (usize, usize), b: (usize, usize)) -> Vec<(u64, Rect)> {
-        let (s, e) = if a <= b { (a, b) } else { (b, a) };
-        let mut out = vec![];
-        for f in &self.frames {
-            for l in &f.lines {
-                let ls = (l.para, l.start);
-                let le = (l.para, l.end);
-                if le < s || ls > e {
-                    continue;
-                }
-                let from = if s > ls { s.1 - l.start } else { 0 };
-                let to = if e < le { e.1 - l.start } else { l.end - l.start };
-                let x0 = l.carets.get(from).copied().unwrap_or(0.0);
-                let mut x1 = l.carets.get(to).copied().unwrap_or(x0);
-                if e > le {
-                    x1 += 4.0;
-                }
-                if x1 > x0 {
-                    out.push((f.node, Rect::new(x0, l.top, x1, l.bottom)));
-                }
-            }
-        }
-        out
-    }
-}
-
-/// Per-character widths of a paragraph and the glyphs that draw it.
-struct ShapedPara {
-    /// Advance of each character (points), its glyphs.
-    adv: Vec<f64>,
-    glyphs: Vec<Vec<(LGlyphProto, f64)>>,
-    size: Vec<f64>,
-    ascent: Vec<f64>,
-    descent: Vec<f64>,
-    chars: Vec<char>,
-    fmt_idx: Vec<usize>,
-}
-
-#[derive(Clone)]
-struct LGlyphProto {
-    font: Arc<FontData>,
-    gid: u16,
-    dx: f64,
-    dy: f64,
-    size: f64,
-    color: crate::model::Rgba,
-}
-
-fn effective_size(f: &CharFmt) -> f64 {
-    if f.position != 0 {
-        f.size * 0.62
-    } else {
-        f.size
-    }
-}
-
-fn shape_para(fonts: &FontDb, p: &Para) -> ShapedPara {
-    let chars: Vec<char> = p.text.chars().collect();
-    let n = chars.len();
-    let mut sp = ShapedPara { adv: vec![0.0; n], glyphs: vec![vec![]; n], size: vec![12.0; n], ascent: vec![0.0; n], descent: vec![0.0; n], chars: chars.clone(), fmt_idx: vec![0; n] };
-    let mut start = 0;
-    for (ri, run) in p.runs.iter().enumerate() {
-        let end = (start + run.len).min(n);
-        if end <= start {
-            start = end;
-            continue;
-        }
-        let f = &run.fmt;
-        let size = effective_size(f);
-        let mut text: String = chars[start..end].iter().collect();
-        if f.caps != Caps::Normal {
-            let up: String = text.chars().map(|c| {
-                let mut u = c.to_uppercase();
-                let first = u.next().unwrap_or(c);
-                if u.next().is_some() {
-                    c
-                } else {
-                    first
-                }
-            }).collect();
-            text = up;
-        }
-        let Some(font) = fonts.face(&f.family, &f.style) else {
-            start = end;
-            continue;
-        };
-        let shaped = font.shape(&text);
-        let track = f.tracking / 1000.0 * size;
-        let shift = f.baseline + if f.position > 0 { f.size * 0.33 } else if f.position < 0 { -f.size * 0.12 } else { 0.0 };
-        for g in shaped.iter() {
-            let ci = start + g.cluster.min(end - start - 1);
-            let off_in_cluster: f64 = sp.glyphs[ci].iter().map(|(_, a)| *a).sum();
-            sp.glyphs[ci].push((LGlyphProto { font: font.clone(), gid: g.gid, dx: g.dx * size + off_in_cluster, dy: -g.dy * size - shift, size, color: f.color }, g.adv * size));
-            sp.adv[ci] += g.adv * size;
-        }
-        for ci in start..end {
-            sp.adv[ci] += track;
-            sp.size[ci] = f.size;
-            sp.ascent[ci] = font.ascent * size;
-            sp.descent[ci] = font.descent * size;
-            sp.fmt_idx[ci] = ri;
-        }
-        start = end;
-    }
-    sp
-}
-
-/// The space text can use in a frame: columns of (x0, x1, top, bottom) in the frame's coordinates.
-fn frame_columns(t: &TextData) -> Vec<(f64, f64, f64, f64)> {
-    let inset = if t.kind == TextKind::Artistic { 0.0 } else { t.inset };
-    let (x0, y0, x1, y1) = (inset, inset, (t.w - inset).max(inset + 1.0), (t.h - inset).max(inset + 1.0));
-    if t.kind == TextKind::Artistic {
-        return vec![(0.0, 1.0e6, 0.0, 1.0e6)];
-    }
-    let n = t.columns.max(1) as f64;
-    let cw = ((x1 - x0) - t.gutter * (n - 1.0)) / n;
-    (0..t.columns.max(1)).map(|i| {
-        let cx = x0 + i as f64 * (cw + t.gutter);
-        (cx, cx + cw.max(4.0), y0, y1)
-    }).collect()
-}
-
-/// Rectangles other objects keep text away from, in frame `node`'s coordinates.
-pub fn wrap_exclusions(doc: &Document, node: u64) -> Vec<Rect> {
-    let Some(path) = doc.find(node) else { return vec![] };
-    let page = &doc.page_list(path.master)[path.page];
-    let Some(frame) = doc.node(&path) else { return vec![] };
-    let Some(fx) = frame.xf() else { return vec![] };
-    let inv = fx.inverse();
-    let mut out = vec![];
-    // Only objects above the frame in the layer stack push its text away (as Affinity does).
-    let mut above = false;
-    let mut visit = |n: &crate::model::Node| {
-        if n.id == node {
-            above = true;
-            return;
-        }
-        if !above || !n.visible || n.wrap == WrapMode::None {
-            return;
-        }
-        if let Some(b) = n.page_bounds() {
-            let b = b.inflate(n.wrap_offset, n.wrap_offset);
-            let mut r = inv.transform_rect_bbox(b);
-            if n.wrap == WrapMode::Jump {
-                r.x0 = -1.0e6;
-                r.x1 = 1.0e6;
-            }
-            out.push(r);
-        }
-    };
-    for l in &page.layers {
-        l.walk(&mut visit);
-    }
-    out
-}
-
-/// Free spans of [x0,x1] on the band y0..y1 once the exclusions are taken out.
-fn free_spans(x0: f64, x1: f64, y0: f64, y1: f64, ex: &[Rect]) -> Vec<(f64, f64)> {
-    let mut spans = vec![(x0, x1)];
-    for r in ex {
-        if r.y1 <= y0 || r.y0 >= y1 || r.x1 <= x0 || r.x0 >= x1 {
-            continue;
-        }
-        let mut next = vec![];
-        for (a, b) in spans {
-            if r.x1 <= a || r.x0 >= b {
-                next.push((a, b));
-                continue;
-            }
-            if r.x0 > a {
-                next.push((a, r.x0));
-            }
-            if r.x1 < b {
-                next.push((r.x1, b));
-            }
-        }
-        spans = next;
-    }
-    spans
-}
-
-fn is_break_after(c: char) -> bool {
-    c == ' ' || c == '-' || c == '\u{2014}' || c == '\u{2013}' || c == '/' || c == '\t'
-}
-
-/// Sets `story` into its frames.
-pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
-    let mut out = StoryLayout { story: story.id, frames: vec![], overset: false };
-    let frames: Vec<(u64, TextData)> = story
-        .frames
-        .iter()
-        .filter_map(|id| match doc.get(*id).map(|n| &n.kind) {
-            Some(Kind::Text(t)) => Some((*id, t.clone())),
-            _ => None,
-        })
-        .collect();
-    if frames.is_empty() {
-        return out;
-    }
-    let shaped: Vec<ShapedPara> = story.paras.iter().map(|p| shape_para(fonts, p)).collect();
-    let mut fi = 0usize;
-    let mut col = 0usize;
-    let mut cols = frame_columns(&frames[0].1);
-    let mut excl = if frames[0].1.kind == TextKind::Frame { wrap_exclusions(doc, frames[0].0) } else { vec![] };
-    let mut cur = FrameLayout { node: frames[0].0, ..Default::default() };
-    let mut y = cols[0].2;
-    let mut first_in_col = true;
-    let mut col_lines_start = 0usize;
-    let mut col_glyphs_start = 0usize;
-    let mut col_decos_start = 0usize;
-    let mut number = 0u32;
-    let artistic = frames[0].1.kind == TextKind::Artistic;
-    let mut max_w: f64 = 0.0;
-
-    // Moves to the next column or frame; false when there is none left (overset).
-    macro_rules! next_column {
-        () => {{
-            finish_column(&mut cur, (col_lines_start, col_glyphs_start, col_decos_start), cols[col], frames[fi].1.valign);
-            col += 1;
-            if col >= cols.len() {
-                out.frames.push(std::mem::take(&mut cur));
-                fi += 1;
-                if fi >= frames.len() {
-                    false
-                } else {
-                    cols = frame_columns(&frames[fi].1);
-                    excl = wrap_exclusions(doc, frames[fi].0);
-                    cur = FrameLayout { node: frames[fi].0, ..Default::default() };
-                    col = 0;
-                    y = cols[0].2;
-                    first_in_col = true;
-                    col_lines_start = 0;
-                    col_glyphs_start = 0;
-                    col_decos_start = 0;
-                    true
-                }
-            } else {
-                y = cols[col].2;
-                first_in_col = true;
-                col_lines_start = cur.lines.len();
-                col_glyphs_start = cur.glyphs.len();
-                col_decos_start = cur.decos.len();
-                true
-            }
-        }};
-    }
-
-    'paras: for (pi, para) in story.paras.iter().enumerate() {
-        let sp = &shaped[pi];
-        let pf = &para.fmt;
-        let n = sp.chars.len();
-        if pf.list == ListKind::Number {
-            number += 1;
-        } else {
-            number = 0;
-        }
-        if !first_in_col {
-            y += pf.space_before;
-        }
-        let base_size = para.runs.first().map(|r| r.fmt.size).unwrap_or(12.0);
-        let line_h_for = |sz: f64| match pf.leading {
-            crate::model::Leading::Auto(pct) => sz * pct / 100.0,
-            crate::model::Leading::Fixed(v) => v,
-        };
-        // Drop cap: the first characters set large, the first lines indented beside them.
-        let drop_n = if pf.drop_lines >= 2 && pf.drop_chars > 0 && n > 0 { (pf.drop_chars as usize).min(n) } else { 0 };
-        let mut drop_w = 0.0;
-        let mut drop_lines_left = 0u32;
-        let drop_scale = if drop_n > 0 {
-            let lh = line_h_for(base_size);
-            let cap_px = lh * (pf.drop_lines as f64 - 1.0) + base_size * 0.72;
-            let font_cap = sp.glyphs[0].first().map(|(g, _)| g.font.cap).unwrap_or(0.7);
-            (cap_px / (font_cap * base_size)).max(1.0)
-        } else {
-            1.0
-        };
-        if drop_n > 0 {
-            drop_w = (0..drop_n).map(|i| sp.adv[i] * drop_scale).sum::<f64>() + base_size * 0.25;
-            drop_lines_left = pf.drop_lines;
-        }
-        // The list marker.
-        let marker: Option<String> = match pf.list {
-            ListKind::None => None,
-            ListKind::Bullet => Some("•".into()),
-            ListKind::Number => Some(format!("{number}.")),
-        };
-        let marker_w = if marker.is_some() { base_size * 1.4 } else { 0.0 };
-
-        let mut i = 0usize; // next character to set
-        let mut first_line = true;
-        let mut drop_top = 0.0;
-        loop {
-            // Characters of this line.
-            let indent_l = pf.left_indent + marker_w + if first_line { pf.first_indent } else { 0.0 } + if drop_lines_left > 0 { drop_w } else { 0.0 };
-            let line_size = if n == 0 { base_size } else { (i..n).take(64).map(|k| sp.size[k]).fold(0.0, f64::max).max(1.0) };
-            let lh = line_h_for(line_size).max(1.0);
-            let (cx0, cx1, _ctop, cbottom) = cols[col];
-            // Find a span on this band.
-            let band_top = y;
-            let band_bottom = y + lh;
-            if !artistic && band_bottom > cbottom + 0.01 && !(first_in_col && cur.lines.len() == col_lines_start) {
-                if !next_column!() {
-                    out.overset = true;
-                    break 'paras;
-                }
-                continue;
-            }
-            let spans = if artistic { vec![(cx0, cx1)] } else { free_spans(cx0 + indent_l, cx1 - pf.right_indent, band_top, band_bottom, &excl) };
-            let span = spans.iter().copied().find(|(a, b)| b - a >= 24.0_f64.min(cx1 - cx0 - indent_l));
-            let Some((sx0, sx1)) = span else {
-                // Nothing fits beside the wrapped object: move down a line.
-                y += lh;
-                if !artistic && y > cbottom {
-                    if !next_column!() {
-                        out.overset = true;
-                        break 'paras;
-                    }
-                }
-                continue;
-            };
-            let avail = (sx1 - sx0).max(1.0);
-            // Greedy fill.
-            let start = i;
-            let mut w = 0.0;
-            let mut last_break: Option<usize> = None;
-            let mut j = i;
-            let mut forced = false;
-            while j < n {
-                let c = sp.chars[j];
-                if c == '\u{2028}' {
-                    j += 1;
-                    forced = true;
-                    break;
-                }
-                let cw = if j < drop_n { 0.0 } else { sp.adv[j] };
-                if !artistic && w + cw > avail && c != ' ' {
-                    break;
-                }
-                w += cw;
-                if is_break_after(c) {
-                    last_break = Some(j + 1);
-                }
-                j += 1;
-            }
-            let end = if j >= n || forced || artistic {
-                j
-            } else if let Some(b) = last_break.filter(|&b| b > start) {
-                b
-            } else if j > start {
-                j
-            } else {
-                start + 1
-            };
-            i = end;
-            let is_last = i >= n;
-            // Width without trailing spaces.
-            let mut trail = end;
-            while trail > start && sp.chars[trail - 1] == ' ' {
-                trail -= 1;
-            }
-            let content_w: f64 = (start..trail).map(|k| if k < drop_n { 0.0 } else { sp.adv[k] }).sum();
-            let spaces = (start..trail).filter(|&k| sp.chars[k] == ' ').count();
-            let (mut x, extra) = match pf.align {
-                Align::Left => (sx0, 0.0),
-                Align::Center => (sx0 + (avail - content_w) / 2.0, 0.0),
-                Align::Right => (sx1 - content_w, 0.0),
-                Align::Justify | Align::JustifyAll => {
-                    let justify = (!is_last || pf.align == Align::JustifyAll) && !forced && spaces > 0;
-                    (sx0, if justify { (avail - content_w) / spaces as f64 } else { 0.0 })
-                }
-            };
-            if artistic {
-                x = sx0 + match pf.align {
-                    Align::Center => -content_w / 2.0,
-                    Align::Right => -content_w,
-                    _ => 0.0,
-                };
-            }
-            let asc = if n == 0 { line_size * 0.8 } else { (start..end.max(start + 1).min(n)).map(|k| if k < drop_n { 0.0 } else { sp.ascent[k] }).fold(0.0, f64::max).max(line_size * 0.7) };
-            let desc = if n == 0 { line_size * 0.2 } else { (start..end.max(start + 1).min(n)).map(|k| sp.descent[k]).fold(0.0, f64::max) };
-            let baseline = if first_in_col && cur.lines.len() == col_lines_start { y + asc } else { y + lh - desc.min(lh * 0.3) };
-            let top = baseline - asc;
-            let bottom = baseline + desc;
-            let mut carets = Vec::with_capacity(end - start + 1);
-            let mut pen = x;
-            for k in start..end {
-                carets.push(pen);
-                if k < drop_n {
-                    continue;
-                }
-                let c = sp.chars[k];
-                for (g, _) in &sp.glyphs[k] {
-                    if c == ' ' || c == '\t' || c == '\u{2028}' {
-                        continue;
-                    }
-                    cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: pen + g.dx, y: baseline + g.dy, size: g.size, color: g.color });
-                }
-                let mut a = sp.adv[k];
-                if c == ' ' && k < trail {
-                    a += extra;
-                }
-                // Underline and strike-through.
-                let f = &para.runs[sp.fmt_idx[k]].fmt;
-                if (f.underline || f.strike) && c != '\u{2028}' {
-                    let font = sp.glyphs[k].first().map(|(g, _)| g.font.clone());
-                    if let Some(font) = font {
-                        let size = effective_size(f);
-                        if f.underline {
-                            cur.decos.push(Deco { x0: pen, x1: pen + a, y: baseline + font.underline_pos * size, thick: (font.underline_thick * size).max(0.5), color: f.color });
-                        }
-                        if f.strike {
-                            cur.decos.push(Deco { x0: pen, x1: pen + a, y: baseline - font.cap * size * 0.45, thick: (font.underline_thick * size).max(0.5), color: f.color });
-                        }
-                    }
-                }
-                pen += a;
-            }
-            carets.push(pen);
-            // Drop cap glyphs at the first line.
-            if first_line && drop_n > 0 {
-                drop_top = top;
-                let mut dx = sx0 - drop_w;
-                let cap_base = baseline + line_h_for(base_size) * (pf.drop_lines as f64 - 1.0);
-                for k in 0..drop_n {
-                    for (g, _) in &sp.glyphs[k] {
-                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: dx + g.dx * drop_scale, y: cap_base, size: g.size * drop_scale, color: g.color });
-                    }
-                    if let Some(c) = carets.get_mut(k) {
-                        *c = dx;
-                    }
-                    dx += sp.adv[k] * drop_scale;
-                }
-                let _ = drop_top;
-            }
-            // List marker.
-            if first_line {
-                if let Some(m) = &marker {
-                    let f = para.runs.first().map(|r| r.fmt.clone()).unwrap_or_default();
-                    if let Some(font) = fonts.face(&f.family, &f.style) {
-                        let mx = sx0 - marker_w;
-                        let mut pen = mx;
-                        for g in font.shape(m).iter() {
-                            cur.glyphs.push(LGlyph { font: font.clone(), gid: g.gid, x: pen + g.dx * f.size, y: baseline, size: f.size, color: f.color });
-                            pen += g.adv * f.size;
-                        }
-                    }
-                }
-            }
-            max_w = max_w.max(pen - x.min(sx0));
-            cur.lines.push(LLine { para: pi, start, end, baseline, top, bottom, carets });
-            first_in_col = false;
-            first_line = false;
-            if drop_lines_left > 0 {
-                drop_lines_left -= 1;
-            }
-            y = baseline + desc.min(lh * 0.3).max(0.0);
-            y = y.max(top + lh);
-            if is_last {
-                break;
-            }
-        }
-        y += pf.space_after;
-    }
-    if !out.overset {
-        finish_column(&mut cur, (col_lines_start, col_glyphs_start, col_decos_start), cols[col.min(cols.len() - 1)], frames[fi.min(frames.len() - 1)].1.valign);
-        let used_h = cur.lines.last().map(|l| l.bottom).unwrap_or(0.0);
-        cur.natural = (max_w, used_h);
-        out.frames.push(cur);
-        // Frames the story didn't reach stay empty.
-        for (id, _) in frames.iter().skip(fi + 1) {
-            out.frames.push(FrameLayout { node: *id, ..Default::default() });
-        }
-    }
-    out
-}
-
-/// Vertical alignment of the lines set in one column (lines, glyphs and decorations from `from`).
-fn finish_column(cur: &mut FrameLayout, from: (usize, usize, usize), col: (f64, f64, f64, f64), va: VAlign) {
-    let (lf, gf, df) = from;
-    if va == VAlign::Top || lf >= cur.lines.len() {
-        return;
-    }
-    let used = cur.lines.last().map(|l| l.bottom).unwrap_or(col.2) - col.2;
-    let free = (col.3 - col.2) - used;
-    if free <= 0.0 {
-        return;
-    }
-    let dy = if va == VAlign::Center { free / 2.0 } else { free };
-    for l in &mut cur.lines[lf..] {
-        l.baseline += dy;
-        l.top += dy;
-        l.bottom += dy;
-    }
-    for g in &mut cur.glyphs[gf..] {
-        g.y += dy;
-    }
-    for d in &mut cur.decos[df..] {
-        d.y += dy;
-    }
-}
-
-/// Frame-local transform of a glyph: position, size, then the frame's transform.
-pub fn glyph_affine(frame: Affine, g: &LGlyph) -> Affine {
-    frame * Affine::translate((g.x, g.y)) * Affine::scale(g.size)
-}
+pub use crate::compose::{glyph_affine, layout_story, FrameLayout, StoryLayout};

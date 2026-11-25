@@ -352,6 +352,12 @@ impl App {
                     ps.crop_marks = true;
                 }
             }
+            // The dialogs, for captures at small window sizes.
+            (Some("docsetup"), 200) => act = Some(Action::DocSetup),
+            (Some("canvassize"), 200) => act = Some(Action::CanvasSize),
+            (Some("imagesize"), 200) => act = Some(Action::ImageSize),
+            (Some("textframe"), 200) => act = Some(Action::TextFrameOptions),
+            (Some("pages"), 150) => self.left_tab = 1,
             (Some("tabs"), 150) => act = Some(Action::Sample),
             (Some("forms"), 150) => self.set_tool(Tool::Shape(ShapeKind::Sun)),
             (Some("hideui"), 200) => act = Some(Action::ToggleHideUi),

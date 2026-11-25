@@ -164,7 +164,13 @@ impl App {
                     let page = self.tab().map(|t| t.page).unwrap_or(0);
                     self.add_picture(page, pm, None, "Imagen pegada");
                 }
-                None => self.notify("No hay nada que pegar.", now),
+                // Text from another app (a glyph from FontCraft, a paragraph from a browser):
+                // a new text object with it, in its fonts, as design apps do.
+                None => {
+                    if !self.paste_text_object() {
+                        self.notify("No hay nada que pegar.", now);
+                    }
+                }
             }
             return;
         }
@@ -220,6 +226,35 @@ impl App {
                 None => new_ids,
             };
         });
+    }
+
+    /// The system clipboard's text as a new artistic text in the middle of the page in view (rich
+    /// text keeps its fonts). It stays selected. False when there's no text to paste.
+    pub fn paste_text_object(&mut self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let runs = crate::richtext::read_clipboard().or_else(|| {
+                let t = arboard::Clipboard::new().ok()?.get_text().ok()?;
+                (!t.trim().is_empty()).then(|| vec![crate::richtext::RichRun { text: t, ..Default::default() }])
+            });
+            let Some(runs) = runs else { return false };
+            let Some(tab) = self.tab() else { return false };
+            let page = tab.page;
+            let Some(p) = tab.pages().get(page) else { return false };
+            let at = kurbo::Point::new(p.w * 0.25, p.h * 0.4);
+            self.create_art_text(page, at);
+            self.paste_rich(&runs);
+            let tab = &mut self.docs[self.active];
+            if let Some(te) = tab.text.take() {
+                tab.sel = vec![te.node];
+            }
+            tab.touch();
+            true
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            false
+        }
     }
 
     pub fn copy_merged(&mut self, now: f64) {

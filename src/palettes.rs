@@ -1653,7 +1653,6 @@ impl App {
         if let Some(a) = act {
             self.action(a, &ctx);
         }
-        section(ui, &pal, "Páginas", None, |ui| self.pages_panel(ui));
     }
 
     /// The tools sidebar's options: what the chosen tool and the selection call for.

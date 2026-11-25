@@ -13,7 +13,9 @@
 mod actions;
 mod app;
 mod booleans;
+mod colormgmt;
 mod colorui;
+mod compose;
 mod canvas;
 mod dialogs;
 mod dropstyle;
@@ -42,6 +44,7 @@ mod print_preview;
 mod print_ui;
 mod raster;
 mod render;
+mod richtext;
 mod sample;
 mod selftest;
 mod sidebar;
@@ -52,6 +55,7 @@ mod studio2;
 mod tables;
 mod text;
 mod textedit;
+mod textpanels;
 mod shapes2;
 mod shapelib;
 mod theme;
@@ -107,8 +111,10 @@ pub fn run() -> eframe::Result<()> {
             open.push(PathBuf::from(a));
         }
     }
+    // PRESSCRAFT_WINDOW=WxH opens the window at another size (checks of small screens).
+    let size = std::env::var("PRESSCRAFT_WINDOW").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))).unwrap_or([1440.0, 900.0]);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1440.0, 900.0])
+        .with_inner_size(size)
         .with_min_inner_size([900.0, 600.0])
         .with_title("PressCraft")
         // On Linux, the name of the menu entry (presscraft.desktop) that the dock shows for it.

@@ -89,7 +89,12 @@ impl App {
                         self.type_text(&t);
                     }
                 }
-                egui::Event::Paste(t) => self.type_text(&t.replace("\r\n", "\n")),
+                // Rich text on the clipboard (a glyph copied with its font, text from another
+                // app) comes in with its fonts; plain text in the caret's format.
+                egui::Event::Paste(t) => match crate::richtext::read_clipboard().filter(|r| crate::richtext::plain(r).replace("\r\n", "\n").trim() == t.replace("\r\n", "\n").trim()) {
+                    Some(runs) => self.paste_rich(&runs),
+                    None => self.type_text(&t.replace("\r\n", "\n")),
+                },
                 egui::Event::Copy => self.text_copy(ctx, false),
                 egui::Event::Cut => self.text_copy(ctx, true),
                 egui::Event::Key { key, pressed: true, modifiers, .. } => self.text_key(key, modifiers),
@@ -119,6 +124,32 @@ impl App {
         if let Some(e) = tab.text.as_mut() {
             e.caret = end;
             e.anchor = end;
+        }
+        tab.touch();
+    }
+
+    /// Rich text pasted at the caret, as design apps paste it: each piece in its own font (and
+    /// bold or italic), at the caret's size.
+    pub fn paste_rich(&mut self, runs: &[crate::richtext::RichRun]) {
+        self.snapshot_typing();
+        let pieces: Vec<(String, Option<(String, String)>)> = runs.iter().map(|r| (r.text.replace("\r\n", "\n"), r.font.as_deref().and_then(|f| crate::richtext::resolve_font(&self.fonts, f, r.bold, r.italic)))).collect();
+        let Some(tab) = self.tab_mut() else { return };
+        let Some(te) = tab.text.clone() else { return };
+        let Some(s) = tab.doc.story_mut(te.story) else { return };
+        let (a, b) = te.range();
+        let mut at = delete_range(s, a, b);
+        let base = s.paras.get(at.0).map(|p| p.typing_fmt(at.1)).unwrap_or_default();
+        for (text, font) in pieces {
+            let mut fmt = base.clone();
+            if let Some((family, style)) = font {
+                fmt.family = family;
+                fmt.style = style;
+            }
+            at = insert_text(s, at, &text, &fmt);
+        }
+        if let Some(e) = tab.text.as_mut() {
+            e.caret = at;
+            e.anchor = at;
         }
         tab.touch();
     }
@@ -536,6 +567,97 @@ impl App {
             }
         }
         self.fonts.release_unused(&keep);
+    }
+
+    /// Affinity's Text Styles menu, on the text at the caret or selected: 0 a new paragraph style
+    /// from it, 1 its paragraph style takes its format, 2 its paragraph style deleted (its text
+    /// keeps its look), 3 its overrides cleared (the style applied again), 4 a new character style
+    /// from it, 5 its character style takes its format, 6 its character style deleted.
+    pub fn text_style_action(&mut self, k: u8, now: f64) {
+        let Some((pf, style)) = self.current_para() else {
+            self.notify("Haz clic en un texto o selecciona un marco de texto.", now);
+            return;
+        };
+        let cf = self.current_char_fmt();
+        match k {
+            0 => {
+                let n = self.tab().map(|t| t.doc.para_styles.len()).unwrap_or(0);
+                let name = format!("Estilo de párrafo {n}");
+                let st = ParaStyle { name: name.clone(), based_on: None, next: None, char: CharFmt { char_style: None, ..cf }, para: pf };
+                self.edit("Crear estilo de párrafo", |t| t.doc.para_styles.push(st.clone()));
+                self.apply_para_style(&name);
+                self.notify(format!("Estilo «{name}» creado"), now);
+            }
+            1 => {
+                let (s, c, p) = (style.clone(), CharFmt { char_style: None, ..cf }, pf);
+                self.edit("Actualizar estilo de párrafo", |t| {
+                    if let Some(st) = t.doc.para_styles.iter_mut().find(|x| x.name == s) {
+                        st.char = c.clone();
+                        st.para = p.clone();
+                    }
+                });
+                self.apply_para_style(&style);
+            }
+            2 => {
+                if style.starts_with('[') {
+                    self.notify("El estilo básico no se puede eliminar.", now);
+                    return;
+                }
+                let s = style.clone();
+                self.edit("Eliminar estilo de párrafo", |t| {
+                    t.doc.para_styles.retain(|x| x.name != s);
+                    for story in &mut t.doc.stories {
+                        for p in &mut story.paras {
+                            if p.style == s {
+                                p.style = "[Párrafo básico]".into();
+                            }
+                        }
+                    }
+                });
+            }
+            3 => self.apply_para_style(&style),
+            4 => {
+                let n = self.tab().map(|t| t.doc.char_styles.len()).unwrap_or(0);
+                let name = format!("Estilo de carácter {n}");
+                let cs = CharStyle { name: name.clone(), family: Some(cf.family.clone()), style: Some(cf.style.clone()), size: Some(cf.size), color: Some(cf.color), tracking: Some(cf.tracking), underline: Some(cf.underline), caps: Some(cf.caps) };
+                self.edit("Crear estilo de carácter", |t| t.doc.char_styles.push(cs.clone()));
+                self.notify(format!("Estilo «{name}» creado"), now);
+            }
+            5 | 6 => {
+                let Some(name) = cf.char_style.clone() else {
+                    self.notify("El texto no tiene estilo de carácter.", now);
+                    return;
+                };
+                if k == 5 {
+                    let c = cf.clone();
+                    self.edit("Actualizar estilo de carácter", |t| {
+                        if let Some(cs) = t.doc.char_styles.iter_mut().find(|x| x.name == name) {
+                            *cs = CharStyle { name: cs.name.clone(), family: Some(c.family.clone()), style: Some(c.style.clone()), size: Some(c.size), color: Some(c.color), tracking: Some(c.tracking), underline: Some(c.underline), caps: Some(c.caps) };
+                        }
+                    });
+                } else {
+                    self.edit("Eliminar estilo de carácter", |t| t.doc.char_styles.retain(|x| x.name != name));
+                    self.format_text("Eliminar estilo de carácter", &|f| f.char_style = None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Formats the letter before the caret (the pair at the caret: manual kerning, InDesign's
+    /// way); with a selection, the selection.
+    pub fn format_before_caret(&mut self, label: &str, f: &dyn Fn(&mut CharFmt)) {
+        let Some(te) = self.tab().and_then(|t| t.text.clone()) else { return };
+        if te.has_sel() || te.caret.1 == 0 {
+            self.format_text(label, f);
+            return;
+        }
+        let (pi, ci) = te.caret;
+        self.edit(label, |tab| {
+            if let Some(p) = tab.doc.story_mut(te.story).and_then(|s| s.paras.get_mut(pi)) {
+                p.format_range(ci - 1, ci, f);
+            }
+        });
     }
 
     pub fn format_para(&mut self, label: &str, f: &dyn Fn(&mut ParaFmt)) {

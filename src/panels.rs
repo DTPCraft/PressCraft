@@ -362,35 +362,62 @@ impl App {
         }
     }
 
+    /// X, Y, W, H of the selection in document units: one object's own box (its first corner
+    /// and its sides, turned or slanted with it), several objects' box round them.
+    pub(crate) fn box_fields(&self) -> Option<[f64; 4]> {
+        let tab = self.tab()?;
+        let (f, b) = tab.sel_box()?;
+        let k = tab.doc.unit.pts(tab.doc.dpi);
+        let z = tab.zero_of(tab.sel_page().unwrap_or(tab.page));
+        let corner = f * kurbo::Point::new(b.x0, b.y0);
+        let side = |v: kurbo::Vec2| (f * (kurbo::Point::ZERO + v) - f * kurbo::Point::ZERO).hypot();
+        Some([(corner.x - z.x) / k, (corner.y - z.y) / k, side(kurbo::Vec2::new(b.width(), 0.0)) / k, side(kurbo::Vec2::new(0.0, b.height())) / k])
+    }
+
+    /// Moves and sizes the selection to new box fields (see `box_fields`).
+    pub(crate) fn set_box_fields(&mut self, was: [f64; 4], now: [f64; 4]) {
+        let Some(tab) = self.tab() else { return };
+        let Some((f, b)) = tab.sel_box() else { return };
+        if now[2] <= 0.0 || now[3] <= 0.0 {
+            return;
+        }
+        let k = tab.doc.unit.pts(tab.doc.dpi);
+        let (sx, sy) = (if was[2] > 1e-9 { now[2] / was[2] } else { 1.0 }, if was[3] > 1e-9 { now[3] / was[3] } else { 1.0 });
+        let nb = kurbo::Rect::new(b.x0, b.y0, b.x0 + b.width() * sx, b.y0 + b.height() * sy);
+        let sel = tab.selected();
+        let gb = if sel.len() == 1 && f != kurbo::Affine::IDENTITY {
+            sel[0].local_bounds().map(|lb| sel[0].vfx.warped_box(lb)).unwrap_or(b)
+        } else {
+            sel.iter().filter_map(|n| n.geom_page_bounds()).reduce(|a, c| a.union(c)).unwrap_or(b)
+        };
+        let moved = kurbo::Affine::translate(((now[0] - was[0]) * k, (now[1] - was[1]) * k));
+        let m = moved * f * crate::tools::outline_resize(gb, b, nb) * f.inverse();
+        let ids = tab.sel.clone();
+        self.live_edit("Transformar", |t| {
+            for id in &ids {
+                if let Some(n) = t.doc.get_mut(*id) {
+                    crate::tools::resize_node(n, m, true);
+                }
+            }
+        });
+    }
+
     /// X, Y, W, H of the selection in document units.
     fn transform_fields(&mut self, ui: &mut egui::Ui) {
-        let Some(tab) = self.tab() else { return };
-        let Some(b) = tab.sel_bounds() else {
+        let Some(was) = self.box_fields() else {
             ui.label(RichText::new("Nada seleccionado").size(12.0).color(self.pal.muted));
             return;
         };
-        let k = tab.doc.unit.pts(tab.doc.dpi);
+        let Some(tab) = self.tab() else { return };
         let suffix = format!(" {}", tab.doc.unit.short());
-        // X and Y count from the rulers' zero of the selection's page.
-        let z = tab.zero_of(tab.sel_page().unwrap_or(tab.page));
-        let (mut x, mut y, mut w, mut h) = ((b.x0 - z.x) / k, (b.y0 - z.y) / k, b.width() / k, b.height() / k);
+        let mut now = was;
         let mut changed = false;
-        for (label, v) in [("X", &mut x), ("Y", &mut y), ("An", &mut w), ("Al", &mut h)] {
+        for (label, i) in [("X", 0usize), ("Y", 1), ("An", 2), ("Al", 3)] {
             ui.label(RichText::new(label).size(11.5).color(self.pal.muted));
-            changed |= ui.add(egui::DragValue::new(v).speed(0.5).max_decimals(2).suffix(suffix.clone())).changed();
+            changed |= ui.add(egui::DragValue::new(&mut now[i]).speed(0.5).max_decimals(2).suffix(suffix.clone())).changed();
         }
-        if changed && w > 0.0 && h > 0.0 {
-            let nb = kurbo::Rect::new(x * k + z.x, y * k + z.y, x * k + z.x + w * k, y * k + z.y + h * k);
-            let gb = tab.sel.iter().filter_map(|id| tab.doc.get(*id).and_then(|n| n.geom_page_bounds())).reduce(|a, c| a.union(c)).unwrap_or(b);
-            let m = crate::tools::outline_resize(gb, b, nb);
-            let ids = tab.sel.clone();
-            self.live_edit("Transformar", |t| {
-                for id in &ids {
-                    if let Some(n) = t.doc.get_mut(*id) {
-                        crate::tools::resize_node(n, m, true);
-                    }
-                }
-            });
+        if changed {
+            self.set_box_fields(was, now);
         }
     }
 

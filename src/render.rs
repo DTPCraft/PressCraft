@@ -142,6 +142,8 @@ pub fn to_skia_path(b: &BezPath) -> Option<tiny_skia::Path> {
 }
 
 pub fn skia_color(c: Rgba) -> tiny_skia::Color {
+    // An HDR document's colours brighter than white come in with the view's exposure.
+    let c = crate::colormgmt::exposed(c);
     tiny_skia::Color::from_rgba(c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0), c.a.clamp(0.0, 1.0)).unwrap_or(tiny_skia::Color::BLACK)
 }
 
@@ -460,6 +462,19 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             if tdata.stroke.visible() {
                 crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, true);
             }
+            // Lines between the columns (InDesign's column rules).
+            if let Some((w, c)) = tdata.opts.col_rule.filter(|_| tdata.columns > 1) {
+                let cols = crate::compose::frame_columns(tdata);
+                let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+                paint.set_color(skia_color(c));
+                for pair in cols.windows(2) {
+                    let x = (pair[0].1 + pair[1].0) / 2.0;
+                    let (y0, y1) = (pair[0].2, pair[0].3.min(tdata.h));
+                    if let Some(p) = to_skia_path(&kurbo::Shape::to_path(&kurbo::Line::new((x, y0), (x, y1)), 0.1)) {
+                        target.stroke_path(&p, &paint, &tiny_skia::Stroke { width: w.max(0.1) as f32, ..Default::default() }, skia_xf(fx), clip);
+                    }
+                }
+            }
             let _ = t;
         }
         Kind::Pixel(p) => {
@@ -563,6 +578,13 @@ fn draw_appearance(target: &mut Pixmap, list: &[crate::model::Appearance], local
 
 pub fn draw_glyphs(target: &mut Pixmap, fl: &crate::text::FrameLayout, fx: Affine, clip: Option<&Mask>) {
     let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    // Paragraph shading, behind the letters.
+    for f in &fl.fills {
+        if let Some(p) = to_skia_path(&kurbo::Shape::to_path(&f.rect, 0.1)) {
+            paint.set_color(skia_color(f.color));
+            target.fill_path(&p, &paint, FillRule::Winding, skia_xf(fx), clip);
+        }
+    }
     for g in &fl.glyphs {
         let Some(path) = g.font.glyph_path(g.gid) else { continue };
         paint.set_color(skia_color(g.color));

@@ -405,9 +405,14 @@ impl App {
         ui.label(RichText::new(if st.preset.is_empty() { "Tamaño personalizado".to_string() } else { st.preset.clone() }).size(12.0).color(pal.muted));
         ui.add_space(8.0);
         let before = (st.w, st.h);
+        // On short windows the properties scroll and the buttons stay at the bottom, visible.
+        let grid_h = (bottom - ui.cursor().top() - 40.0).max(80.0);
+        egui::ScrollArea::vertical().id_salt("start-props-scroll").max_height(grid_h).auto_shrink([false, true]).show(ui, |ui| {
+        // The fields take the room the column leaves after its names (never past its edge).
+        let fw = (ui.available_width() - 96.0).clamp(110.0, 200.0);
         egui::Grid::new("start-props").num_columns(2).spacing([10.0, 7.0]).show(ui, |ui| {
             ui.label("Nombre");
-            ui.add(egui::TextEdit::singleline(&mut st.title).desired_width(150.0));
+            ui.add(egui::TextEdit::singleline(&mut st.title).desired_width(fw));
             ui.end_row();
             ui.label("Ancho");
             crate::dialogs_ui::unit_field(ui, &mut st.w, st.unit, st.dpi);
@@ -424,7 +429,7 @@ impl App {
             }
             ui.end_row();
             ui.label("Unidades");
-            crate::theme::combo("start-unit").width(150.0).selected_text(st.unit.name()).show_ui(ui, |ui| {
+            crate::theme::combo("start-unit").width(fw).selected_text(st.unit.name()).show_ui(ui, |ui| {
                 for u in Unit::ALL {
                     ui.selectable_value(&mut st.unit, u, u.name());
                 }
@@ -433,14 +438,18 @@ impl App {
             ui.label("Resolución");
             ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).speed(1.0).suffix(" ppp"));
             ui.end_row();
+            // The colour mode (RGB, CMYK, LAB, grey, HDR) and its profile, Affinity's way: the
+            // profiles listed are the ones that suit the mode.
             ui.label("Color");
-            crate::theme::segmented(ui, &pal, &mut st.color, &[(ColorMode::Rgb, "RGB"), (ColorMode::Cmyk, "CMYK"), (ColorMode::Gray, "Gris")], 150.0);
-            ui.end_row();
-            if st.color == ColorMode::Cmyk {
-                ui.label("Perfil");
-                crate::colorui::profile_combo(ui, &pal, "start-profile", &mut st.profile, 150.0);
-                ui.end_row();
+            let was = st.color;
+            crate::theme::segmented(ui, &pal, &mut st.color, &ColorMode::ALL, fw);
+            if st.color != was || !st.profile.as_deref().is_some_and(|p| crate::icc::suits(p, st.color)) {
+                st.profile = crate::icc::default_for(st.color);
             }
+            ui.end_row();
+            ui.label("Perfil");
+            crate::colorui::profile_combo(ui, &pal, "start-profile", st.color, &mut st.profile, fw);
+            ui.end_row();
             match mode {
                 Persona::Layout => {
                     ui.label("Páginas");
@@ -482,6 +491,7 @@ impl App {
                     ui.end_row();
                 }
             }
+        });
         });
         if (st.w, st.h) != before && !(st.w == before.1 && st.h == before.0) {
             st.preset.clear();

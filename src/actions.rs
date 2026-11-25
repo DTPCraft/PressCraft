@@ -7,14 +7,13 @@ use crate::model::*;
 use eframe::egui;
 use kurbo::Affine;
 
-/// A document's colour mode, and its printing condition when it's CMYK (the one it had, else the
-/// one given, else the usual one installed). Turning it grey makes its pictures grey.
+/// A document's colour mode and its profile: the one given, else the one it had if it suits the
+/// mode, else the mode's usual one. Turning it grey makes its pictures grey.
 pub fn set_color_mode(doc: &mut Document, m: ColorMode, profile: Option<String>) {
     let was = doc.color_mode;
     doc.color_mode = m;
-    if m == ColorMode::Cmyk {
-        doc.cmyk_profile = profile.or_else(|| doc.cmyk_profile.clone()).or_else(crate::icc::default_cmyk);
-    }
+    let kept = doc.profile.clone().filter(|p| crate::icc::suits(p, m));
+    doc.profile = profile.filter(|p| crate::icc::suits(p, m)).or(kept).or_else(|| crate::icc::default_for(m));
     if m == ColorMode::Gray && was != ColorMode::Gray {
         for p in doc.pages.iter_mut().chain(doc.masters.iter_mut()) {
             for l in &mut p.layers {
@@ -24,6 +23,59 @@ pub fn set_color_mode(doc: &mut Document, m: ColorMode, profile: Option<String>)
                     }
                 });
             }
+        }
+    }
+}
+
+/// What a page's content does when the page becomes `w` × `h`: it scales with the page (each
+/// object resizing as with its handles: strokes and text keep their size; pictures in frames
+/// too), or it stays where the anchor says (column, row: 0 left/top, 1 centre, 2 right/bottom),
+/// with the guides and the rulers' zero.
+pub fn resize_page_content(p: &mut Page, w: f64, h: f64, scale: bool, anchor: (u8, u8)) {
+    let (w0, h0) = (p.w.max(1e-6), p.h.max(1e-6));
+    if (w - w0).abs() < 1e-9 && (h - h0).abs() < 1e-9 {
+        return;
+    }
+    if scale {
+        let (sx, sy) = (w / w0, h / h0);
+        let m = Affine::scale_non_uniform(sx, sy);
+        for l in &mut p.layers {
+            scale_all(l, m);
+        }
+        for g in &mut p.guides {
+            g.pos *= if g.vertical { sx } else { sy };
+        }
+        if let Some(o) = &mut p.origin {
+            *o = (o.0 * sx, o.1 * sy);
+        }
+    } else {
+        let d = kurbo::Vec2::new((w - w0) * anchor.0 as f64 / 2.0, (h - h0) * anchor.1 as f64 / 2.0);
+        for l in &mut p.layers {
+            l.transform_by(Affine::translate(d));
+        }
+        for g in &mut p.guides {
+            g.pos += if g.vertical { d.x } else { d.y };
+        }
+        if let Some(o) = &mut p.origin {
+            *o = (o.0 + d.x, o.1 + d.y);
+        }
+    }
+}
+
+/// Scales a layer's objects and everything in them, pictures in their frames included.
+fn scale_all(n: &mut Node, m: Affine) {
+    if n.is_group() {
+        for c in &mut n.children {
+            scale_all(c, m);
+        }
+        return;
+    }
+    let had_children = !n.children.is_empty();
+    crate::tools::resize_node(n, m, true);
+    // A picture frame keeps its picture where it is on `resize_node`: here it follows.
+    if had_children && matches!(&n.kind, Kind::Shape(s) if s.frame) {
+        for c in &mut n.children {
+            scale_all(c, m);
         }
     }
 }
@@ -343,6 +395,11 @@ impl App {
                 }
             }),
             A::SetColorMode(m) => self.edit("Modo de color", |t| set_color_mode(&mut t.doc, m, None)),
+            A::HdrExposure(step) => {
+                if let Some(t) = self.tab_mut() {
+                    t.exposure = if step == 0 { 0.0 } else { (t.exposure + step as f32 * 0.5).clamp(-8.0, 8.0) };
+                }
+            }
             A::TransparentBg => self.edit("Fondo transparente", |t| {
                 let make_clear = t.pages().get(t.page).map(|p| p.bg.is_some()).unwrap_or(false);
                 for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
@@ -387,10 +444,15 @@ impl App {
                 }
             }
             A::FillPlaceholder => self.fill_placeholder(),
+            A::ToggleHiddenChars => {
+                self.settings.hidden_chars = !self.settings.hidden_chars;
+                self.settings.save();
+            }
+            A::TextStyle(k) => self.text_style_action(k, now),
             A::TextFrameOptions => {
                 let t = self.tab().and_then(|t| t.selected().into_iter().find_map(|n| if let Kind::Text(t) = &n.kind { Some(t.clone()) } else { None }));
                 match t {
-                    Some(t) => self.dialog = Some(Dialog::TextFrame { columns: t.columns, gutter: t.gutter, inset: t.inset, valign: t.valign }),
+                    Some(t) => self.dialog = Some(Dialog::TextFrame { columns: t.columns, gutter: t.gutter, inset: t.inset, valign: t.valign, opts: t.opts.clone() }),
                     None => self.notify("Selecciona un marco de texto.", now),
                 }
             }

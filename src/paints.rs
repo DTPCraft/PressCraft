@@ -77,6 +77,7 @@ pub fn box_image(p: &Paint, local: &BezPath, bbox: Rect, k: f64) -> Pixmap {
 }
 
 fn premul(c: Rgba) -> PremultipliedColorU8 {
+    let c = crate::colormgmt::exposed(c);
     let a = c.a.clamp(0.0, 1.0);
     let ch = |v: f32| ((v.clamp(0.0, 1.0) * a) * 255.0 + 0.5) as u8;
     PremultipliedColorU8::from_rgba(ch(c.r), ch(c.g), ch(c.b), (a * 255.0 + 0.5) as u8).unwrap_or(PremultipliedColorU8::TRANSPARENT)

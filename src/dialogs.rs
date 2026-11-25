@@ -66,7 +66,8 @@ pub enum Dialog {
     ConfirmCloseAll,
     ConfirmQuit,
     Export(ExportState),
-    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String> },
+    /// `scale`: the content scales with the page; otherwise it stays at `anchor` (column, row).
+    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String>, scale: bool, anchor: (u8, u8) },
     ImageSize { w: f64, h: f64, dpi: f64, keep: bool, resample: bool, w0: f64, h0: f64 },
     CanvasSize { w: f64, h: f64, anchor: (u8, u8) },
     StepRepeat { count: u32, dx: f64, dy: f64 },
@@ -76,7 +77,7 @@ pub enum Dialog {
     Margins { m: [f64; 4], columns: u32, gutter: f64, all: bool },
     CreateGuides { rows: u32, cols: u32, gutter: f64, margins: bool },
     Numbering { start: u32 },
-    TextFrame { columns: u32, gutter: f64, inset: f64, valign: VAlign },
+    TextFrame { columns: u32, gutter: f64, inset: f64, valign: VAlign, opts: FrameOpts },
     Transform { dx: f64, dy: f64, scale: f64, angle: f64 },
     SelModify { kind: u8, amount: f32 },
     Adjust { layer: u64, adj: Adj, orig: Raster },
@@ -105,7 +106,7 @@ impl Dialog {
             gutter: 0.0,
             bleed: 0.0,
             color: ColorMode::Rgb,
-            profile: crate::icc::default_cmyk(),
+            profile: None,
             transparent: false,
         };
         crate::start::apply_mode(&mut st, p);
@@ -121,7 +122,9 @@ impl Dialog {
             facing: t.doc.facing,
             bleed: t.doc.bleed,
             color: t.doc.color_mode,
-            profile: t.doc.cmyk_profile.clone().or_else(crate::icc::default_cmyk),
+            profile: t.doc.profile.clone().or_else(|| crate::icc::default_for(t.doc.color_mode)),
+            scale: false,
+            anchor: (1, 1),
         }
     }
     pub fn image_size(t: &DocTab) -> Dialog {

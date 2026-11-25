@@ -67,6 +67,7 @@ pub fn cards(p: Persona) -> [Vec<u8>; 3] {
         Persona::Layout => [vec![P_COLOR, P_SWATCHES, P_STROKE], vec![P_LAYERS, P_STYLES, P_EFFECTS, P_GLYPHS], vec![P_CHARACTER, P_PARAGRAPH, P_TRANSFORM, P_ALIGN, P_WRAP, P_PREFLIGHT, P_HISTORY]],
         Persona::Pixel => [vec![P_COLOR, P_SWATCHES, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
         Persona::Vector => [vec![P_COLOR, P_SWATCHES, P_STROKE, P_GRADIENT], vec![P_LAYERS, P_EFFECTS, P_GLYPHS], vec![P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_NAVIGATOR, P_HISTORY]],
+        Persona::Trace => [vec![P_COLOR, P_SWATCHES], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
     }
 }
 

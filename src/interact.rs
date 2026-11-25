@@ -111,6 +111,8 @@ impl App {
             Tool::Move if self.hover_id.is_some() => C::Move,
             Tool::Move | Tool::Node => C::Default,
             Tool::Eyedropper | Tool::Fill | Tool::Bucket => C::PointingHand,
+            // Trace: a hand over the pictures; the cross while picking the background's colour.
+            Tool::Trace if !self.trace.picking => C::PointingHand,
             _ => C::Crosshair,
         };
         if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -138,6 +140,8 @@ impl App {
                 let tab = &self.docs[self.active];
                 self.drag = Drag::Pan { start_pan: tab.pan, start: pos };
             }
+            // Trace: the picture to trace, or (picking) the background's colour on it.
+            Tool::Trace => self.trace_press(page, pt, pos),
             Tool::Zoom => self.drag = Drag::ZoomRect { start: pos, cur: pos },
             Tool::Move => self.press_move(page, pt, pos, mods),
             Tool::Node => self.press_node(page, pt, pos, mods),

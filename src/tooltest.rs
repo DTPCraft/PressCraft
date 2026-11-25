@@ -93,7 +93,7 @@ impl ToolTest {
         // PRESSCRAFT_TOOLS=Rect,Mano tries only the tools whose name contains one of the words.
         let only: Vec<String> = std::env::var("PRESSCRAFT_TOOLS").map(|s| s.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
         let mut queue = vec![];
-        for p in [Persona::Vector, Persona::Layout, Persona::Pixel] {
+        for p in Persona::ALL {
             for t in crate::tools::tools_for(p) {
                 let name = format!("{} · {}", mode_name(p), crate::tools::info(t).name).to_lowercase();
                 if !queue.contains(&(p, t)) && (only.is_empty() || only.iter().any(|w| name.contains(w.as_str()))) {
@@ -113,16 +113,14 @@ fn expected(tool: Tool, pixel: bool) -> &'static str {
         Tool::MarqueeRect | Tool::MarqueeEllipse | Tool::Lasso | Tool::PolyLasso | Tool::Wand => "selección de píxeles",
         Tool::Brush | Tool::PixelPencil | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge | Tool::Solarize | Tool::Bucket => "píxeles",
         Tool::Gradient if pixel => "píxeles",
+        // Trace: a click picks the picture to vectorize (and selects it).
+        Tool::Trace => "selección",
         _ => "documento",
     }
 }
 
 fn mode_name(p: Persona) -> &'static str {
-    match p {
-        Persona::Vector => "Draw",
-        Persona::Layout => "Form",
-        Persona::Pixel => "Pixel",
-    }
+    p.name()
 }
 
 /// The test page of Draw and Form: a grey and a blue rectangle (no outline) and a black line
@@ -229,7 +227,8 @@ impl App {
     /// A fresh test page and the tool to try, with the colours every test starts from.
     fn test_reset(&mut self, persona: Persona, tool: Tool) {
         self.persona = persona;
-        self.docs = vec![if persona == Persona::Pixel { photo_tab() } else { vector_tab() }];
+        self.docs = vec![if matches!(persona, Persona::Pixel | Persona::Trace) { photo_tab() } else { vector_tab() }];
+        self.trace = crate::traceui::TraceState::default();
         self.active = 0;
         self.drag = Drag::None;
         self.dialog = None;
@@ -263,7 +262,7 @@ impl App {
         let s = |p: Point| crate::canvas::page_to_screen(tab, rect, 0, p);
         let page = &tab.doc.pages[0];
         let (w, h) = (page.w, page.h);
-        let pixel = self.persona == Persona::Pixel;
+        let pixel = matches!(self.persona, Persona::Pixel | Persona::Trace);
         // An empty part of the page (in Pixel, a part of the photo) and the objects.
         let (a, b, c) = if pixel { (Point::new(w * 0.3, h * 0.3), Point::new(w * 0.6, h * 0.65), Point::new(w * 0.4, h * 0.75)) } else { (Point::new(120.0, 450.0), Point::new(320.0, 640.0), Point::new(180.0, 700.0)) };
         let (r1, r2) = (R1.center(), R2.center());
@@ -305,7 +304,7 @@ impl App {
                 click(&mut plan, &mut f, Point::new(150.0, 300.0), none);
                 drag(&mut plan, &mut f, LINE[1], LINE[1] + kurbo::Vec2::new(0.0, 80.0));
             }
-            Tool::Zoom | Tool::Wand | Tool::Bucket | Tool::ArtText => click(&mut plan, &mut f, a, none),
+            Tool::Zoom | Tool::Wand | Tool::Bucket | Tool::ArtText | Tool::Trace => click(&mut plan, &mut f, a, none),
             Tool::Eyedropper => click(&mut plan, &mut f, if pixel { a } else { r2 }, none),
             Tool::Fill | Tool::Mesh | Tool::Outline => click(&mut plan, &mut f, r1, none),
             Tool::Knife => click(&mut plan, &mut f, Point::new(150.0, 300.0), none),

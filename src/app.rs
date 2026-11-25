@@ -21,15 +21,21 @@ pub enum Persona {
     /// Called "Photo" in settings saved before the rename.
     #[serde(alias = "Photo")]
     Pixel,
+    /// Pictures turned into curves (VectorAI 2, Vectorize 2). It works on any document; its new
+    /// documents are Draw's.
+    Trace,
 }
 
 impl Persona {
-    pub const ALL: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
+    pub const ALL: [Persona; 4] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace];
+    /// The modes that are kinds of document (the start window's).
+    pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
         match self {
             Persona::Vector => "Draw",
             Persona::Layout => "Form",
             Persona::Pixel => "Pixel",
+            Persona::Trace => "Trace",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -38,6 +44,7 @@ impl Persona {
             Persona::Vector => "studio-vector",
             Persona::Layout => "studio-layout",
             Persona::Pixel => "studio-pixel",
+            Persona::Trace => "mode-trace",
         }
     }
     pub fn idx(self) -> usize {
@@ -45,6 +52,7 @@ impl Persona {
             Persona::Vector => 0,
             Persona::Layout => 1,
             Persona::Pixel => 2,
+            Persona::Trace => 3,
         }
     }
     pub fn description(self) -> &'static str {
@@ -52,6 +60,7 @@ impl Persona {
             Persona::Vector => "Ilustración, logotipos e iconos: pluma, formas, operaciones booleanas y degradados.",
             Persona::Layout => "Publicaciones de varias páginas: marcos de texto enlazados, páginas maestras, estilos y columnas.",
             Persona::Pixel => "Fotografía y pintura: capas de píxeles, pinceles, selecciones, ajustes y filtros.",
+            Persona::Trace => "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables, con vista previa al momento. Referencias: VectorAI 2, Vectorize 2 y PowerTRACE.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -63,17 +72,16 @@ impl Persona {
     }
     pub fn doc_kind(self) -> DocKind {
         match self {
-            Persona::Vector => DocKind::Vector,
+            Persona::Vector | Persona::Trace => DocKind::Vector,
             Persona::Layout => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
     }
 }
 
-/// The modes being prepared (shown in Modos, after Pixel): name, icon, what it will do and the
-/// programs it studies.
-pub const UPCOMING_MODES: [(&str, &str, &str); 3] = [
-    ("Trace", "mode-trace", "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables. Referencias: VectorAI 2 y Vectorize 2."),
+/// The modes being prepared (shown in Modos, after the others): name, icon, what it will do and
+/// the programs it studies.
+pub const UPCOMING_MODES: [(&str, &str, &str); 2] = [
     ("Graph", "mode-graph", "Gráficos de datos desde una tabla: barras, líneas, áreas, sectores y dispersión. Referencias: Numbers, Excel, LibreOffice y Datawrapper."),
     ("Chart", "mode-chart", "Mapas mentales, diagramas de flujo y organigramas con conectores que siguen a las formas. Referencias: OmniGraffle y Lucidchart."),
 ];
@@ -503,6 +511,12 @@ pub struct Settings {
     /// Pop-up help over buttons and tools: on when PressCraft is first installed, until the
     /// person turns it off.
     pub tooltips: bool,
+    /// The modes this copy of the settings has met: a mode added in a later version appears in
+    /// the bar once (the ones the person hid stay hidden).
+    #[serde(default = "Settings::first_modes")]
+    pub known_modes: Vec<Persona>,
+    /// The Trace mode's options, as last used.
+    pub trace: crate::trace::TraceOpts,
 }
 
 impl Default for Settings {
@@ -531,11 +545,17 @@ impl Default for Settings {
             info_bar: true,
             tools_bar: true,
             tooltips: true,
+            known_modes: Persona::ALL.to_vec(),
+            trace: crate::trace::TraceOpts::default(),
         }
     }
 }
 
 impl Settings {
+    /// The modes settings saved before `known_modes` existed had met.
+    fn first_modes() -> Vec<Persona> {
+        Persona::DOCS.to_vec()
+    }
     fn path() -> Option<PathBuf> {
         let base = if cfg!(target_os = "macos") {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/PressCraft"))
@@ -547,7 +567,17 @@ impl Settings {
         base.map(|b| b.join("settings.json"))
     }
     pub fn load() -> Settings {
-        Settings::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut s: Settings = Settings::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // A mode new to these settings shows in the bar (once: hiding it later sticks).
+        for p in Persona::ALL {
+            if !s.known_modes.contains(&p) {
+                s.known_modes.push(p);
+                if !s.modes.contains(&p) {
+                    s.modes.push(p);
+                }
+            }
+        }
+        s
     }
     pub fn save(&self) {
         // Checks (--screenshot, --selftest, PRESSCRAFT_TEST) never change the person's settings.
@@ -592,7 +622,9 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 3],
+    pub tools: [Tool; 4],
+    /// The Trace mode: the picture being traced, its live preview and the Colours list.
+    pub trace: crate::traceui::TraceState,
     pub fill: Paint,
     pub stroke: StrokeStyle,
     pub color_target: ColorTarget,
@@ -716,7 +748,8 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace],
+            trace: crate::traceui::TraceState::default(),
             fill: Paint::Solid(Rgba::hex(0x7B5CFF)),
             stroke: StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0),
             color_target: ColorTarget::Fill,
@@ -811,6 +844,7 @@ impl App {
                 let which = match s.as_str() {
                     "foto" | "photo" | "pixel" => Persona::Pixel,
                     "draw" | "vector" => Persona::Vector,
+                    "trace" | "vectorizar" => Persona::Trace,
                     _ => Persona::Layout,
                 };
                 app.open_sample(which);
@@ -844,7 +878,7 @@ impl App {
     pub fn open_sample(&mut self, which: Persona) {
         self.finish_pen();
         match which {
-            Persona::Pixel => {
+            Persona::Pixel | Persona::Trace => {
                 let doc = crate::fileio::doc_from_pixmap(crate::raster::landscape(1600, 1067, false), "Atardecer");
                 self.docs.push(DocTab::new(doc, None));
                 self.active = self.docs.len() - 1;
@@ -961,10 +995,13 @@ impl App {
                 let keep_path = p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false);
                 self.docs.push(DocTab::new(doc, keep_path.then(|| p.to_path_buf())));
                 self.active = self.docs.len() - 1;
-                if !self.settings.modes.contains(&persona) {
-                    self.settings.modes.push(persona);
+                // In Trace, a picture opened is there to be traced: the mode stays.
+                if self.persona != Persona::Trace {
+                    if !self.settings.modes.contains(&persona) {
+                        self.settings.modes.push(persona);
+                    }
+                    self.persona = persona;
                 }
-                self.persona = persona;
                 self.settings.add_recent(p);
                 true
             }
@@ -998,6 +1035,12 @@ pub(crate) fn take_tab_keys(events: &mut Vec<egui::Event>) -> Vec<bool> {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.pending_events);
+        // The test of every tool keeps its own clock, a sixtieth of a second per frame: a window
+        // the system slows down while it is covered would otherwise turn a scripted click into a
+        // long press (and the tool would seem to do nothing).
+        if self.tooltest.is_some() {
+            raw.time = Some(self.frame_no as f64 / 60.0);
+        }
         // PRESSCRAFT_TEST=1: a scripted session (draw, type, change studio, paint) for checks.
         if std::env::var("PRESSCRAFT_TEST").is_ok() {
             crate::selftest::scripted_input(self.frame_no, &mut raw.events);
@@ -1033,6 +1076,9 @@ impl eframe::App for App {
         }
         self.screenshot_step(&ctx, now);
         self.tool_test_step(&ctx);
+        // Trace: the picture to trace, the trace being made in the background and the finished
+        // one shown over the picture.
+        self.trace_step(&ctx);
         // PRESSCRAFT_TEST=flyoutall: the shapes list opens on «Todas».
         if self.frame_no == 15 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("flyoutall") {
             ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("forms-flyout"), None));
@@ -1328,7 +1374,9 @@ impl App {
         let scripted = test.is_some();
         // The tools bar's help waits 0.4 s of real time, which scripted frames may outrun.
         let tip_shown = test.as_deref() != Some("tip") || ctx.data(|d| d.get_temp::<(usize, f64)>(egui::Id::new("strip-tip"))).map(|(_, t)| now - t >= 0.6).unwrap_or(false);
-        let ready = if scripted { self.frame_no >= 260 && tip_shown } else { (self.frame_no >= 120 || (now - started >= 4.0 && self.frame_no >= 10)) && fonts_ready };
+        // In Trace, the picture waits for the trace being made.
+        let tracing = self.persona == Persona::Trace && self.trace.busy() && now - started < 45.0;
+        let ready = !tracing && if scripted { self.frame_no >= 260 && tip_shown } else { (self.frame_no >= 120 || (now - started >= 4.0 && self.frame_no >= 10)) && fonts_ready };
         if now - started > 60.0 {
             eprintln!("screenshot: no picture after 60 s");
             std::process::exit(1);
@@ -1461,11 +1509,17 @@ impl App {
                         Persona::Vector => "Logotipos, iconos, ilustración",
                         Persona::Layout => "Revistas, libros, folletos",
                         Persona::Pixel => "Fotografía y pintura",
+                        Persona::Trace => "Fotos y dibujos a curvas",
                     };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
                     if resp.on_hover_text(persona.description()).clicked() {
                         self.set_persona(persona);
-                        self.dialog = Some(crate::dialogs::Dialog::new_document(persona));
+                        if persona == Persona::Trace {
+                            // Trace starts from a picture: it opens one to trace.
+                            self.action(crate::menus::Action::Open, ui.ctx());
+                        } else {
+                            self.dialog = Some(crate::dialogs::Dialog::new_document(persona));
+                        }
                     }
                 }
             });

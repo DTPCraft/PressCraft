@@ -1,21 +1,30 @@
 # Hoja de ruta
 
-Los modos nuevos llegarán después de Pixel, con la misma ventana que el resto: la barra de
-herramientas y las opciones de la herramienta a la izquierda, y las capas a la derecha. Ya
-aparecen en **Modos** (los tres puntos de la barra superior) como «En preparación».
+Los modos nuevos llegan después de Pixel, con la misma ventana que el resto: la barra de
+herramientas y las opciones de la herramienta a la izquierda, y las capas a la derecha. Los que
+faltan aparecen en **Modos** (los tres puntos de la barra superior) como «En preparación».
 
-## Trace — vectorizado de imágenes
+## Trace — vectorizado de imágenes (hecho)
 
-Referencias: VectorAI 2 y Vectorize 2.
+Referencias: VectorAI 2, Vectorize 2, TraceDraw y PowerTRACE. Motor propio (src/trace.rs) y
+modo en la barra (⌃4), con las herramientas Selección, Vectorizar imagen, Mano y Zoom.
 
-- Colocar una foto, un dibujo o un logotipo y convertirlo en curvas editables de Draw.
-- Modos de trazado: blanco y negro, escala de grises, colores limitados (paleta automática o
-  elegida) y línea (contornos centrales para dibujos a tinta).
-- Ajustes en vivo con vista previa dividida: detalle, suavizado de esquinas, número de colores,
-  ruido que se ignora, unir áreas del mismo color.
-- Resultado agrupado por color, listo para editar nodos, cambiar rellenos o exportar a SVG.
-- Base disponible: capas de píxeles, selecciones por color (varita), operaciones booleanas,
-  simplificación de curvas y ajuste de Bézier a mano alzada.
+- Cualquier imagen del documento (la elegida, o la más grande de la página); en Trace, abrir o
+  colocar una imagen la deja lista para vectorizar.
+- Tipos de imagen: Logotipo, Ilustración, Dibujo a tinta, Líneas (centro del trazo), Foto
+  detallada, Foto en póster y Personalizado.
+- Contorno (zonas de color) o línea central (dibujos a tinta y bocetos, con su grosor medido).
+- Color (k-means en L*a*b*), grises, blanco y negro (umbral automático de Otsu o a mano), o las
+  muestras del documento como paleta.
+- Detalles, suavizado de curva, esquinas e ignorar manchas; filtro bilateral y de mediana que
+  quitan el ruido sin ablandar los bordes.
+- Quitar el fondo alrededor o todo ese color, automático o tomado en la imagen.
+- Superponer trazados (sin rendijas: cada zona pasa un píxel bajo las de encima), fusionar zonas
+  del mismo color, agrupar por color, aproximar degradados y contornos de cómic.
+- Cada borde entre dos zonas se ajusta una sola vez y lo comparten las dos: nunca quedan huecos.
+- Vista previa al momento: antes y después con divisoria, solo el trazado, o las curvas sobre la
+  imagen; trazados, nodos y colores contados; lista de colores para cambiar o fusionar.
+- «Vectorizar» deja las curvas agrupadas sobre la imagen (que se oculta), listas en Draw.
 
 ## Graph — gráficos de datos
 

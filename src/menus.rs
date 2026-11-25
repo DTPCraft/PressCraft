@@ -682,7 +682,7 @@ impl App {
                     S(),
                     sub("Modo", {
                         let shown = st.visible_modes();
-                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3"][i]), self.persona == *p)).collect();
+                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"][i.min(3)]), self.persona == *p)).collect();
                         v.push(S());
                         v.push(sub("Mostrar en la barra", Persona::ALL.iter().map(|p| ck(p.name(), A::ToggleMode(*p), None, shown.contains(p))).collect()));
                         v.push(a("Modos…", A::ManageModes, None));

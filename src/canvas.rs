@@ -270,7 +270,7 @@ impl App {
             if let Some(p) = resp.interact_pointer_pos() {
                 self.finish_threading(p);
             }
-        } else if !self.port_click(&resp) {
+        } else if !self.port_click(&resp) && !self.trace_divider(ui, &resp) {
             self.canvas_input(ui, &resp);
         }
         resp.context_menu(|ui| self.canvas_menu(ui));
@@ -357,6 +357,8 @@ impl App {
         }
         let painter = ui.painter_at(view);
         self.overlays(ui, &painter, view);
+        // Trace: the trace over its picture (before and after, the trace, or its curves).
+        self.trace_overlay(ui, &painter, view);
         // The chosen object's gradient with the Gradient tool: its line, ends and stops.
         if self.tool() == Tool::Gradient && !matches!(self.drag, Drag::GradientDrag { .. }) {
             let hover = ui.ctx().input(|i| i.pointer.hover_pos());

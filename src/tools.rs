@@ -72,6 +72,8 @@ pub enum Tool {
     /// Healing brush and solarizing brush (pixels).
     Heal,
     Solarize,
+    /// Trace: picks the picture to vectorize, its background colour and the preview's divider.
+    Trace,
 }
 
 pub struct ToolInfo {
@@ -139,6 +141,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::PageTool => i("Página", "page-tool", ' '),
         Tool::Heal => i("Pincel corrector", "bandage", 'J'),
         Tool::Solarize => i("Solarizar", "sun", 'O'),
+        Tool::Trace => i("Vectorizar imagen", "trace-image", 'Y'),
     }
 }
 
@@ -208,6 +211,8 @@ const FILL_PIXEL: Group = Group { name: "Relleno de píxeles", tools: &[Tool::Bu
 // 8 — View.
 const HAND: Group = Group { name: "Mano", tools: &[Tool::Hand] };
 const ZOOM: Group = Group { name: "Zoom", tools: &[Tool::Zoom] };
+// 9 — Trace.
+const TRACE: Group = Group { name: "Vectorizar", tools: &[Tool::Trace] };
 
 /// A collection of «Formas y figuras», the way Pixelmator Pro groups its shapes and symbols,
 /// with Affinity's range of shapes.
@@ -333,6 +338,7 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
             Some(&HAND),
             Some(&ZOOM),
         ],
+        Persona::Trace => vec![Some(&MOVE), None, Some(&TRACE), None, Some(&HAND), Some(&ZOOM)],
     }
 }
 
@@ -388,6 +394,7 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::PageTool => "Haz clic en una página para elegirla y arrastra sus bordes para cambiar su tamaño. La paleta añade, borra, gira y ordena páginas.",
         Tool::Heal => "Pinta sobre manchas y defectos: los cubre con lo que los rodea.",
         Tool::Solarize => "Pinta para solarizar: invierte los tonos claros donde pasa el pincel.",
+        Tool::Trace => "Haz clic en una imagen para vectorizarla. La vista previa cambia al momento con cada opción; arrastra la línea divisoria para comparar el original con el trazado. «Vectorizar» deja las curvas en el documento, listas para editar.",
     }
 }
 

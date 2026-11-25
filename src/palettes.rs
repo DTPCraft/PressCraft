@@ -1694,6 +1694,10 @@ impl App {
                 // Its own cards: page, zero point, guides, margins and columns, grid, pages.
                 self.page_options(ui);
             }
+            Tool::Trace => {
+                // Trace's cards: the picture, the trace, its settings, the preview, the colours.
+                self.trace_options(ui);
+            }
             Tool::Table if table.is_some() => {
                 section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
             }

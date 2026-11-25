@@ -41,7 +41,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply") => return,
         // =flyoutall opens it on «Todas» (app.rs sets the filter first).
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
@@ -481,7 +481,7 @@ pub fn run() -> bool {
     check(&format!("un icono por herramienta{}", if clash.is_empty() { String::new() } else { format!(" ({})", clash.join(", ")) }), clash.is_empty(), &mut r);
     let studio_icon_used = crate::app::Persona::ALL.iter().any(|p| by_icon.contains_key(p.icon()));
     check("los estudios tienen iconos propios", !studio_icon_used, &mut r);
-    let cut: Vec<Vec<&str>> = crate::app::Persona::ALL.iter().map(|p| crate::tools::groups_for(*p).into_iter().flatten().find(|g| g.name == "Cortar").map(|g| g.tools.iter().map(|t| crate::tools::info(*t).icon).collect()).unwrap_or_default()).collect();
+    let cut: Vec<Vec<&str>> = crate::app::Persona::DOCS.iter().map(|p| crate::tools::groups_for(*p).into_iter().flatten().find(|g| g.name == "Cortar").map(|g| g.tools.iter().map(|t| crate::tools::info(*t).icon).collect()).unwrap_or_default()).collect();
     check("Cortar es igual en Draw, Form y Pixel", !cut[0].is_empty() && cut.iter().all(|c| *c == cut[0]), &mut r);
     // «Formas y figuras»: one button with every shape, in collections.
     let forms = crate::tools::groups_for(crate::app::Persona::Vector).into_iter().flatten().find(|g| g.name == "Formas y figuras");
@@ -1023,7 +1023,85 @@ pub fn run() -> bool {
 
 /// Checks of this round: the shape's own box, content anchored or scaled with its page, colour
 /// modes and profiles, the composer, rich text and glyph fallbacks.
+/// Trace: pictures made here traced with the mode's own engine.
+fn trace_checks(r: &mut Vec<String>) {
+    use crate::trace::{trace_now, Background, Preset, TraceOpts};
+    let picture = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> [u8; 4]| -> std::sync::Arc<tiny_skia::Pixmap> {
+        let mut pm = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        for y in 0..h {
+            for x in 0..w {
+                let c = f(x, y);
+                pm.pixels_mut()[(y * w + x) as usize] = tiny_skia::ColorU8::from_rgba(c[0], c[1], c[2], c[3]).premultiply();
+            }
+        }
+        std::sync::Arc::new(pm)
+    };
+    let opts = |p: Preset| {
+        let mut o = TraceOpts::default();
+        o.apply_preset(p);
+        o.enlarge = false;
+        o
+    };
+    // A black square on white paper (Dibujo a tinta, the paper left out): one path, its four
+    // corners where the square's are, straight sides.
+    let square = picture(64, 64, &|x, y| if (16..48).contains(&x) && (16..48).contains(&y) { [0, 0, 0, 255] } else { [255, 255, 255, 255] });
+    let t = trace_now(square.clone(), opts(Preset::Ink));
+    let ok = t.as_ref().is_some_and(|t| {
+        let bb = t.shapes.first().map(|s| kurbo::Shape::bounding_box(&s.path)).unwrap_or(kurbo::Rect::ZERO);
+        t.shapes.len() == 1 && (bb.x0 - 16.0).abs() < 0.6 && (bb.y0 - 16.0).abs() < 0.6 && (bb.x1 - 48.0).abs() < 0.6 && (bb.y1 - 48.0).abs() < 0.6 && t.nodes <= 6
+    });
+    let bbox = t.as_ref().and_then(|t| t.shapes.first()).map(|s| kurbo::Shape::bounding_box(&s.path)).unwrap_or(kurbo::Rect::ZERO);
+    check(&format!("vectorizar: un cuadrado negro sobre papel es un trazado de cuatro esquinas ({} trazados, {} nodos, caja {:.1},{:.1}–{:.1},{:.1})", t.as_ref().map(|t| t.shapes.len()).unwrap_or(0), t.as_ref().map(|t| t.nodes).unwrap_or(0), bbox.x0, bbox.y0, bbox.x1, bbox.y1), ok, r);
+    // Two colours side by side with a disc between them: three paths that meet without gaps
+    // (exact shapes, then stacked), the disc round.
+    let disc = |x: u32, y: u32| ((x as f64 - 60.0).powi(2) + (y as f64 - 40.0).powi(2)).sqrt() < 20.0;
+    let colours = picture(120, 80, &|x, y| if disc(x, y) { [40, 170, 70, 255] } else if x < 60 { [210, 50, 30, 255] } else { [30, 80, 210, 255] });
+    let coverage = |t: &crate::trace::Traced| -> f64 {
+        let Some(pm) = crate::trace::render(t, 1.0) else { return 0.0 };
+        let solid = pm.pixels().iter().filter(|p| p.alpha() >= 250).count();
+        solid as f64 / (pm.width() * pm.height()) as f64
+    };
+    let mut o = opts(Preset::Illustration);
+    o.colors = 3;
+    o.stacked = false;
+    let exact = trace_now(colours.clone(), o.clone());
+    o.stacked = true;
+    let stacked = trace_now(colours.clone(), o);
+    let (ce, cs) = (exact.as_ref().map(coverage).unwrap_or(0.0), stacked.as_ref().map(coverage).unwrap_or(0.0));
+    if std::env::var_os("PRESSCRAFT_DEBUG").is_some() {
+        if let Some(pm) = stacked.as_ref().and_then(|t| crate::trace::render(t, 1.0)) {
+            let _ = pm.save_png("research/checks/trace/stacked-test.png");
+            let bad: Vec<(u32, u32, u8)> = (0..pm.height()).flat_map(|y| (0..pm.width()).map(move |x| (x, y))).filter_map(|(x, y)| pm.pixel(x, y).filter(|p| p.alpha() < 250).map(|p| (x, y, p.alpha()))).take(40).collect();
+            eprintln!("partial pixels: {bad:?}");
+        }
+    }
+    let round = stacked.as_ref().and_then(|t| t.shapes.iter().find(|s| matches!(s.fill, Some(crate::trace::TFill::Solid(c)) if c.g > 0.5))).map(|s| {
+        let bb = kurbo::Shape::bounding_box(&s.path);
+        (bb.width() - 40.0).abs() < 2.0 && (bb.height() - 40.0).abs() < 2.0 && (kurbo::Shape::area(&s.path).abs() - std::f64::consts::PI * 400.0).abs() < 60.0
+    });
+    check(&format!("vectorizar: tres colores sin rendijas (exactos {:.1} %, superpuestos {:.1} %) y el disco redondo", ce * 100.0, cs * 100.0), exact.as_ref().is_some_and(|t| t.shapes.len() == 3) && ce > 0.985 && cs > 0.998 && round == Some(true), r);
+    // The background left out: two red squares on white (Logotipo, one path per colour).
+    let two = picture(100, 60, &|x, y| if (y >= 15 && y < 45) && ((10..40).contains(&x) || (60..90).contains(&x)) { [200, 20, 20, 255] } else { [255, 255, 255, 255] });
+    let t = trace_now(two, opts(Preset::Logo));
+    let ok = t.as_ref().is_some_and(|t| t.shapes.len() == 1 && t.shapes[0].path.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count() == 2);
+    check("vectorizar: sin el fondo, los dos cuadrados rojos son un solo trazado", ok, r);
+    let mut whole = opts(Preset::Ink);
+    whole.background = Background::Keep;
+    let kept = trace_now(square, whole).map(|t| t.shapes.len()).unwrap_or(0);
+    check(&format!("vectorizar: conservando el fondo, el papel también se traza ({kept} trazados)"), kept == 2, r);
+    // A thick ink stroke traced by its centre line: one open line about as wide as the stroke.
+    let stroke = picture(100, 60, &|x, y| if (10..90).contains(&x) && (27..33).contains(&y) { [0, 0, 0, 255] } else { [255, 255, 255, 255] });
+    let t = trace_now(stroke, opts(Preset::Lines));
+    let ok = t.as_ref().is_some_and(|t| {
+        let open = t.shapes.iter().filter(|s| s.stroke.is_some() && s.fill.is_none()).count();
+        let long = t.shapes.iter().map(|s| kurbo::Shape::bounding_box(&s.path).width()).fold(0.0, f64::max);
+        open >= 1 && long > 60.0 && (t.line_width - 6.0).abs() < 2.5
+    });
+    check(&format!("vectorizar: la línea central de un trazo de 6 px ({:.1} pt de grosor)", t.as_ref().map(|t| t.line_width).unwrap_or(0.0)), ok, r);
+}
+
 fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    trace_checks(r);
     // A rectangle turned 30°: its box turns with it, and scaling along its own sides changes its
     // size (not its turn or its outline).
     {

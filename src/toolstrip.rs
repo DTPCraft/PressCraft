@@ -52,6 +52,7 @@ pub fn width(cols: usize) -> f32 {
 pub fn about(t: Tool) -> &'static str {
     match t {
         Tool::Move => "Selecciona, mueve, escala y gira objetos",
+        Tool::Trace => "Convierte fotos, dibujos y logotipos en curvas",
         Tool::Node => "Edita los nodos y curvas de un trazado",
         Tool::Hand => "Desplaza la vista arrastrando",
         Tool::Zoom => "Clic acerca, con ⌥ aleja; arrastra un área",

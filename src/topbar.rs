@@ -358,6 +358,11 @@ impl App {
             (Some("imagesize"), 200) => act = Some(Action::ImageSize),
             (Some("textframe"), 200) => act = Some(Action::TextFrameOptions),
             (Some("pages"), 150) => self.left_tab = 1,
+            // Trace: the curves view, the trace alone, or «Vectorizar» (then Draw, to see it).
+            (Some("tracecurves"), 40) => self.trace.view = crate::traceui::TraceView::Curves,
+            (Some("traceresult"), 40) => self.trace.view = crate::traceui::TraceView::Result,
+            (Some("traceapply"), 120) => self.trace_apply(ctx.input(|i| i.time)),
+            (Some("traceapply"), 200) => self.set_persona(Persona::Vector),
             (Some("tabs"), 150) => act = Some(Action::Sample),
             (Some("forms"), 150) => self.set_tool(Tool::Shape(ShapeKind::Sun)),
             (Some("hideui"), 200) => act = Some(Action::ToggleHideUi),

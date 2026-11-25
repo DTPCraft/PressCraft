@@ -62,6 +62,8 @@ mod theme;
 mod toolstrip;
 mod tools;
 mod tooltest;
+mod trace;
+mod traceui;
 mod widths;
 mod topbar;
 mod vfx;

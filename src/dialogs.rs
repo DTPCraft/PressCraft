@@ -67,7 +67,7 @@ pub enum Dialog {
     ConfirmQuit,
     Export(ExportState),
     /// `scale`: the content scales with the page; otherwise it stays at `anchor` (column, row).
-    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String>, scale: bool, anchor: (u8, u8) },
+    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String>, scale: bool, anchor: (u8, u8), mgmt: ColorSettings },
     ImageSize { w: f64, h: f64, dpi: f64, keep: bool, resample: bool, w0: f64, h0: f64 },
     CanvasSize { w: f64, h: f64, anchor: (u8, u8) },
     StepRepeat { count: u32, dx: f64, dy: f64 },
@@ -84,6 +84,8 @@ pub enum Dialog {
     /// Printing, as CorelDRAW lays it out.
     Print(Box<crate::print::PrintState>),
     Filter { layer: u64, filter: Filter, orig: Raster, preview: bool },
+    /// The arrowhead editor (src/arrowedit.rs).
+    Arrowhead(Box<crate::arrowedit::ArrowEdit>),
 }
 
 impl Dialog {
@@ -125,6 +127,21 @@ impl Dialog {
             profile: t.doc.profile.clone().or_else(|| crate::icc::default_for(t.doc.color_mode)),
             scale: false,
             anchor: (1, 1),
+            mgmt: {
+                // The working spaces start from the document's own profile where it is one.
+                let mut m = t.doc.color_mgmt.clone();
+                let own = t.doc.profile.clone().or_else(|| crate::icc::default_for(t.doc.color_mode));
+                match t.doc.color_mode {
+                    ColorMode::Rgb => m.rgb = m.rgb.or(own),
+                    ColorMode::Cmyk => m.cmyk = m.cmyk.or(own),
+                    ColorMode::Gray => m.gray = m.gray.or(own),
+                    _ => {}
+                }
+                m.rgb = m.rgb.or_else(|| crate::icc::default_for(ColorMode::Rgb));
+                m.cmyk = m.cmyk.or_else(|| crate::icc::default_for(ColorMode::Cmyk));
+                m.gray = m.gray.or_else(|| crate::icc::default_for(ColorMode::Gray));
+                m
+            },
         }
     }
     pub fn image_size(t: &DocTab) -> Dialog {
@@ -145,7 +162,7 @@ impl Dialog {
             Dialog::Export(_) => "Exportar".into(),
             Dialog::DocSetup { .. } => "Configuración del documento".into(),
             Dialog::ImageSize { .. } => "Tamaño de imagen".into(),
-            Dialog::CanvasSize { .. } => "Tamaño del lienzo".into(),
+            Dialog::CanvasSize { .. } => "Tamaño del Lienzo".into(),
             Dialog::StepRepeat { .. } => "Duplicar con parámetros".into(),
             Dialog::FindReplace { .. } => "Buscar y reemplazar".into(),
             Dialog::InsertPages { .. } => "Insertar páginas".into(),
@@ -158,6 +175,7 @@ impl Dialog {
             Dialog::SelModify { kind, .. } => ["Desvanecer selección", "Expandir selección", "Contraer selección"][*kind as usize % 3].into(),
             Dialog::Adjust { adj, .. } => adj.name().into(),
             Dialog::Filter { filter, .. } => filter.name().into(),
+            Dialog::Arrowhead(_) => "Editar punta de flecha".into(),
             _ => String::new(),
         }
     }

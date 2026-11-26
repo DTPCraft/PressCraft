@@ -371,7 +371,7 @@ impl App {
                 println!("{l}");
             }
             let total = tt.queue.len();
-            println!("{} de {total} herramientas hacen su trabajo en el lienzo", total - tt.failed.len());
+            println!("{} de {total} herramientas hacen su trabajo en el Lienzo", total - tt.failed.len());
             if !tt.failed.is_empty() {
                 println!("No hicieron nada: {}", tt.failed.join(", "));
             }
@@ -394,7 +394,7 @@ impl App {
             if std::env::var_os("PRESSCRAFT_DEBUG").is_some() {
                 let hover = ctx.input(|i| i.pointer.hover_pos());
                 let down = ctx.input(|i| i.pointer.primary_down());
-                eprintln!("{} k={k} lienzo={:?} puntero={hover:?} pulsado={down} arrastre={}", crate::tools::info(tool).name, self.canvas_rect, std::mem::discriminant(&self.drag) != std::mem::discriminant(&Drag::None));
+                eprintln!("{} k={k} Lienzo={:?} puntero={hover:?} pulsado={down} arrastre={}", crate::tools::info(tool).name, self.canvas_rect, std::mem::discriminant(&self.drag) != std::mem::discriminant(&Drag::None));
             }
         } else if k >= tt.end {
             let after = self.test_state();

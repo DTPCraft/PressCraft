@@ -8,24 +8,55 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Vec2};
 use tiny_skia::{FillRule, Mask, Pixmap};
 
 /// Draws `st` along `local` (the shape's path in its own units; `closed` shapes can have their
-/// outline inside or outside), `a` mapping local units to target pixels.
+/// outline inside or outside), `a` mapping local units to target pixels: the line (or motifs
+/// along it), then its arrowheads and markers.
 pub fn draw(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, a: Affine, clip: Option<&Mask>, closed: bool) {
     if !st.visible() || local.elements().is_empty() {
         return;
     }
-    let scale = a.determinant().abs().sqrt().max(1e-6) as f32;
-    let points = st.width_points();
-    let area: Option<BezPath> = if points.is_some() || st.nib.is_some() {
-        Some(variable_outline(local, st.width, points.as_deref(), st.nib))
-    } else {
-        let Some(sp) = to_skia_path(local) else { return };
-        let mut stroke = skia_stroke(st);
-        if closed && st.align != StrokeAlign::Center {
-            stroke.width *= 2.0;
+    match &st.motif {
+        Some(m) => {
+            if m.keep_line {
+                draw_line(target, local, st, bbox, a, clip, closed);
+            }
+            draw_motifs(target, local, st, m, a, clip);
         }
-        sp.stroke(&stroke, scale).map(|p| skia_to_bez(&p))
-    };
-    let Some(area) = area else { return };
+        None => draw_line(target, local, st, bbox, a, clip, closed),
+    }
+    draw_markers(target, local, st, a, clip, closed);
+}
+
+/// The area a line covers, in its own units: variable-width, calligraphic and rough lines as
+/// outlines (cut into their dashes first), plain ones by the stroker (which dashes them itself).
+pub fn stroke_area(local: &BezPath, st: &StrokeStyle, scale: f32, closed: bool) -> Option<BezPath> {
+    let points = st.width_points();
+    if points.is_some() || st.nib.is_some() || st.rough > 0.0 {
+        let pieces = if st.dash.len() >= 2 { dash_pieces(local, &st.dash, st.width) } else { vec![(local.clone(), 0.0, 1.0)] };
+        let mut out = BezPath::new();
+        for (i, (piece, t0, t1)) in pieces.iter().enumerate() {
+            let pts = points.as_deref().map(|p| remap_widths(p, *t0, *t1));
+            let mut o = variable_outline(piece, st.width, pts.as_deref(), st.nib);
+            if st.rough > 0.0 {
+                o = roughen(&o, st.width * st.rough.clamp(0.0, 2.0) * 0.32, 17 + i as u32);
+            }
+            for el in o.elements() {
+                out.push(*el);
+            }
+        }
+        return Some(out);
+    }
+    let sp = to_skia_path(local)?;
+    let mut stroke = skia_stroke(st);
+    if closed && st.align != StrokeAlign::Center {
+        stroke.width *= 2.0;
+    }
+    sp.stroke(&stroke, scale).map(|p| skia_to_bez(&p))
+}
+
+/// The line itself: its area, filled with its paint (inside or outside a closed shape).
+fn draw_line(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, a: Affine, clip: Option<&Mask>, closed: bool) {
+    let scale = a.determinant().abs().sqrt().max(1e-6) as f32;
+    let Some(area) = stroke_area(local, st, scale, closed) else { return };
     let Some(area_sp) = to_skia_path(&area) else { return };
     // Inside: keep what falls in the shape; outside: what falls out of it.
     let own_clip: Option<Mask> = if closed && st.align != StrokeAlign::Center {
@@ -50,15 +81,388 @@ pub fn draw(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, 
     let use_clip = own_clip.as_ref().or(clip);
     let paint_box = area.bounding_box().union(bbox);
     crate::paints::fill_path_rule(target, &area_sp, &area, &st.paint, paint_box, a, use_clip, FillRule::Winding);
+}
+
+/// The arrowheads at the ends (built-in or the line's own markers) and the markers on the nodes
+/// between them, in the line's paint.
+fn draw_markers(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, a: Affine, clip: Option<&Mask>, closed: bool) {
+    for (head, _) in marker_shapes(local, st, closed) {
+        if let Some(sp) = to_skia_path(&head) {
+            crate::paints::fill_path_rule(target, &sp, &head, &st.paint, head.bounding_box(), a, clip, FillRule::Winding);
+        }
+    }
+}
+
+/// Every arrowhead and marker of a line as areas in its own units (also for the outline's box
+/// and for exporting): the shape, and whether it is a marker on a node between the ends.
+pub fn marker_shapes(local: &BezPath, st: &StrokeStyle, closed: bool) -> Vec<(BezPath, bool)> {
+    let mut out = vec![];
+    let w = st.width;
+    let place = |m: &Marker, tip: Point, dir: Vec2| -> BezPath {
+        let mut b = m.path.to_bez();
+        b.apply_affine(m.transform(tip, dir, w));
+        if m.outline {
+            // A line marker: its outline as a band as wide as half the line.
+            let thin = StrokeStyle { width: (w * 0.5).max(0.3), cap: Cap::Round, join: Join::Round, ..Default::default() };
+            if let Some(sp) = to_skia_path(&b) {
+                if let Some(p) = sp.stroke(&skia_stroke(&thin), 1.0) {
+                    return skia_to_bez(&p);
+                }
+            }
+        }
+        b
+    };
     if !closed {
-        for (start, kind) in [(true, st.start_arrow), (false, st.end_arrow)] {
-            if kind == ArrowHead::None {
+        for (start, kind, own) in [(true, st.start_arrow, &st.start_marker), (false, st.end_arrow, &st.end_marker)] {
+            let Some((tip, dir)) = end_of(local, start) else { continue };
+            match own {
+                Some(m) => out.push((place(m, tip, dir), false)),
+                None if kind != ArrowHead::None => out.push((arrow_head(kind, tip, dir, w), false)),
+                None => {}
+            }
+        }
+    }
+    if let Some(m) = &st.mid_marker {
+        for (p, dir) in inner_nodes(local, closed) {
+            out.push((place(m, p, dir), true));
+        }
+    }
+    out
+}
+
+/// The nodes between a path's ends (every node of a closed one), each with the direction the
+/// path runs through it (the mean of the ways in and out).
+pub fn inner_nodes(path: &BezPath, closed: bool) -> Vec<(Point, Vec2)> {
+    let mut out = vec![];
+    let mut sub: Vec<(Point, Vec2, Vec2)> = vec![];
+    let mut start = Point::ZERO;
+    let mut cur = Point::ZERO;
+    let mut flush = |sub: &mut Vec<(Point, Vec2, Vec2)>, was_closed: bool, out: &mut Vec<(Point, Vec2)>| {
+        let n = sub.len();
+        if n == 0 {
+            return;
+        }
+        for i in 0..n {
+            let (p, din, dout) = sub[i];
+            let is_end = i == 0 || i == n - 1;
+            if is_end && !(was_closed && closed) {
                 continue;
             }
-            if let Some((tip, dir)) = end_of(local, start) {
-                let head = arrow_head(kind, tip, dir, st.width);
-                if let Some(sp) = to_skia_path(&head) {
-                    crate::paints::fill_path_rule(target, &sp, &head, &st.paint, head.bounding_box(), a, clip, FillRule::Winding);
+            // A closed path's first node also takes the way in from its last segment.
+            let din = if i == 0 { sub[n - 1].1 } else { din };
+            let d = din + dout;
+            let d = if d.hypot() > 1e-9 { d.normalize() } else { dout };
+            out.push((p, d));
+        }
+        sub.clear();
+    };
+    let dir = |a: Point, b: Point| {
+        let d = b - a;
+        if d.hypot() > 1e-9 {
+            d.normalize()
+        } else {
+            Vec2::ZERO
+        }
+    };
+    let mut last_closed = false;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                flush(&mut sub, last_closed, &mut out);
+                last_closed = false;
+                start = p;
+                cur = p;
+                sub.push((p, Vec2::ZERO, Vec2::ZERO));
+            }
+            PathEl::LineTo(p) => {
+                let d = dir(cur, p);
+                if let Some(l) = sub.last_mut() {
+                    l.2 = d;
+                }
+                sub.push((p, d, Vec2::ZERO));
+                cur = p;
+            }
+            PathEl::QuadTo(c, p) => {
+                if let Some(l) = sub.last_mut() {
+                    l.2 = dir(cur, c);
+                }
+                sub.push((p, dir(c, p), Vec2::ZERO));
+                cur = p;
+            }
+            PathEl::CurveTo(c1, c2, p) => {
+                if let Some(l) = sub.last_mut() {
+                    l.2 = dir(cur, if c1.distance(cur) > 1e-9 { c1 } else { c2 });
+                }
+                sub.push((p, dir(if c2.distance(p) > 1e-9 { c2 } else { c1 }, p), Vec2::ZERO));
+                cur = p;
+            }
+            PathEl::ClosePath => {
+                if cur.distance(start) > 1e-9 {
+                    let d = dir(cur, start);
+                    if let Some(l) = sub.last_mut() {
+                        l.2 = d;
+                    }
+                    if let Some(f) = sub.first_mut() {
+                        f.1 = d;
+                    }
+                } else if sub.len() > 1 {
+                    // The last node is the first: its way out is the first node's.
+                    let first_out = sub[0].2;
+                    sub.pop();
+                    if let Some(l) = sub.last_mut() {
+                        let _ = l;
+                    }
+                    if let Some(f) = sub.first_mut() {
+                        f.2 = first_out;
+                    }
+                }
+                last_closed = true;
+                cur = start;
+            }
+        }
+    }
+    flush(&mut sub, last_closed, &mut out);
+    out
+}
+
+/// A path flattened into points with their distance along it (for dashing and motifs).
+struct Track {
+    pts: Vec<Point>,
+    at: Vec<f64>,
+}
+
+impl Track {
+    fn of(path: &BezPath, tol: f64) -> Vec<Track> {
+        let mut out: Vec<Track> = vec![];
+        kurbo::flatten(path.elements().iter().copied(), tol, |el| match el {
+            PathEl::MoveTo(p) => out.push(Track { pts: vec![p], at: vec![0.0] }),
+            PathEl::LineTo(p) => {
+                if let Some(t) = out.last_mut() {
+                    let last = *t.pts.last().unwrap();
+                    let d = last.distance(p);
+                    if d > 1e-9 {
+                        let s = t.at.last().unwrap() + d;
+                        t.pts.push(p);
+                        t.at.push(s);
+                    }
+                }
+            }
+            PathEl::ClosePath => {
+                if let Some(t) = out.last_mut() {
+                    let (first, last) = (t.pts[0], *t.pts.last().unwrap());
+                    let d = last.distance(first);
+                    if d > 1e-9 {
+                        let s = t.at.last().unwrap() + d;
+                        t.pts.push(first);
+                        t.at.push(s);
+                    }
+                }
+            }
+            _ => {}
+        });
+        out.retain(|t| t.pts.len() >= 2);
+        out
+    }
+    fn len(&self) -> f64 {
+        *self.at.last().unwrap_or(&0.0)
+    }
+    /// The point at distance `s` and the direction there.
+    fn point(&self, s: f64) -> (Point, Vec2) {
+        let s = s.clamp(0.0, self.len());
+        let i = match self.at.binary_search_by(|v| v.total_cmp(&s)) {
+            Ok(i) => i.min(self.pts.len() - 2),
+            Err(i) => i.saturating_sub(1).min(self.pts.len() - 2),
+        };
+        let (a, b) = (self.pts[i], self.pts[i + 1]);
+        let span = (self.at[i + 1] - self.at[i]).max(1e-12);
+        let t = (s - self.at[i]) / span;
+        let d = b - a;
+        (a + d * t, if d.hypot() > 1e-12 { d.normalize() } else { Vec2::new(1.0, 0.0) })
+    }
+    /// The stretch from `s0` to `s1` as a polyline.
+    fn piece(&self, s0: f64, s1: f64) -> BezPath {
+        let mut b = BezPath::new();
+        b.move_to(self.point(s0).0);
+        for (k, s) in self.at.iter().enumerate() {
+            if *s > s0 && *s < s1 {
+                b.line_to(self.pts[k]);
+            }
+        }
+        b.line_to(self.point(s1).0);
+        b
+    }
+}
+
+/// A path cut into its dashes (dash and gap lengths in line widths): each dash with where it
+/// starts and ends along the whole path (0..1).
+pub fn dash_pieces(path: &BezPath, pattern: &[f64], width: f64) -> Vec<(BezPath, f64, f64)> {
+    let w = width.max(0.05);
+    let lens: Vec<f64> = pattern.iter().map(|d| (d * w).max(0.1)).collect();
+    if lens.len() < 2 || lens.iter().sum::<f64>() <= 0.0 {
+        return vec![(path.clone(), 0.0, 1.0)];
+    }
+    let tracks = Track::of(path, (w * 0.05).clamp(0.02, 0.5));
+    let total: f64 = tracks.iter().map(|t| t.len()).sum::<f64>().max(1e-9);
+    let mut out = vec![];
+    let mut done = 0.0;
+    for t in &tracks {
+        let (mut s, mut k) = (0.0, 0usize);
+        let l = t.len();
+        let mut guard = 0;
+        while s < l && guard < 200_000 {
+            guard += 1;
+            let seg = lens[k % lens.len()];
+            if k % 2 == 0 {
+                let e = (s + seg).min(l);
+                // Dots (a dash of 0.01) still need a little length to show.
+                let e = if e - s < 0.05 * w { (s + 0.05 * w).min(l) } else { e };
+                if e > s {
+                    out.push((t.piece(s, e), (done + s) / total, (done + e) / total));
+                }
+            }
+            s += seg;
+            k += 1;
+        }
+        done += l;
+    }
+    out
+}
+
+/// Width points along the stretch `t0..t1` of a line, as points along that stretch alone.
+fn remap_widths(p: &[WidthPoint], t0: f64, t1: f64) -> Vec<WidthPoint> {
+    let w_at = |t: f64| -> f64 {
+        if p.is_empty() {
+            return 1.0;
+        }
+        if t <= p[0].t {
+            return p[0].w;
+        }
+        for k in 1..p.len() {
+            if t <= p[k].t {
+                let (a, b) = (p[k - 1], p[k]);
+                let f = if b.t > a.t { (t - a.t) / (b.t - a.t) } else { 0.0 };
+                let f = f * f * (3.0 - 2.0 * f);
+                return a.w + (b.w - a.w) * f;
+            }
+        }
+        p[p.len() - 1].w
+    };
+    let span = (t1 - t0).max(1e-9);
+    let mut out = vec![WidthPoint::new(0.0, w_at(t0))];
+    for q in p {
+        if q.t > t0 && q.t < t1 {
+            out.push(WidthPoint::new((q.t - t0) / span, q.w));
+        }
+    }
+    out.push(WidthPoint::new(1.0, w_at(t1)));
+    out
+}
+
+/// An outline made rough (a dry brush, charcoal): every point pushed in or out along the edge by
+/// smooth noise up to `amp`.
+fn roughen(outline: &BezPath, amp: f64, seed: u32) -> BezPath {
+    if amp <= 1e-6 {
+        return outline.clone();
+    }
+    let step = (amp * 0.7).max(0.05);
+    let mut out = BezPath::new();
+    for t in Track::of(outline, (amp * 0.2).max(0.01)) {
+        let l = t.len();
+        let n = ((l / step).ceil() as usize).clamp(3, 20_000);
+        for i in 0..=n {
+            let s = l * i as f64 / n as f64;
+            let (p, d) = t.point(s);
+            let nrm = Vec2::new(-d.y, d.x);
+            let k = (crate::paints::noise(s / (amp * 2.5), 0.0, seed) as f64 - 0.5) * 2.0 + (crate::paints::noise(s / (amp * 0.7), 3.7, seed ^ 7) as f64 - 0.5);
+            let q = p + nrm * (k * amp);
+            if i == 0 {
+                out.move_to(q);
+            } else if i < n {
+                out.line_to(q);
+            }
+        }
+        out.close_path();
+    }
+    out
+}
+
+/// Motifs along a line: copies one after another, one copy bent along it, or scattered copies;
+/// vector motifs in their own colours (or the line's), pictures as they are.
+fn draw_motifs(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, m: &Motif, a: Affine, clip: Option<&Mask>) {
+    let w = st.width.max(0.05);
+    let (mw0, mh0) = (m.w.max(1e-6), m.h.max(1e-6));
+    let h = m.size.max(0.02) * w;
+    let len_one = h * mw0 / mh0;
+    let tint = if m.tint && !st.paint.is_none() { Some(&st.paint) } else { None };
+    let draw_copy = |target: &mut Pixmap, xf: Affine| {
+        if let Some(img) = &m.image {
+            let to = a * xf * Affine::scale_non_uniform(mw0 / img.w().max(1) as f64, mh0 / img.h().max(1) as f64);
+            target.draw_pixmap(0, 0, img.0.as_ref().as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, skia_xf(to), clip);
+        }
+        crate::paints::draw_shapes(target, &m.shapes, a * xf, tint, clip);
+    };
+    let place = |p: Point, d: Vec2, scale: f64, turn: f64, across: f64| -> Affine {
+        let ang = if m.rotate { d.y.atan2(d.x) } else { 0.0 } + turn;
+        let nrm = Vec2::new(-d.y, d.x);
+        Affine::translate((p + nrm * across).to_vec2()) * Affine::rotate(ang) * Affine::scale(scale) * Affine::scale_non_uniform(len_one / mw0, h / mh0) * Affine::translate((-mw0 / 2.0, -mh0 / 2.0))
+    };
+    let mut rng = m.seed.wrapping_mul(2654435761).max(1);
+    let mut rand = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng % 10_000) as f64 / 10_000.0
+    };
+    for t in Track::of(local, (w * 0.05).clamp(0.02, 0.5)) {
+        let l = t.len();
+        match m.mode {
+            MotifMode::Stretch if m.image.is_none() => {
+                // One copy bent along the whole line: its length to the line's, its height across it.
+                for s in &m.shapes {
+                    let mut b = BezPath::new();
+                    for tr in Track::of(&s.path.to_bez(), mw0 / 600.0) {
+                        for (k, q) in tr.pts.iter().enumerate() {
+                            let (p, d) = t.point(q.x / mw0 * l);
+                            let nrm = Vec2::new(-d.y, d.x);
+                            let r = p + nrm * ((q.y - mh0 / 2.0) * h / mh0);
+                            if k == 0 {
+                                b.move_to(r);
+                            } else {
+                                b.line_to(r);
+                            }
+                        }
+                        b.close_path();
+                    }
+                    if let Some(sp) = to_skia_path(&b) {
+                        let paint = tint.unwrap_or(&s.fill);
+                        crate::paints::fill_path(target, &sp, &b, paint, b.bounding_box(), a, clip);
+                    }
+                }
+            }
+            MotifMode::Scatter => {
+                let step = (len_one * (1.0 + m.spacing)).max(len_one * 0.05).max(0.2);
+                let mut s = step / 2.0;
+                let mut guard = 0;
+                while s < l && guard < 50_000 {
+                    guard += 1;
+                    let (p, d) = t.point(s);
+                    let scale = (1.0 + (rand() - 0.5) * m.jitter.clamp(0.0, 1.0) * 1.2).max(0.1);
+                    let turn = (rand() - 0.5) * m.jitter.clamp(0.0, 1.0) * std::f64::consts::PI;
+                    let across = (rand() - 0.5) * 2.0 * m.scatter * h;
+                    draw_copy(target, place(p, d, scale, turn, across));
+                    s += step * (0.6 + rand() * 0.8);
+                }
+            }
+            _ => {
+                // Copies one after another, spaced to fill the line exactly.
+                let step = (len_one * (1.0 + m.spacing)).max(len_one * 0.05).max(0.2);
+                let n = (((l - len_one) / step).floor() as i64 + 1).max(1) as usize;
+                let n = n.min(50_000);
+                let fit = if n > 1 { (l - len_one) / (n - 1) as f64 } else { 0.0 };
+                for i in 0..n {
+                    let c = if n > 1 { len_one / 2.0 + fit * i as f64 } else { l / 2.0 };
+                    let (p, d) = t.point(c);
+                    draw_copy(target, place(p, d, 1.0, 0.0, 0.0));
                 }
             }
         }

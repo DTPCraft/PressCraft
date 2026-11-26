@@ -293,7 +293,7 @@ impl App {
                 }
                 3 => {
                     let mut outline = fx.outline.is_some();
-                    if ui.checkbox(&mut outline, RichText::new("Contorno").font(crate::theme::semibold(12.5))).changed() {
+                    if ui.checkbox(&mut outline, RichText::new("Trazado").font(crate::theme::semibold(12.5))).changed() {
                         fx.outline = if outline { Some((Rgba::WHITE, 3.0)) } else { None };
                     }
                     if let Some((c, w)) = &mut fx.outline {

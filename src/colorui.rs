@@ -60,7 +60,10 @@ pub fn set_model(ctx: &egui::Context, m: ColorModel) {
 
 fn memo(ctx: &egui::Context, c: Rgba) -> Option<ColorMemo> {
     let m: Option<ColorMemo> = ctx.data(|d| d.get_temp(memo_id()));
-    m.filter(|m| m.rgba == c)
+    m.filter(|m| m.rgba == c).or_else(|| {
+        // Any colour defined before (in this document or this session) keeps its values.
+        crate::colormgmt::defined(c).map(|d| ColorMemo { rgba: c, cmyk: d.cmyk, hsb: d.hsb, lab: d.lab })
+    })
 }
 
 /// The colour's CMYK (0..1): what was typed for it, else worked out through the document's CMYK
@@ -87,6 +90,9 @@ fn remember(ctx: &egui::Context, rgba: Rgba, cmyk: Option<[f32; 4]>, hsb: Option
         lab: lab.unwrap_or_else(|| crate::colormgmt::rgb_to_lab(rgba)),
     };
     ctx.data_mut(|d| d.insert_temp(memo_id(), m));
+    // Kept for good: the colour shows these values whenever it is chosen again (and the
+    // document saves them).
+    crate::colormgmt::define(crate::model::ColorDef { rgba: m.rgba, cmyk: m.cmyk, hsb: m.hsb, lab: m.lab });
 }
 
 /// A colour as the document in front shows it (its tracks).

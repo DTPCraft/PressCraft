@@ -429,16 +429,21 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             let fx = xf * tdata.xf.a();
             let t = skia_xf(fx);
             let rect = Rect::new(0.0, 0.0, tdata.w, tdata.h);
-            let frame_path = kurbo::Shape::to_path(&rect, 0.1);
+            // Text on a path: the frame's fill and stroke draw the path itself.
+            let (frame_path, frame_closed) = match &tdata.opts.path {
+                Some(tp) => (tp.path.to_bez(), tp.path.subs.first().is_some_and(|s| s.closed)),
+                None => (kurbo::Shape::to_path(&rect, 0.1), true),
+            };
             let frame_path = if n.vfx.warps() { n.vfx.warp_path(&frame_path, rect) } else { frame_path };
-            let rpath = to_skia_path(&frame_path).unwrap();
-            crate::paints::fill_path(target, &rpath, &frame_path, &tdata.fill, rect, fx, clip);
+            if let Some(rpath) = to_skia_path(&frame_path) {
+                crate::paints::fill_path(target, &rpath, &frame_path, &tdata.fill, rect, fx, clip);
+            }
             if n.vfx.warps() {
                 if let Some(fl) = ctx.layouts.get(&tdata.story).and_then(|l| l.frame(n.id)) {
                     crate::vfx::draw_warped_glyphs(target, fl, &n.vfx, rect, fx, clip);
                 }
                 if tdata.stroke.visible() {
-                    crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, true);
+                    crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, frame_closed);
                 }
                 return;
             }
@@ -460,7 +465,7 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 }
             }
             if tdata.stroke.visible() {
-                crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, true);
+                crate::strokes::draw(target, &frame_path, &tdata.stroke, rect, fx, clip, frame_closed);
             }
             // Lines between the columns (InDesign's column rules).
             if let Some((w, c)) = tdata.opts.col_rule.filter(|_| tdata.columns > 1) {
@@ -514,7 +519,11 @@ fn draw_outline(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
         }
         Kind::Text(t) => {
             let fx = xf * t.xf.a();
-            if let Some(p) = rect_path(t.w, t.h) {
+            let guide = match &t.opts.path {
+                Some(tp) => to_skia_path(&tp.path.to_bez()),
+                None => rect_path(t.w, t.h),
+            };
+            if let Some(p) = guide {
                 target.stroke_path(&p, &faint, &hair, skia_xf(fx), clip);
             }
             if let Some(fl) = ctx.layouts.get(&t.story).and_then(|l| l.frame(n.id)) {

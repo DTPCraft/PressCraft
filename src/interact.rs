@@ -168,11 +168,14 @@ impl App {
                 if let Some(id) = hit_text {
                     self.begin_text_edit(id, Some(pt), mods.shift);
                     self.drag = Drag::TextSelect { node: id };
-                } else if tool == Tool::FrameText {
-                    self.docs[self.active].text = None;
-                    self.drag = Drag::Create { page, tool, start: pt, node: None };
+                } else if self.type_on_outline(page, pt, tol * 1.5) {
+                    // On the edge of a shape or a line: text along it (Illustrator's and
+                    // Affinity's path text).
                 } else {
-                    self.create_art_text(page, pt);
+                    // The Text tool: dragging draws a text frame; a click (let go without moving)
+                    // makes artistic text there instead (see release).
+                    self.docs[self.active].text = None;
+                    self.drag = Drag::Create { page, tool: Tool::FrameText, start: pt, node: None };
                 }
             }
             // On the chosen object's gradient, its ends and stops are dragged; elsewhere a drag
@@ -345,6 +348,11 @@ impl App {
                 self.drag = Drag::Guide { page: gp, vertical: g.vertical, pos: g.pos, all };
                 return;
             }
+        }
+        // The chosen object's gradient shows on it: its ends turn and stretch it, its stops slide
+        // along it (drawn over the box's handles, they come first).
+        if self.docs[self.active].sel.len() == 1 && (self.press_grad_handle(pos) || self.press_fill_gizmo(pos)) {
+            return;
         }
         if self.press_handles(page, pt, pos) {
             return;
@@ -1225,6 +1233,11 @@ impl App {
                 self.hint.clear();
                 self.docs[ai].touch();
             }
+            Drag::Create { page, tool: t, start, node: None } if t == Tool::FrameText && self.tool() == Tool::ArtText => {
+                // The Text tool, clicked: artistic text where the click was.
+                self.hint.clear();
+                self.create_art_text(page, start);
+            }
             Drag::Create { page, tool: t, start, node } => {
                 self.hint.clear();
                 let id = match node {
@@ -1364,6 +1377,10 @@ impl App {
             // suavizado → cúspide (a connector counts as suavizado); the other nodes chosen with
             // it take the same type.
             Tool::Node => {
+                // A double click on a width point takes it away.
+                if self.remove_width_point_at(pos) {
+                    return;
+                }
                 if let Some((id, si, ni)) = self.node_sel {
                     let now = match self.docs[self.active].doc.get(id).map(|n| &n.kind) {
                         Some(Kind::Shape(ShapeData { geom: Geom::Path(p), .. })) => p.subs.get(si).and_then(|s| s.nodes.get(ni)).copied(),

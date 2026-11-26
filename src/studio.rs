@@ -31,6 +31,10 @@ pub const P_PROPERTIES: u8 = 30;
 pub const P_FILL: u8 = 31;
 pub const P_OUTLINE: u8 = 32;
 pub const P_PAGES: u8 = 34;
+/// Symbols: objects kept once in the document and placed as instances.
+pub const P_SYMBOLS: u8 = 35;
+/// Style: what the selection looks like (its text, fills, strokes, effects) and the styles saved.
+pub const P_STYLE: u8 = 36;
 
 pub fn panel_name(id: u8) -> (&'static str, &'static str) {
     match id {
@@ -55,8 +59,10 @@ pub fn panel_name(id: u8) -> (&'static str, &'static str) {
         P_INFO => ("Información", "info"),
         P_PROPERTIES => ("Propiedades", "properties"),
         P_FILL => ("Relleno", "paint-bucket"),
-        P_OUTLINE => ("Contorno", "outline-pen"),
+        P_OUTLINE => ("Trazado", "outline-pen"),
         P_PAGES => ("Páginas", "file-stack"),
+        P_SYMBOLS => ("Símbolos", "component"),
+        P_STYLE => ("Estilo", "shapes"),
         _ => ("Alinear", "align-center-horizontal"),
     }
 }
@@ -167,6 +173,8 @@ impl App {
             P_FILL => self.panel_fill(ui),
             P_OUTLINE => self.panel_outline(ui),
             P_PAGES => self.pages_panel(ui),
+            P_SYMBOLS => self.panel_symbols(ui),
+            P_STYLE => self.panel_style(ui),
             _ => self.panel_align(ui),
         }
     }

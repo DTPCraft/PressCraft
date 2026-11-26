@@ -68,6 +68,7 @@ impl App {
         match d {
             // Drawn by `start_window`.
             Dialog::NewDocument(_) => {}
+            Dialog::Arrowhead(ed) => close = self.dialog_arrowhead(ui, ed, escape),
             Dialog::Export(st) => {
                 close = escape;
                 crate::theme::segmented(ui, &pal, &mut st.kind, &[(ExportKind::Pdf, "PDF"), (ExportKind::Png, "PNG"), (ExportKind::Jpeg, "JPEG"), (ExportKind::Svg, "SVG")], 320.0);
@@ -119,7 +120,7 @@ impl App {
                     }
                 });
             }
-            Dialog::DocSetup { unit, dpi, w, h, facing, bleed, color, profile, scale, anchor } => {
+            Dialog::DocSetup { unit, dpi, w, h, facing, bleed, color, profile, scale, anchor, mgmt } => {
                 close = escape;
                 egui::Grid::new("docsetup").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Ancho");
@@ -152,6 +153,13 @@ impl App {
                     crate::colorui::profile_combo(ui, &pal, "ds-profile", *color, profile, 170.0);
                     ui.end_row();
                 });
+                // The profile chosen for the document's mode is that mode's working space too.
+                match *color {
+                    ColorMode::Rgb => mgmt.rgb = profile.clone(),
+                    ColorMode::Cmyk => mgmt.cmyk = profile.clone(),
+                    ColorMode::Gray => mgmt.gray = profile.clone(),
+                    _ => {}
+                }
                 // What the page's content does when its size changes (Affinity's «Escalar
                 // contenido» / «Anclar a la página»).
                 ui.add_space(10.0);
@@ -168,6 +176,40 @@ impl App {
                 } else {
                     ui.label(RichText::new("Todo lo de la página crece o se reduce con ella (los trazos y el texto conservan su tamaño).").size(11.0).color(pal.muted));
                 }
+                // Colour management (Affinity's, InDesign's, CorelDRAW's and Illustrator's colour
+                // settings): a working profile for each kind of colour and how colours convert.
+                ui.add_space(10.0);
+                if crate::theme::fold_header(ui, &pal, "ds-color-mgmt", "Gestión del color", true) {
+                    egui::Grid::new("docsetup-cm").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                        ui.label("Perfil RGB");
+                        crate::colorui::profile_combo(ui, &pal, "ds-cm-rgb", ColorMode::Rgb, &mut mgmt.rgb, 260.0);
+                        ui.end_row();
+                        ui.label("Perfil CMYK");
+                        crate::colorui::profile_combo(ui, &pal, "ds-cm-cmyk", ColorMode::Cmyk, &mut mgmt.cmyk, 260.0);
+                        ui.end_row();
+                        ui.label("Perfil de gris");
+                        crate::colorui::profile_combo(ui, &pal, "ds-cm-gray", ColorMode::Gray, &mut mgmt.gray, 260.0);
+                        ui.end_row();
+                        ui.label("Propósito");
+                        crate::theme::combo("ds-cm-intent").width(260.0).selected_text(mgmt.intent.name()).show_ui(ui, |ui| {
+                            for i in RenderIntent::ALL {
+                                ui.selectable_value(&mut mgmt.intent, i, i.name()).on_hover_text(i.hint());
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("");
+                        ui.checkbox(&mut mgmt.black_point, "Compensación de punto negro").on_hover_text("El negro más oscuro de un perfil se lleva al del otro: las sombras conservan su detalle al convertir");
+                        ui.end_row();
+                    });
+                    ui.add(egui::Label::new(RichText::new(mgmt.intent.hint()).size(11.0).color(pal.muted)).wrap());
+                }
+                // The document's own profile follows the working space of its mode.
+                match *color {
+                    ColorMode::Rgb if mgmt.rgb.is_some() => *profile = mgmt.rgb.clone(),
+                    ColorMode::Cmyk if mgmt.cmyk.is_some() => *profile = mgmt.cmyk.clone(),
+                    ColorMode::Gray if mgmt.gray.is_some() => *profile = mgmt.gray.clone(),
+                    _ => {}
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary(ui, "Cancelar") {
@@ -175,11 +217,13 @@ impl App {
                     }
                     if primary(ui, &pal, "Aplicar") {
                         let (u, r, ww, hh, f, b, c, pr, sc, (ax, ay)) = (*unit, *dpi, *w, *h, *facing, *bleed, *color, profile.clone(), *scale, *anchor);
+                        let cm = mgmt.clone();
                         self.edit("Configuración del documento", |t| {
                             t.doc.unit = u;
                             t.doc.dpi = r;
                             t.doc.facing = f;
                             t.doc.bleed = b;
+                            t.doc.color_mgmt = cm;
                             crate::actions::set_color_mode(&mut t.doc, c, pr);
                             for p in t.doc.pages.iter_mut().chain(t.doc.masters.iter_mut()) {
                                 crate::actions::resize_page_content(p, ww, hh, sc, (ax, ay));
@@ -248,7 +292,7 @@ impl App {
                     }
                     if primary(ui, &pal, "Aplicar") {
                         let (nw, nh, (ax, ay)) = (*w, *h, *anchor);
-                        self.edit("Tamaño del lienzo", |t| {
+                        self.edit("Tamaño del Lienzo", |t| {
                             let i = t.page;
                             if let Some(p) = t.pages_mut().get_mut(i) {
                                 let dx = (nw - p.w) * ax as f64 / 2.0;

@@ -291,6 +291,44 @@ pub fn import_svg(path: &Path) -> Result<(Vec<Node>, f64, f64), String> {
 // ---------------------------------------------------------------------------------------------
 // Pickers and the clipboard
 
+/// A file window being shown: the files it answers with when it closes (None: cancelled).
+pub type FileAnswer = std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<PathBuf>>>>>;
+
+/// «Abrir»: documents and pictures. On macOS the window is a sheet that leaves the app running:
+/// a window held modal inside a frame let the system hand PressCraft an event while it was busy
+/// drawing (dragging in the window, say), and the app closed.
+pub fn ask_open() -> FileAnswer {
+    #[cfg(target_os = "macos")]
+    {
+        let d = rfd::AsyncFileDialog::new()
+            .set_title("Abrir")
+            .add_filter("Documentos e imágenes", &["pdf", "presscraft", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
+            .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
+            .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
+            .add_filter("SVG", &["svg"]);
+        Box::pin(async move { d.pick_files().await.map(|v| v.into_iter().map(|h| h.path().to_path_buf()).collect()) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let r = pick_open();
+        Box::pin(std::future::ready(r))
+    }
+}
+
+/// «Colocar»: a picture or an SVG (a sheet on macOS, as «Abrir»).
+pub fn ask_place() -> FileAnswer {
+    #[cfg(target_os = "macos")]
+    {
+        let d = rfd::AsyncFileDialog::new().set_title("Colocar").add_filter("Imágenes y SVG", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"]);
+        Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let r = pick_place().map(|p| vec![p]);
+        Box::pin(std::future::ready(r))
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn pick_open() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()

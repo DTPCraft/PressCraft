@@ -106,13 +106,7 @@ impl App {
                 }
                 None => self.notify("El portapapeles no tiene ninguna imagen.", now),
             },
-            A::Open => {
-                if let Some(paths) = crate::fileio::pick_open() {
-                    for p in paths {
-                        self.open_path(&p);
-                    }
-                }
-            }
+            A::Open => self.ask_file(crate::app::FileWhat::Open { from_start: false }),
             A::OpenRecent(i) => {
                 if let Some(p) = self.settings.recent.get(i).cloned() {
                     self.open_path(&p);
@@ -386,7 +380,7 @@ impl App {
                 }
             }
             A::RotateCanvas(deg) => self.rotate_canvas(deg),
-            A::FlipCanvas(h) => self.edit("Voltear lienzo", |t| {
+            A::FlipCanvas(h) => self.edit("Voltear Lienzo", |t| {
                 let i = t.page;
                 let Some(p) = t.pages().get(i).cloned() else { return };
                 let m = if h { Affine::new([-1.0, 0.0, 0.0, 1.0, p.w, 0.0]) } else { Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, p.h]) };
@@ -513,6 +507,11 @@ impl App {
             A::TransformDialog => self.dialog = Some(Dialog::Transform { dx: 0.0, dy: 0.0, scale: 100.0, angle: 0.0 }),
             A::Boolean(op) => self.boolean(op, now),
             A::CompoundPath => self.compound(now),
+            A::MakeSymbol => self.symbol_from_selection(now),
+            A::MakePattern => self.pattern_from_selection(now),
+            A::MakeMotif => self.motif_from_selection(now),
+            A::TextOnPath => self.text_on_path(now),
+            A::TextOffPath => self.text_off_path(now),
             A::ReleaseCompound => self.release_compound(),
             A::ClipMask => self.clip_mask(now),
             A::ReleaseClip => self.release_clip(),

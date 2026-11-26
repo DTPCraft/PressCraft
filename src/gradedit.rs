@@ -28,6 +28,8 @@ pub enum GradPart {
     End,
     /// A stop between the ends (its index in the gradient).
     Stop(usize),
+    /// The whole line, grabbed at `at` (box units) with its ends where they were.
+    Line { at: [f64; 2], s0: [f64; 2], e0: [f64; 2] },
 }
 
 impl EditedFill {
@@ -158,6 +160,7 @@ impl App {
             GradPart::Start => Ok(0),
             GradPart::End => Ok(last),
             GradPart::Stop(i) => Ok(i),
+            GradPart::Line { .. } => return None,
         };
         let _ = (s, e);
         Some((ef.id, ef.extra, hit))
@@ -172,9 +175,17 @@ impl App {
 
     /// Starts dragging a gradient handle (the press of the Gradient tool on one).
     pub(crate) fn press_grad_handle(&mut self, pos: Pos2) -> bool {
-        let Some(part) = self.grad_hit(pos) else { return false };
         let Some(ef) = self.docs.get(self.active).and_then(|t| edited_fill(t, self.look_sel)) else { return false };
         let Some(page) = self.docs.get(self.active).and_then(|t| t.sel_page()) else { return false };
+        // With the Gradient tool the line itself moves the whole gradient (with the selection
+        // tool a drag there moves the object, so only the ends and stops are taken).
+        let line = || {
+            let (_, s, e, _) = self.grad_screen()?;
+            let g = ef.paint.gradient()?;
+            let (_, d) = on_line(s, e, pos);
+            (self.tool() == crate::tools::Tool::Gradient && d <= 5.0).then(|| GradPart::Line { at: ef.from_page(self.to_page(page, pos)), s0: g.start, e0: g.end })
+        };
+        let Some(part) = self.grad_hit(pos).or_else(line) else { return false };
         self.docs[self.active].snapshot("Degradado");
         self.drag = crate::tools::Drag::GradHandle { page, part, id: ef.id, extra: ef.extra };
         true
@@ -194,6 +205,11 @@ impl App {
         match part {
             GradPart::Start => g.start = q,
             GradPart::End => g.end = q,
+            GradPart::Line { at, s0, e0 } => {
+                let (dx, dy) = (q[0] - at[0], q[1] - at[1]);
+                g.start = [s0[0] + dx, s0[1] + dy];
+                g.end = [e0[0] + dx, e0[1] + dy];
+            }
             GradPart::Stop(i) => {
                 let d = e - s;
                 let t = ((p - s).dot(d) / d.hypot2().max(1e-9)).clamp(0.001, 0.999);

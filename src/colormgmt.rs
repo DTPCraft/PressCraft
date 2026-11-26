@@ -44,6 +44,21 @@ impl Lut3 {
         Some(Lut3 { n, data })
     }
 
+    /// Black point compensation: the darkest colour the table gives is taken back to black (and
+    /// everything above it in proportion), so shadows keep their detail instead of greying.
+    fn compensate_black(&mut self) {
+        let k = self.data[0];
+        let b = k[0].min(k[1]).min(k[2]);
+        if !(0.0..0.6).contains(&b) || b < 1e-4 {
+            return;
+        }
+        for c in &mut self.data {
+            for v in c.iter_mut() {
+                *v = ((*v - b) / (1.0 - b)).clamp(0.0, 1.0);
+            }
+        }
+    }
+
     /// The colour shown for an sRGB colour (0..1 each).
     pub fn map(&self, rgb: [f32; 3]) -> [f32; 3] {
         let m = (self.n - 1) as f32;
@@ -125,28 +140,50 @@ pub struct View {
     /// HDR: stops of exposure (colours above white come in below 0).
     pub exposure: f32,
     pub hdr: bool,
-    /// The CMYK profile CMYK values go through (a CMYK document's).
+    /// The CMYK profile CMYK values go through (a CMYK document's own, else its CMYK working
+    /// space).
     pub cmyk: Option<String>,
+    /// How colours are converted (the document's colour settings).
+    pub intent: crate::model::RenderIntent,
 }
 
+type LutKey = (ColorMode, String, crate::model::RenderIntent, bool);
+type CmykX = (Arc<moxcms::Transform16BitExecutor>, Arc<moxcms::Transform16BitExecutor>);
+
 thread_local! {
-    static LUTS: RefCell<HashMap<(ColorMode, String), Option<Arc<Lut3>>>> = RefCell::new(HashMap::new());
+    static LUTS: RefCell<HashMap<LutKey, Option<Arc<Lut3>>>> = RefCell::new(HashMap::new());
     static ACTIVE: RefCell<View> = RefCell::new(View::default());
     static EXPOSE: Cell<Option<f32>> = const { Cell::new(None) };
-    static CMYK_X: RefCell<HashMap<String, Option<(Arc<moxcms::Transform16BitExecutor>, Arc<moxcms::Transform16BitExecutor>)>>> = RefCell::new(HashMap::new());
+    static CMYK_X: RefCell<HashMap<(String, crate::model::RenderIntent), Option<CmykX>>> = RefCell::new(HashMap::new());
 }
 
 fn opts(intent: moxcms::RenderingIntent) -> moxcms::TransformOptions {
     moxcms::TransformOptions { rendering_intent: intent, ..Default::default() }
 }
 
+/// The document's rendering intent as moxcms names it.
+fn mox(i: crate::model::RenderIntent) -> moxcms::RenderingIntent {
+    use crate::model::RenderIntent as R;
+    match i {
+        R::RelativeColorimetric => moxcms::RenderingIntent::RelativeColorimetric,
+        R::AbsoluteColorimetric => moxcms::RenderingIntent::AbsoluteColorimetric,
+        R::Perceptual => moxcms::RenderingIntent::Perceptual,
+        R::Saturation => moxcms::RenderingIntent::Saturation,
+    }
+}
+
 /// The table a document of `mode` with `profile` shows its colours through (none when its
-/// colours show as they are: sRGB, CIE L*a*b*, HDR).
+/// colours show as they are: sRGB, CIE L*a*b*, HDR), with the default colour settings.
 pub fn lut_for(mode: ColorMode, profile: &str) -> Option<Arc<Lut3>> {
+    lut_with(mode, profile, crate::model::RenderIntent::RelativeColorimetric, true)
+}
+
+/// The same with a rendering intent and black point compensation.
+pub fn lut_with(mode: ColorMode, profile: &str, intent: crate::model::RenderIntent, bpc: bool) -> Option<Arc<Lut3>> {
     if matches!(mode, ColorMode::Lab | ColorMode::Hdr) || profile == crate::icc::SRGB {
         return None;
     }
-    let key = (mode, profile.to_string());
+    let key = (mode, profile.to_string(), intent, bpc);
     if let Some(l) = LUTS.with(|m| m.borrow().get(&key).cloned()) {
         return l;
     }
@@ -154,22 +191,29 @@ pub fn lut_for(mode: ColorMode, profile: &str) -> Option<Arc<Lut3>> {
         use moxcms::{ColorProfile, Layout, RenderingIntent};
         let doc = crate::icc::load(profile)?;
         let srgb = ColorProfile::new_srgb();
+        // Absolute colorimetric also shows the paper's tone on the screen; the others show it
+        // white.
+        let back_intent = if intent == crate::model::RenderIntent::AbsoluteColorimetric { RenderingIntent::AbsoluteColorimetric } else { RenderingIntent::RelativeColorimetric };
         match mode {
             // RGB in another space: its numbers are that space's colours, shown on an sRGB screen.
             ColorMode::Rgb => {
-                let to = doc.create_transform_16bit(Layout::Rgb, &srgb, Layout::Rgb, opts(RenderingIntent::RelativeColorimetric)).ok()?;
+                let to = doc.create_transform_16bit(Layout::Rgb, &srgb, Layout::Rgb, opts(back_intent)).ok()?;
                 Lut3::build(|s, d| to.transform(s, d).is_ok())
             }
             // CMYK and grey: what printing (or grey) makes of each colour, back on the screen.
             ColorMode::Cmyk | ColorMode::Gray => {
                 let lay = if mode == ColorMode::Cmyk { Layout::Rgba } else { Layout::Gray };
                 let ch = if mode == ColorMode::Cmyk { 4 } else { 1 };
-                let there = srgb.create_transform_16bit(Layout::Rgb, &doc, lay, opts(RenderingIntent::Perceptual)).ok()?;
-                let back = doc.create_transform_16bit(lay, &srgb, Layout::Rgb, opts(RenderingIntent::RelativeColorimetric)).ok()?;
-                Lut3::build(|s, d| {
+                let there = srgb.create_transform_16bit(Layout::Rgb, &doc, lay, opts(mox(intent))).or_else(|_| srgb.create_transform_16bit(Layout::Rgb, &doc, lay, opts(RenderingIntent::Perceptual))).ok()?;
+                let back = doc.create_transform_16bit(lay, &srgb, Layout::Rgb, opts(back_intent)).ok()?;
+                let mut lut = Lut3::build(|s, d| {
                     let mut mid = vec![0u16; s.len() / 3 * ch];
                     there.transform(s, &mut mid).is_ok() && back.transform(&mid, d).is_ok()
-                })
+                })?;
+                if bpc {
+                    lut.compensate_black();
+                }
+                Some(lut)
             }
             _ => None,
         }
@@ -182,11 +226,14 @@ pub fn lut_for(mode: ColorMode, profile: &str) -> Option<Arc<Lut3>> {
 /// How `doc` shows its colours, with the view's HDR exposure.
 pub fn view_for(doc: &Document, exposure: f32) -> View {
     let profile = doc.profile.clone().or_else(|| crate::icc::default_for(doc.color_mode));
+    let cm = &doc.color_mgmt;
     View {
-        lut: profile.as_deref().and_then(|p| lut_for(doc.color_mode, p)),
+        lut: profile.as_deref().and_then(|p| lut_with(doc.color_mode, p, cm.intent, cm.black_point)),
         exposure,
         hdr: doc.color_mode == ColorMode::Hdr,
-        cmyk: if doc.color_mode == ColorMode::Cmyk { profile } else { None },
+        // CMYK values go through the document's own CMYK profile, or its CMYK working space.
+        cmyk: if doc.color_mode == ColorMode::Cmyk { profile } else { cm.cmyk.clone() },
+        intent: cm.intent,
     }
 }
 
@@ -249,8 +296,10 @@ pub fn proof_pixmap(v: &View, pm: &mut tiny_skia::Pixmap) {
     }
 }
 
-fn cmyk_transforms(profile: &str) -> Option<(Arc<moxcms::Transform16BitExecutor>, Arc<moxcms::Transform16BitExecutor>)> {
-    if let Some(t) = CMYK_X.with(|m| m.borrow().get(profile).cloned()) {
+fn cmyk_transforms(profile: &str) -> Option<CmykX> {
+    let intent = ACTIVE.with(|a| a.borrow().intent);
+    let key = (profile.to_string(), intent);
+    if let Some(t) = CMYK_X.with(|m| m.borrow().get(&key).cloned()) {
         return t;
     }
     let t = (|| {
@@ -258,10 +307,12 @@ fn cmyk_transforms(profile: &str) -> Option<(Arc<moxcms::Transform16BitExecutor>
         let doc = crate::icc::load(profile)?;
         let srgb = ColorProfile::new_srgb();
         let to_rgb = doc.create_transform_16bit(Layout::Rgba, &srgb, Layout::Rgb, opts(RenderingIntent::RelativeColorimetric)).ok()?;
-        let to_cmyk = srgb.create_transform_16bit(Layout::Rgb, &doc, Layout::Rgba, opts(RenderingIntent::Perceptual)).ok()?;
+        // RGB → CMYK with the document's rendering intent (Perceptual when the profile has none
+        // for it).
+        let to_cmyk = srgb.create_transform_16bit(Layout::Rgb, &doc, Layout::Rgba, opts(mox(intent))).or_else(|_| srgb.create_transform_16bit(Layout::Rgb, &doc, Layout::Rgba, opts(RenderingIntent::Perceptual))).ok()?;
         Some((to_rgb, to_cmyk))
     })();
-    CMYK_X.with(|m| m.borrow_mut().insert(profile.to_string(), t.clone()));
+    CMYK_X.with(|m| m.borrow_mut().insert(key, t.clone()));
     t
 }
 
@@ -279,9 +330,50 @@ pub fn cmyk_to_rgb(v: [f32; 4]) -> Rgba {
     Rgba::from_cmyk(v)
 }
 
-/// The CMYK values (0..1) of a colour with the active document's CMYK profile (or the simple
-/// formula without one).
+thread_local! {
+    /// Colours with the values they were defined with (the document in front's, and those typed
+    /// since), by their RGB.
+    static DEFS: RefCell<HashMap<[u32; 3], crate::model::ColorDef>> = RefCell::new(HashMap::new());
+    /// Colours defined since the app last took them into the document.
+    static NEW_DEFS: RefCell<Vec<crate::model::ColorDef>> = const { RefCell::new(vec![]) };
+}
+
+fn def_key(c: Rgba) -> [u32; 3] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()]
+}
+
+/// The values a colour was defined with, when it was (CMYK typed stays exactly what was typed).
+pub fn defined(c: Rgba) -> Option<crate::model::ColorDef> {
+    DEFS.with(|d| d.borrow().get(&def_key(c)).copied())
+}
+
+/// Remembers how a colour was defined (and hands it to the document in front).
+pub fn define(d: crate::model::ColorDef) {
+    DEFS.with(|m| m.borrow_mut().insert(def_key(d.rgba), d));
+    NEW_DEFS.with(|n| n.borrow_mut().push(d));
+}
+
+/// The colours defined since the last call (the app keeps them in the document).
+pub fn take_new_defs() -> Vec<crate::model::ColorDef> {
+    NEW_DEFS.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
+/// Makes a document's defined colours known (those already known stay).
+pub fn load_defs(defs: &[crate::model::ColorDef]) {
+    DEFS.with(|m| {
+        let mut m = m.borrow_mut();
+        for d in defs {
+            m.entry(def_key(d.rgba)).or_insert(*d);
+        }
+    });
+}
+
+/// The CMYK values (0..1) of a colour: those it was defined with, else worked out with the active
+/// document's CMYK profile (or the simple formula without one).
 pub fn rgb_to_cmyk(c: Rgba) -> [f32; 4] {
+    if let Some(d) = defined(c) {
+        return d.cmyk;
+    }
     let profile = ACTIVE.with(|a| a.borrow().cmyk.clone());
     if let Some((_, to_cmyk)) = profile.as_deref().and_then(cmyk_transforms) {
         let src = [c.r, c.g, c.b].map(|x| (x.clamp(0.0, 1.0) * 65535.0).round() as u16);

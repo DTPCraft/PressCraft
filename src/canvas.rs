@@ -275,7 +275,12 @@ impl App {
         }
         resp.context_menu(|ui| self.canvas_menu(ui));
 
-        // Draw the document.
+        // Draw the document, its text recomposed with this frame's typing and dragging (frames
+        // redraw as they change, not a frame later).
+        {
+            let fonts = &self.fonts;
+            self.docs[ai].relayout(fonts);
+        }
         let ppp = ui.ctx().pixels_per_point();
         let tab = &self.docs[ai];
         // Page shadows on the pasteboard.
@@ -359,14 +364,24 @@ impl App {
         self.overlays(ui, &painter, view);
         // Trace: the trace over its picture (before and after, the trace, or its curves).
         self.trace_overlay(ui, &painter, view);
-        // The chosen object's gradient with the Gradient tool: its line, ends and stops.
-        if self.tool() == Tool::Gradient && !matches!(self.drag, Drag::GradientDrag { .. }) {
+        // The chosen object's gradient with the Gradient tool, and with the selection tool when
+        // one object is chosen: its line, ends and stops.
+        let grad_on_move = self.tool() == Tool::Move && self.docs[ai].sel.len() == 1 && matches!(self.drag, Drag::None | Drag::GradHandle { .. });
+        if (self.tool() == Tool::Gradient && !matches!(self.drag, Drag::GradientDrag { .. })) || grad_on_move {
             let hover = ui.ctx().input(|i| i.pointer.hover_pos());
             self.paint_grad_handles(&painter, hover);
+        }
+        // A pattern, texture, dots or procedural fill: one tile with its move, size and turn
+        // handles.
+        {
+            let hover = ui.ctx().input(|i| i.pointer.hover_pos());
+            self.paint_fill_gizmo(&painter, hover);
         }
         // A colour, fill, stroke, effects or style carried from a panel: the object it would
         // change, and the change when it's let go.
         self.canvas_drop(ui, &resp, &painter);
+        // While typing in a text frame: its tab ruler on the frame's top edge.
+        self.tab_ruler(ui.ctx(), view);
         if rulers {
             self.rulers(ui, full, view);
         }
@@ -927,38 +942,42 @@ impl App {
         if let Some(te) = &tab.text {
             // Let the system's input method (accents, ñ, dead keys, emoji) work at the caret.
             if let Some(l) = tab.layouts.get(&te.story) {
-                if let Some((fid, x, top, bottom)) = l.caret(te.caret.0, te.caret.1) {
+                if let Some((fid, c0, c1)) = l.caret_line(te.caret.0, te.caret.1) {
                     if let (Some(Node { kind: Kind::Text(t), .. }), Some(page)) = (tab.doc.get(fid), tab.page_of(fid)) {
                         let a = xf_to_screen(tab, view, page) * t.xf.a();
-                        let (p0, p1) = (pt(a * Point::new(x, top)), pt(a * Point::new(x, bottom)));
+                        let (p0, p1) = (pt(a * c0), pt(a * c1));
                         let cursor_rect = Rect::from_two_pos(p0, p1).expand2(Vec2::new(1.0, 0.0));
                         ui.ctx().output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: egui::IMEPurpose::Normal, rect: cursor_rect.expand(40.0), cursor_rect, should_interrupt_composition: false }));
                     }
                 }
             }
             if let Some(l) = tab.layouts.get(&te.story) {
-                for (fid, r) in l.selection_rects(te.caret, te.anchor) {
+                for (fid, q) in l.selection_quads(te.caret, te.anchor) {
                     if let (Some(Node { kind: Kind::Text(t), .. }), Some(page)) = (tab.doc.get(fid), tab.page_of(fid)) {
                         let a = xf_to_screen(tab, view, page) * t.xf.a();
-                        painter.add(Shape::convex_polygon(quad(a, r), sel_c.gamma_multiply(0.35), Stroke::NONE));
+                        painter.add(Shape::convex_polygon(q.iter().map(|p| pt(a * *p)).collect(), sel_c.gamma_multiply(0.35), Stroke::NONE));
                     }
                 }
                 if (now * 1.6).fract() < 0.6 || te.has_sel() {
-                    if let Some((fid, x, top, bottom)) = l.caret(te.caret.0, te.caret.1) {
+                    if let Some((fid, c0, c1)) = l.caret_line(te.caret.0, te.caret.1) {
                         if let (Some(Node { kind: Kind::Text(t), .. }), Some(page)) = (tab.doc.get(fid), tab.page_of(fid)) {
                             let a = xf_to_screen(tab, view, page) * t.xf.a();
-                            painter.line_segment([pt(a * Point::new(x, top)), pt(a * Point::new(x, bottom))], Stroke::new(1.5, if pal.dark { Color32::from_rgb(0x30, 0x30, 0x30) } else { Color32::BLACK }));
+                            painter.line_segment([pt(a * c0), pt(a * c1)], Stroke::new(1.5, if pal.dark { Color32::from_rgb(0x30, 0x30, 0x30) } else { Color32::BLACK }));
                         }
                     }
                 }
                 // The frame being edited.
                 if let (Some(Node { kind: Kind::Text(t), .. }), Some(page)) = (tab.doc.get(te.node), tab.page_of(te.node)) {
-                    let a = xf_to_screen(tab, view, page) * t.xf.a();
-                    painter.add(Shape::closed_line(quad(a, kurbo::Rect::new(0.0, 0.0, t.w, t.h)), Stroke::new(1.0, sel_c.gamma_multiply(0.7))));
+                    if t.opts.path.is_none() {
+                        let a = xf_to_screen(tab, view, page) * t.xf.a();
+                        painter.add(Shape::closed_line(quad(a, kurbo::Rect::new(0.0, 0.0, t.w, t.h)), Stroke::new(1.0, sel_c.gamma_multiply(0.7))));
+                    }
                 }
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
         }
+        // Text on a path: its path and the brackets that move it along.
+        self.path_text_overlay(painter, view, sel_c);
         // Brush cursor.
         if crate::tools::is_pixel_brush(tool) {
             if let Some(hp) = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| view.contains(*p)) {
@@ -1101,7 +1120,7 @@ impl App {
             }
         }
         let here = self.docs[self.active].pages().get(page).and_then(|p| p.origin).map(|(x, y)| Point::new(x, y));
-        let rc = rc.on_hover_text("Punto cero de las reglas: arrástralo a cualquier sitio de la página o de la mesa de trabajo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todas las páginas.");
+        let rc = rc.on_hover_text("Punto cero de las reglas: arrástralo a cualquier sitio de la página o del Lienzo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todas las páginas.");
         rc.context_menu(|ui| {
             if ui.button("Devolver el punto cero a la esquina").clicked() {
                 zero_act = Some((None, false));

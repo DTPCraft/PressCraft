@@ -310,9 +310,14 @@ impl App {
         });
     }
 
-    pub fn place(&mut self, now: f64) {
-        let Some(path) = crate::fileio::pick_place() else { return };
+    pub fn place(&mut self, _now: f64) {
         let page = self.tab().map(|t| t.page).unwrap_or(0);
+        self.ask_file(crate::app::FileWhat::Place { page });
+    }
+
+    /// Places the file chosen in «Colocar» on page `page`.
+    pub fn place_path(&mut self, path: &std::path::Path, page: usize, now: f64) {
+        let path = path.to_path_buf();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if ext == "svg" {
             match crate::fileio::import_svg(&path) {

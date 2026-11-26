@@ -194,7 +194,7 @@ fn insert_items() -> Vec<MItem> {
 fn image_items() -> Vec<MItem> {
     vec![
         a("Tamaño de imagen…", Action::ImageSize, Some("Alt+Cmd+I")),
-        a("Tamaño del lienzo…", Action::CanvasSize, Some("Alt+Cmd+C")),
+        a("Tamaño del Lienzo…", Action::CanvasSize, Some("Alt+Cmd+C")),
         a("Configuración del documento…", Action::DocSetup, Some("Alt+Cmd+P")),
         S(),
         sub("Rotar", vec![a("90° a la izquierda", Action::RotateCanvas(-90), None), a("90° a la derecha", Action::RotateCanvas(90), None), a("180°", Action::RotateCanvas(180), None)]),
@@ -363,6 +363,22 @@ impl App {
             (Some("traceresult"), 40) => self.trace.view = crate::traceui::TraceView::Result,
             (Some("traceapply"), 120) => self.trace_apply(ctx.input(|i| i.time)),
             (Some("traceapply"), 200) => self.set_persona(Persona::Vector),
+            // Trace: a picture placed while tracing (as «Colocar» does, without its window).
+            (Some("traceplace"), 60) => {
+                let page = self.tab().map(|t| t.page).unwrap_or(0);
+                self.add_picture(page, crate::raster::landscape(2400, 1600, true), None, "Colocada.png");
+            }
+            // Text along a circle, a wave and the inside of a circle, its options in Estilo.
+            (Some("textpath"), 60) => self.test_path_texts(),
+            (Some("textpath"), 70) => self.open_palette(crate::studio::P_STYLE),
+            // Typing in a text frame: the tab ruler on its top edge.
+            (Some("tabruler"), 60) => self.test_tab_ruler(),
+            // The handles of a pattern fill and of a gradient with the selection tool.
+            (Some("fillgizmo"), 60) => self.test_fill_handles(false),
+            (Some("gradmove"), 60) => self.test_fill_handles(true),
+            // A line with arrowheads and node markers: the arrowhead editor, or Estilo.
+            (Some("arrowedit"), 60) => self.test_arrow_line(true),
+            (Some("strokepanel"), 60) => self.test_arrow_line(false),
             (Some("tabs"), 150) => act = Some(Action::Sample),
             (Some("forms"), 150) => self.set_tool(Tool::Shape(ShapeKind::Sun)),
             (Some("hideui"), 200) => act = Some(Action::ToggleHideUi),
@@ -515,7 +531,7 @@ impl App {
             }
             let items = insert_items();
             egui::Popup::menu(&insert).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
-            let image = cap_button(ui, &pal, rm, "image", "image", "Imagen: tamaño, lienzo, rotar y voltear", true);
+            let image = cap_button(ui, &pal, rm, "image", "image", "Imagen: tamaño, Lienzo, rotar y voltear", true);
             let items = image_items();
             egui::Popup::menu(&image).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
             if cap_button(ui, &pal, rp, "print", "printer", "Imprimir (⌘P)", false).clicked() {

@@ -374,13 +374,8 @@ impl App {
             self.set_persona(mode);
         }
         if open_dialog {
-            if let Some(paths) = crate::fileio::pick_open() {
-                let mut ok = false;
-                for p in paths {
-                    ok |= self.open_path(&p);
-                }
-                close |= ok;
-            }
+            // The files arrive when the window closes (app.rs); the start window closes then.
+            self.ask_file(crate::app::FileWhat::Open { from_start: true });
         }
         if let Some(p) = open_recent {
             close |= self.open_path(&p);
@@ -475,7 +470,7 @@ impl App {
                     ui.end_row();
                 }
                 Persona::Vector | Persona::Trace => {
-                    ui.label("Mesas de trabajo");
+                    ui.label("Lienzos");
                     ui.add(egui::DragValue::new(&mut st.pages).range(1..=99));
                     ui.end_row();
                     ui.label("Sangrado");

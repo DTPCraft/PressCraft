@@ -113,6 +113,10 @@ pub fn new_document(nd: &NewDoc) -> Document {
         look: GuideLook::default(),
         library: StrokeLibrary::default(),
         profile: nd.profile.clone().filter(|p| crate::icc::suits(p, nd.color)).or_else(|| crate::icc::default_for(nd.color)),
+        color_defs: vec![],
+        color_mgmt: ColorSettings::default(),
+        styles: vec![],
+        symbols: vec![],
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();
@@ -126,7 +130,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
     }
     for i in 0..nd.pages.max(1) {
         let id = doc.new_id();
-        let name = if nd.kind == DocKind::Layout { format!("{}", i + 1) } else { format!("Mesa de trabajo {}", i + 1) };
+        let name = if nd.kind == DocKind::Layout { format!("{}", i + 1) } else { format!("Lienzo {}", i + 1) };
         let mut p = Page::new(id, &name, nd.w, nd.h);
         p.margins = [nd.margins; 4];
         p.columns = nd.columns;

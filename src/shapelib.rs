@@ -148,7 +148,7 @@ impl App {
         let count = self.settings.shape_libs[li].shapes.len();
         let name = if first_name.is_empty() || first_name.starts_with("Capa") { format!("Forma {}", count + 1) } else { first_name };
         let Some(shape) = user_shape(&name, &path) else {
-            self.notify("Elige una o más formas en el lienzo para guardarlas en una biblioteca.", now);
+            self.notify("Elige una o más formas en el Lienzo para guardarlas en una biblioteca.", now);
             return;
         };
         self.settings.shape_libs[li].shapes.push(shape);

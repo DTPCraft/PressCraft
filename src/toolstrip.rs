@@ -66,7 +66,7 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Star => "Estrellas de puntas y radio ajustables",
         Tool::Shape(k) => shape_about(k),
         Tool::Line => "Líneas rectas; con Mayús, cada 45°",
-        Tool::ArtText => "Texto suelto que se escala como un objeto",
+        Tool::ArtText => "Clic: texto artístico. Arrastre: marco de texto",
         Tool::FrameText => "Marcos de texto con columnas enlazables",
         Tool::Gradient => "Degradados lineales, radiales y cónicos",
         Tool::Fill => "Rellena el objeto con el color actual",
@@ -98,7 +98,7 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Connector(ConnStyle::Curved) => "Conector curvo que sigue a los objetos",
         Tool::Calligraphic => "Trazo de plumilla, grueso según el ángulo",
         Tool::Mesh => "Relleno de malla con un color por nodo",
-        Tool::Outline => "Grosor, estilo, puntas y flechas del contorno",
+        Tool::Outline => "Grosor, estilo, puntas y flechas del trazado",
         Tool::Transparency => "Transparencia uniforme o degradada",
         Tool::Shadow => "Sombra paralela que se arrastra",
         Tool::Extrude => "Extrusión en tres dimensiones",
@@ -324,7 +324,7 @@ impl App {
             }
             // The front chip takes the click where they overlap.
             for (r, is_fill) in if fill_front { [(a, true), (b, false)] } else { [(b, false), (a, true)] } {
-                let resp = ui.interact(r, ui.id().with(("strip-chip", is_fill)), Sense::click()).on_hover_text(if is_fill { "Relleno: clic para editarlo" } else { "Contorno: clic para editarlo" });
+                let resp = ui.interact(r, ui.id().with(("strip-chip", is_fill)), Sense::click()).on_hover_text(if is_fill { "Relleno: clic para editarlo" } else { "Trazado: clic para editarlo" });
                 if resp.clicked() {
                     self.color_target = if is_fill { ColorTarget::Fill } else { ColorTarget::Stroke };
                     self.open_palette(crate::studio::P_COLOR);
@@ -333,7 +333,7 @@ impl App {
         }
         // Swap, and none (or the default colours in Pixel).
         let (sr, nr) = (small(-10.0), small(10.0));
-        for (r, icon, tip) in [(sr, "arrow-right-left", if pixel { "Intercambiar los colores (X)" } else { "Intercambiar relleno y contorno" }), (nr, if pixel { "contrast" } else { "paint-none" }, if pixel { "Negro y blanco (D)" } else { "Ninguno para el que está delante" })] {
+        for (r, icon, tip) in [(sr, "arrow-right-left", if pixel { "Intercambiar los colores (X)" } else { "Intercambiar relleno y trazado" }), (nr, if pixel { "contrast" } else { "paint-none" }, if pixel { "Negro y blanco (D)" } else { "Ninguno para el que está delante" })] {
             let resp = ui.interact(r, ui.id().with(("strip-small", icon)), Sense::click()).on_hover_text(tip);
             if resp.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);

@@ -379,6 +379,36 @@ impl DocTab {
                 }
             }
         }
+        // Text on a path: its box holds the path and its letters, with its own corner at the
+        // box's (the path moves inside it, so nothing moves on the page).
+        let boxes: Vec<(u64, u64, kurbo::Rect)> = self.layouts.iter().flat_map(|(sid, l)| l.frames.iter().filter_map(move |f| f.warp.as_ref().map(|w| (*sid, f.node, w.bounds)))).collect();
+        let mut again: Vec<u64> = vec![];
+        for (sid, node, b) in boxes {
+            let Some(Kind::Text(t)) = self.doc.get_mut(node).map(|n| &mut n.kind) else { continue };
+            let Some(tp) = t.opts.path.as_mut() else { continue };
+            if b.x0.abs() > 0.01 || b.y0.abs() > 0.01 {
+                for s in &mut tp.path.subs {
+                    for p in &mut s.nodes {
+                        for c in [&mut p.p, &mut p.cin, &mut p.cout] {
+                            c[0] -= b.x0;
+                            c[1] -= b.y0;
+                        }
+                    }
+                }
+                t.xf.set(t.xf.a() * kurbo::Affine::translate((b.x0, b.y0)));
+                if !again.contains(&sid) {
+                    again.push(sid);
+                }
+            }
+            t.w = b.width().max(4.0);
+            t.h = b.height().max(4.0);
+        }
+        for sid in again {
+            if let Some(s) = self.doc.story(sid) {
+                let l = crate::text::layout_story(&self.doc, fonts, s);
+                self.layouts.insert(sid, l);
+            }
+        }
         self.layout_rev = self.rev;
     }
     pub fn title(&self) -> String {
@@ -610,6 +640,15 @@ impl Settings {
     }
 }
 
+/// What a file window's answer is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileWhat {
+    /// Open documents (from the start window: it closes once one opens).
+    Open { from_start: bool },
+    /// Place a picture or SVG on a page.
+    Place { page: usize },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ColorTarget {
     Fill,
@@ -625,6 +664,8 @@ pub struct App {
     pub tools: [Tool; 4],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
+    /// A file window open (Abrir, Colocar) and what its answer is for.
+    pub file_ask: Option<(crate::fileio::FileAnswer, FileWhat)>,
     pub fill: Paint,
     pub stroke: StrokeStyle,
     pub color_target: ColorTarget,
@@ -712,6 +753,10 @@ pub struct App {
     /// The palette sprung open from the Tools sidebar, and since when the pointer is off it.
     pub spring: Option<u8>,
     pub spring_left: Option<f64>,
+    /// The springing palette was chosen with a click: it stays open until closed.
+    pub spring_sticky: bool,
+    /// The Símbolos palette's pictures, by symbol (with what they were drawn from).
+    pub sym_thumbs: HashMap<u64, (u64, egui::TextureHandle)>,
     pub rail_hover: Option<(u8, f64)>,
     pub rail_rect: Rect,
     pub dock_focus: Option<u8>,
@@ -750,6 +795,7 @@ impl App {
             },
             tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace],
             trace: crate::traceui::TraceState::default(),
+            file_ask: None,
             fill: Paint::Solid(Rgba::hex(0x7B5CFF)),
             stroke: StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0),
             color_target: ColorTarget::Fill,
@@ -818,6 +864,8 @@ impl App {
             table_cell: None,
             spring: None,
             spring_left: None,
+            spring_sticky: false,
+            sym_thumbs: HashMap::new(),
             rail_hover: None,
             rail_rect: Rect::NOTHING,
             dock_focus: None,
@@ -952,6 +1000,48 @@ impl App {
             tab.touch();
         }
     }
+    /// Shows a file window (one at a time); its answer is used in `poll_file_ask`.
+    pub fn ask_file(&mut self, what: FileWhat) {
+        if self.file_ask.is_some() {
+            return;
+        }
+        let fut = match what {
+            FileWhat::Open { .. } => crate::fileio::ask_open(),
+            FileWhat::Place { .. } => crate::fileio::ask_place(),
+        };
+        self.file_ask = Some((fut, what));
+    }
+
+    /// The file window's answer, once it closes.
+    fn poll_file_ask(&mut self, ctx: &egui::Context, now: f64) {
+        let Some((fut, what)) = self.file_ask.as_mut() else { return };
+        let what = *what;
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match fut.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(answer) => {
+                self.file_ask = None;
+                let Some(paths) = answer else { return };
+                match what {
+                    FileWhat::Open { from_start } => {
+                        let mut ok = false;
+                        for p in paths {
+                            ok |= self.open_path(&p);
+                        }
+                        if ok && from_start {
+                            self.dialog = None;
+                        }
+                    }
+                    FileWhat::Place { page } => {
+                        if let Some(p) = paths.first() {
+                            self.place_path(p, page, now);
+                        }
+                    }
+                }
+            }
+            std::task::Poll::Pending => ctx.request_repaint_after(std::time::Duration::from_millis(120)),
+        }
+    }
+
     pub fn notify(&mut self, msg: impl Into<String>, now: f64) {
         self.notice = Some((msg.into(), now + 4.0));
     }
@@ -1063,6 +1153,23 @@ impl eframe::App for App {
         // How the document in front shows its colours (its mode and profile, an HDR view's
         // exposure): the colour chips, the editor and the CMYK conversions follow it.
         crate::colormgmt::set_active(self.tab().map(|t| crate::colormgmt::view_for(&t.doc, t.exposure)).unwrap_or_default());
+        // Colours defined in the colour editor (typed in CMYK, HSB or LAB) are kept in the
+        // document in front exactly as typed, and its own ones are known again when it opens.
+        {
+            let defs = crate::colormgmt::take_new_defs();
+            if let Some(t) = self.docs.get_mut(self.active) {
+                for d in defs {
+                    let key = |c: Rgba| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()];
+                    t.doc.color_defs.retain(|x| key(x.rgba) != key(d.rgba));
+                    t.doc.color_defs.push(d);
+                }
+                let n = t.doc.color_defs.len();
+                if n > 600 {
+                    t.doc.color_defs.drain(0..n - 600);
+                }
+                crate::colormgmt::load_defs(&t.doc.color_defs);
+            }
+        }
         // The scripted session reports what was typed into its text frame (keys, then dead keys
         // composed through the input method), so the checks can read it.
         if self.frame_no == 89 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("1") {
@@ -1079,6 +1186,12 @@ impl eframe::App for App {
         // Trace: the picture to trace, the trace being made in the background and the finished
         // one shown over the picture.
         self.trace_step(&ctx);
+        // A file window's answer (it doesn't stop the app while it is open).
+        self.poll_file_ask(&ctx, now);
+        // A change made after the canvas was drawn (a panel below it) shows at once.
+        if self.tab().is_some_and(|t| t.layout_rev != t.rev) {
+            ctx.request_repaint();
+        }
         // PRESSCRAFT_TEST=flyoutall: the shapes list opens on «Todas».
         if self.frame_no == 15 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("flyoutall") {
             ctx.data_mut(|d| d.insert_temp::<Option<usize>>(egui::Id::new("forms-flyout"), None));

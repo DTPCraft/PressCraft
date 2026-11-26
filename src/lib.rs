@@ -11,6 +11,7 @@
 //! icon at every size the installers need (packaging/).
 
 mod actions;
+mod arrowedit;
 mod app;
 mod booleans;
 mod colormgmt;
@@ -23,6 +24,7 @@ mod dialogs_ui;
 mod dialogs_ui2;
 mod export;
 mod fileio;
+mod fillgizmo;
 mod gradedit;
 mod forms;
 mod filters;
@@ -50,12 +52,16 @@ mod selftest;
 mod sidebar;
 mod start;
 mod strokes;
+mod strokeui;
 mod studio;
 mod studio2;
+mod styles;
 mod tables;
+mod tabruler;
 mod text;
 mod textedit;
 mod textpanels;
+mod textpath;
 mod shapes2;
 mod shapelib;
 mod theme;

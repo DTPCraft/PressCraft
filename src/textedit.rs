@@ -424,7 +424,7 @@ impl App {
     }
 
     /// The paragraphs (story, indices) the paragraph commands work on.
-    fn target_paras(&self) -> Vec<(u64, Vec<usize>)> {
+    pub(crate) fn target_paras(&self) -> Vec<(u64, Vec<usize>)> {
         let Some(tab) = self.tab() else { return vec![] };
         if let Some(te) = &tab.text {
             let (a, b) = te.range();

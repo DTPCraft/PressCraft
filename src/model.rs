@@ -167,6 +167,10 @@ pub enum Paint {
     Mesh(Mesh),
     Pattern(PatternFill),
     Texture(TextureFill),
+    /// Dots on a grid, plain or fading (a halftone).
+    Dots(DotsFill),
+    /// A pattern computed from settings, coloured by a gradient.
+    Procedural(ProcFill),
 }
 
 impl Paint {
@@ -182,6 +186,8 @@ impl Paint {
             Paint::Mesh(m) => m.colors.first().copied(),
             Paint::Pattern(p) => Some(p.fg),
             Paint::Texture(t) => Some(t.a),
+            Paint::Dots(d) => Some(d.fg),
+            Paint::Procedural(p) => p.colors.stops.first().map(|s| s.1),
         }
     }
     /// The gradient of any gradient fill.
@@ -231,6 +237,36 @@ impl Paint {
                 }
             }
             Paint::Texture(t) => t.a.lerp(t.b, (((u * 9.0).sin() * (v * 7.0).cos() + 1.0) / 2.0) as f32),
+            Paint::Dots(d) => {
+                let (fu, fv) = ((u * 6.0).fract() - 0.5, (v * 6.0).fract() - 0.5);
+                if (fu * fu + fv * fv).sqrt() < 0.3 {
+                    d.fg
+                } else {
+                    d.bg
+                }
+            }
+            Paint::Procedural(p) => p.colors.color_at((((u * 7.0).sin() * (v * 5.0).cos() + 1.0) / 2.0) as f32),
+        }
+    }
+    /// Where a pattern, texture, dot or procedural fill starts (moved on the canvas).
+    pub fn offset_mut(&mut self) -> Option<&mut [f64; 2]> {
+        match self {
+            Paint::Pattern(p) => Some(&mut p.offset),
+            Paint::Texture(t) => Some(&mut t.offset),
+            Paint::Dots(d) => Some(&mut d.offset),
+            Paint::Procedural(p) => Some(&mut p.offset),
+            _ => None,
+        }
+    }
+    /// The size (points) and turn (degrees, when it has one) of a pattern-like fill, for its
+    /// handles on the canvas.
+    pub fn tile_mut(&mut self) -> Option<(&mut f64, Option<&mut f64>)> {
+        match self {
+            Paint::Pattern(p) => Some((&mut p.scale, Some(&mut p.angle))),
+            Paint::Dots(d) => Some((&mut d.spacing, Some(&mut d.angle))),
+            Paint::Procedural(p) => Some((&mut p.scale, Some(&mut p.angle))),
+            Paint::Texture(t) => Some((&mut t.scale, None)),
+            _ => None,
         }
     }
 }
@@ -277,6 +313,20 @@ pub struct StrokeStyle {
     /// Variable width: its control points along the line, as many as wanted.
     #[serde(default)]
     pub widths: Vec<WidthPoint>,
+    /// Markers of its own (the arrowhead editor's) at the start and end, over the built-in
+    /// arrowheads, and on every node between them (Inkscape's mid markers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_marker: Option<Marker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_marker: Option<Marker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_marker: Option<Marker>,
+    /// A rough, dry-brush edge (0: smooth; 1: very rough).
+    #[serde(default)]
+    pub rough: f64,
+    /// Motifs along the line (art, pattern and scatter brushes), vector or pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motif: Option<Motif>,
 }
 
 /// A control point of a variable-width line: where along it (0 its start, 1 its end) and how
@@ -348,16 +398,25 @@ pub struct BrushPreset {
     pub cap: Cap,
     pub join: Join,
     pub dash: Vec<f64>,
+    #[serde(default)]
+    pub rough: f64,
+    #[serde(default)]
+    pub motif: Option<Motif>,
+    #[serde(default)]
+    pub mid_marker: Option<Marker>,
 }
 
 impl BrushPreset {
+    fn plain(name: &str, widths: Vec<WidthPoint>, nib: Option<Nib>, dash: Vec<f64>) -> BrushPreset {
+        BrushPreset { name: name.into(), widths, nib, cap: Cap::Round, join: Join::Round, dash, rough: 0.0, motif: None, mid_marker: None }
+    }
     /// This brush on a line style (colour and width kept).
     pub fn apply(&self, st: &StrokeStyle) -> StrokeStyle {
-        StrokeStyle { widths: self.widths.clone(), profile: None, nib: self.nib, cap: self.cap, join: self.join, dash: self.dash.clone(), ..st.clone() }
+        StrokeStyle { widths: self.widths.clone(), profile: None, nib: self.nib, cap: self.cap, join: self.join, dash: self.dash.clone(), rough: self.rough, motif: self.motif.clone(), mid_marker: self.mid_marker.clone(), ..st.clone() }
     }
     /// A brush made from a line style.
     pub fn from_stroke(name: &str, st: &StrokeStyle) -> BrushPreset {
-        BrushPreset { name: name.into(), widths: st.width_points().unwrap_or_default(), nib: st.nib, cap: st.cap, join: st.join, dash: st.dash.clone() }
+        BrushPreset { name: name.into(), widths: st.width_points().unwrap_or_default(), nib: st.nib, cap: st.cap, join: st.join, dash: st.dash.clone(), rough: st.rough, motif: st.motif.clone(), mid_marker: st.mid_marker.clone() }
     }
 }
 
@@ -368,6 +427,12 @@ pub struct StrokeLibrary {
     pub dashes: Vec<NamedDash>,
     pub profiles: Vec<NamedProfile>,
     pub brushes: Vec<BrushPreset>,
+    /// Pattern tiles made from objects.
+    pub patterns: Vec<PatternTile>,
+    /// Arrowheads made in the arrowhead editor.
+    pub arrows: Vec<Marker>,
+    /// Motifs made from objects, for lines.
+    pub motifs: Vec<Motif>,
 }
 
 /// The built-in dash patterns (dashes and gaps in line widths; 0.01 draws a dot with round ends).
@@ -395,18 +460,42 @@ pub fn builtin_profiles() -> Vec<NamedProfile> {
 /// The built-in brushes.
 pub fn builtin_brushes() -> Vec<BrushPreset> {
     let p = |t: f64, w: f64| WidthPoint::new(t, w);
+    let plain = BrushPreset::plain;
+    let rough = |b: BrushPreset, r: f64| BrushPreset { rough: r, ..b };
+    let motif = |name: &str, m: Motif| BrushPreset { motif: Some(m), ..BrushPreset::plain(name, vec![], None, vec![]) };
+    let marks = |name: &str, kind: ArrowHead| BrushPreset { mid_marker: Some(Marker { size: 0.6, ..Marker::from_arrow(kind) }), ..BrushPreset::plain(name, vec![], None, vec![]) };
     vec![
-        BrushPreset { name: "Pincel cónico".into(), widths: vec![p(0.0, 0.12), p(0.5, 1.0), p(1.0, 0.12)], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![] },
-        BrushPreset { name: "Tinta".into(), widths: vec![p(0.0, 0.3), p(0.15, 1.1), p(0.6, 0.7), p(1.0, 0.15)], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![] },
-        BrushPreset { name: "Rotulador".into(), widths: vec![], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![] },
-        BrushPreset { name: "Plumilla caligráfica".into(), widths: vec![], nib: Some(Nib { angle: 40.0, thin: 0.15 }), cap: Cap::Round, join: Join::Round, dash: vec![] },
-        BrushPreset { name: "Punteado".into(), widths: vec![], nib: None, cap: Cap::Round, join: Join::Round, dash: vec![0.01, 2.0] },
+        plain("Pincel cónico", vec![p(0.0, 0.12), p(0.5, 1.0), p(1.0, 0.12)], None, vec![]),
+        plain("Tinta", vec![p(0.0, 0.3), p(0.15, 1.1), p(0.6, 0.7), p(1.0, 0.15)], None, vec![]),
+        plain("Rotulador", vec![], None, vec![]),
+        plain("Plumilla caligráfica", vec![], Some(Nib { angle: 40.0, thin: 0.15 }), vec![]),
+        plain("Punteado", vec![], None, vec![0.01, 2.0]),
+        plain("Pincel redondo", vec![p(0.0, 0.05), p(0.2, 0.9), p(0.7, 1.0), p(1.0, 0.05)], None, vec![]),
+        plain("Pincel plano", vec![], Some(Nib { angle: 0.0, thin: 0.3 }), vec![]),
+        plain("Caligrafía 30°", vec![p(0.0, 0.6), p(0.5, 1.0), p(1.0, 0.6)], Some(Nib { angle: 30.0, thin: 0.1 }), vec![]),
+        plain("Cola de cometa", vec![p(0.0, 1.0), p(1.0, 0.02)], None, vec![]),
+        plain("Lágrima", vec![p(0.0, 0.02), p(0.85, 1.0), p(1.0, 0.6)], None, vec![]),
+        plain("Hinchado", vec![p(0.0, 0.3), p(0.5, 1.6), p(1.0, 0.3)], None, vec![]),
+        plain("Costura", vec![], None, vec![2.0, 1.5]),
+        rough(plain("Pincel seco", vec![p(0.0, 0.2), p(0.3, 1.0), p(1.0, 0.4)], None, vec![]), 0.55),
+        rough(plain("Carboncillo", vec![p(0.0, 0.5), p(0.5, 1.0), p(1.0, 0.5)], None, vec![]), 0.8),
+        rough(plain("Lápiz de grafito", vec![], None, vec![]), 0.35),
+        rough(plain("Tiza", vec![p(0.0, 0.7), p(1.0, 0.9)], None, vec![]), 1.0),
+        rough(plain("Tinta china mojada", vec![p(0.0, 0.4), p(0.1, 1.2), p(0.8, 0.9), p(1.0, 0.1)], None, vec![]), 0.2),
+        motif("Hojas", Motif { name: "Hoja".into(), shapes: vec![crate::model_ext::leaf_shape()], w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.15, rotate: true, keep_line: true, ..Default::default() }),
+        motif("Estrellas dispersas", Motif { name: "Estrella".into(), shapes: vec![crate::model_ext::star_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 3.0, spacing: 0.6, rotate: true, scatter: 1.2, jitter: 0.6, ..Default::default() }),
+        motif("Cadena", Motif { name: "Eslabón".into(), shapes: vec![crate::model_ext::link_shape()], w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 2.5, spacing: -0.12, rotate: true, ..Default::default() }),
+        motif("Puntos de colores", Motif { name: "Punto".into(), shapes: vec![crate::model_ext::dot_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 2.0, spacing: 0.4, rotate: false, scatter: 0.8, jitter: 0.7, ..Default::default() }),
+        motif("Cinta trenzada", Motif { name: "Trenza".into(), shapes: crate::model_ext::braid_shapes(), w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, ..Default::default() }),
+        motif("Flecha dibujada", Motif { name: "Flecha".into(), shapes: vec![crate::model_ext::arrow_body_shape()], w: 6.0, h: 1.0, mode: MotifMode::Stretch, size: 3.0, ..Default::default() }),
+        marks("Flechas en los nodos", ArrowHead::Triangle),
+        marks("Puntos en los nodos", ArrowHead::Circle),
     ]
 }
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![] }
+        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None }
     }
 }
 
@@ -1921,6 +2010,97 @@ pub struct FrameOpts {
     pub col_rule: Option<(f64, Rgba)>,
     /// The columns end at the same depth (in the story's last frame).
     pub balance: bool,
+    /// Artistic text set along a path instead of in lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<TextPath>,
+}
+
+/// Text along a path (Illustrator's Type on a Path, Affinity's path text, CorelDRAW's Fit Text
+/// To Path): the letters follow the path from its start bracket to its end bracket.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextPath {
+    /// The path, in the text's own coordinates.
+    pub path: VPath,
+    /// Where the text may start and end along it (0..1 of its length).
+    pub start: f64,
+    pub end: f64,
+    /// The letters run the other way, on the other side of the path.
+    pub flip: bool,
+    /// Which part of the letters sits on the path.
+    pub align: PathAlign,
+    /// How far from the path the letters sit (points, away from it on their side).
+    pub offset: f64,
+    /// How each letter follows the path.
+    pub effect: PathEffect,
+    /// Extra room between letters along tight curves (points).
+    pub spacing: f64,
+}
+
+impl Default for TextPath {
+    fn default() -> Self {
+        TextPath { path: VPath::default(), start: 0.0, end: 1.0, flip: false, align: PathAlign::Baseline, offset: 0.0, effect: PathEffect::Rainbow, spacing: 0.0 }
+    }
+}
+
+/// The part of the letters that sits on a path (Illustrator's Align to Path).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PathAlign {
+    #[default]
+    Baseline,
+    Ascender,
+    Descender,
+    Center,
+}
+
+impl PathAlign {
+    pub const ALL: [PathAlign; 4] = [PathAlign::Baseline, PathAlign::Ascender, PathAlign::Descender, PathAlign::Center];
+    pub fn name(self) -> &'static str {
+        match self {
+            PathAlign::Baseline => "Línea de base",
+            PathAlign::Ascender => "Ascendentes",
+            PathAlign::Descender => "Descendentes",
+            PathAlign::Center => "Centro",
+        }
+    }
+}
+
+/// How each letter follows a path (Illustrator's path type effects, CorelDRAW's text orientation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PathEffect {
+    /// Each letter turns with the path.
+    #[default]
+    Rainbow,
+    /// Letters stay upright and lean with the path.
+    Skew,
+    /// Their tops and feet stay level; their sides follow the path.
+    Ribbon,
+    /// Upright letters stepping along the path.
+    Stair,
+    /// Each letter points away from the path's centre.
+    Gravity,
+}
+
+impl PathEffect {
+    pub const ALL: [PathEffect; 5] = [PathEffect::Rainbow, PathEffect::Skew, PathEffect::Ribbon, PathEffect::Stair, PathEffect::Gravity];
+    pub fn name(self) -> &'static str {
+        match self {
+            PathEffect::Rainbow => "Arcoíris",
+            PathEffect::Skew => "Sesgo",
+            PathEffect::Ribbon => "Cinta 3D",
+            PathEffect::Stair => "Escalera",
+            PathEffect::Gravity => "Gravedad",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            PathEffect::Rainbow => "Cada letra gira con el trazado",
+            PathEffect::Skew => "Las letras siguen de pie y se inclinan con el trazado",
+            PathEffect::Ribbon => "Sus partes de arriba y de abajo quedan horizontales; sus lados siguen el trazado",
+            PathEffect::Stair => "Letras de pie que suben y bajan con el trazado, como peldaños",
+            PathEffect::Gravity => "Cada letra apunta lejos del centro del trazado",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2337,6 +2517,10 @@ pub struct Node {
     /// last one added is on top and comes first in the palette's list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub appearance: Vec<Appearance>,
+    /// A symbol's instance: which symbol and how it is placed (its contents are the symbol's,
+    /// copied here and redone when the symbol changes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<SymbolLink>,
 }
 
 /// One more fill or stroke of a shape or a text (its letters).
@@ -2370,6 +2554,7 @@ impl Node {
             expanded: true,
             vfx: VectorFx::default(),
             appearance: vec![],
+            symbol: None,
         }
     }
     pub fn is_group(&self) -> bool {
@@ -2500,6 +2685,9 @@ impl Node {
     pub fn transform_by(&mut self, a: Affine) {
         if let Some(x) = self.xf() {
             self.set_xf(a * x);
+        }
+        if let Some(l) = &mut self.symbol {
+            l.xf.set(a * l.xf.a());
         }
         if let Some(m) = &mut self.mask {
             m.xf.set(a * m.xf.a());
@@ -2723,6 +2911,109 @@ pub struct Document {
     /// screen, and PDFs carry it as their output intent.
     #[serde(default, alias = "cmyk_profile")]
     pub profile: Option<String>,
+    /// Colours as they were defined (CMYK, HSB, L*a*b* values typed), kept exactly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_defs: Vec<ColorDef>,
+    /// Colour management: the working profiles of each colour mode and the rendering intent
+    /// (Affinity's, InDesign's, CorelDRAW's and Illustrator's colour settings).
+    #[serde(default)]
+    pub color_mgmt: ColorSettings,
+    /// Styles: fills, strokes, extra fills and strokes, effects and opacity saved by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<GraphicStyle>,
+    /// Symbols: objects kept once and placed as instances that follow them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<Symbol>,
+}
+
+/// A colour with the values it was defined with.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorDef {
+    pub rgba: Rgba,
+    pub cmyk: [f32; 4],
+    pub hsb: [f32; 3],
+    pub lab: [f32; 3],
+}
+
+/// How colours are converted between spaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum RenderIntent {
+    #[default]
+    RelativeColorimetric,
+    AbsoluteColorimetric,
+    Perceptual,
+    Saturation,
+}
+
+impl RenderIntent {
+    pub const ALL: [RenderIntent; 4] = [RenderIntent::RelativeColorimetric, RenderIntent::AbsoluteColorimetric, RenderIntent::Perceptual, RenderIntent::Saturation];
+    pub fn name(self) -> &'static str {
+        match self {
+            RenderIntent::RelativeColorimetric => "Colorimétrico relativo",
+            RenderIntent::AbsoluteColorimetric => "Colorimétrico absoluto",
+            RenderIntent::Perceptual => "Perceptual",
+            RenderIntent::Saturation => "Saturación",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            RenderIntent::RelativeColorimetric => "Los colores que caben se mantienen exactos y los demás se llevan al más cercano; el blanco del papel es el blanco. El habitual para imprimir.",
+            RenderIntent::AbsoluteColorimetric => "Como el relativo, pero simula también el tono del papel: para pruebas de color.",
+            RenderIntent::Perceptual => "Comprime toda la gama para que quepa, conservando las relaciones entre colores: fotografías con colores muy saturados.",
+            RenderIntent::Saturation => "Prioriza colores vivos sobre la exactitud: gráficos y presentaciones.",
+        }
+    }
+}
+
+/// The document's colour settings: a working profile for RGB, CMYK and grey colours (whatever
+/// the document's own mode is), how colours are converted, and black point compensation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorSettings {
+    pub rgb: Option<String>,
+    pub cmyk: Option<String>,
+    pub gray: Option<String>,
+    pub intent: RenderIntent,
+    pub black_point: bool,
+}
+
+impl Default for ColorSettings {
+    fn default() -> Self {
+        ColorSettings { rgb: None, cmyk: None, gray: None, intent: RenderIntent::RelativeColorimetric, black_point: true }
+    }
+}
+
+/// A style saved in the document: what objects look like, applied with a click.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GraphicStyle {
+    pub name: String,
+    pub fill: Option<Paint>,
+    pub stroke: Option<StrokeStyle>,
+    #[serde(default)]
+    pub appearance: Vec<Appearance>,
+    pub effects: Effects,
+    #[serde(default)]
+    pub vfx: VectorFx,
+    pub opacity: f32,
+    pub blend: Blend,
+}
+
+/// A symbol: objects kept in the document once (in their own box, from 0, 0), placed as
+/// instances that change when it changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Symbol {
+    pub id: u64,
+    pub name: String,
+    pub nodes: Vec<Node>,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Which symbol an instance shows and where (symbol box → page).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SymbolLink {
+    pub id: u64,
+    pub xf: Xf,
 }
 
 /// Where a node lives: a page (or master) and the index path down the layer tree.

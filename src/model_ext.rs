@@ -3,7 +3,7 @@
 //! perspective), tables, connector lines, and the extra shapes of the Shape and Flowchart tools.
 //! `model.rs` re-exports everything here.
 
-use crate::model::{Align, Rgba, ShapeKind};
+use crate::model::{Align, Gradient, Paint, Raster, Rgba, ShapeKind, VPath};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 use serde::{Deserialize, Serialize};
 
@@ -74,10 +74,20 @@ pub enum PatternKind {
     Zigzag,
     Scales,
     Stars,
+    Triangles,
+    Diamonds,
+    Crosses,
+    Hearts,
+    Herringbone,
+    Weave,
+    Plaid,
+    Houndstooth,
+    Circles,
+    Leaves,
 }
 
 impl PatternKind {
-    pub const ALL: [PatternKind; 12] = [
+    pub const ALL: [PatternKind; 22] = [
         PatternKind::Stripes,
         PatternKind::Dots,
         PatternKind::Checker,
@@ -90,6 +100,16 @@ impl PatternKind {
         PatternKind::Zigzag,
         PatternKind::Scales,
         PatternKind::Stars,
+        PatternKind::Triangles,
+        PatternKind::Diamonds,
+        PatternKind::Crosses,
+        PatternKind::Hearts,
+        PatternKind::Herringbone,
+        PatternKind::Weave,
+        PatternKind::Plaid,
+        PatternKind::Houndstooth,
+        PatternKind::Circles,
+        PatternKind::Leaves,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -105,11 +125,22 @@ impl PatternKind {
             PatternKind::Zigzag => "Zigzag",
             PatternKind::Scales => "Escamas",
             PatternKind::Stars => "Estrellas",
+            PatternKind::Triangles => "Triángulos",
+            PatternKind::Diamonds => "Rombos",
+            PatternKind::Crosses => "Cruces",
+            PatternKind::Hearts => "Corazones",
+            PatternKind::Herringbone => "Espiga",
+            PatternKind::Weave => "Cestería",
+            PatternKind::Plaid => "Escocés",
+            PatternKind::Houndstooth => "Pata de gallo",
+            PatternKind::Circles => "Círculos",
+            PatternKind::Leaves => "Hojas",
         }
     }
 }
 
-/// A two-colour motif repeated across the object.
+/// A two-colour motif repeated across the object, or a tile made from objects (Illustrator's
+/// and CorelDRAW's patterns from a selection).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PatternFill {
     pub kind: PatternKind,
@@ -119,11 +150,174 @@ pub struct PatternFill {
     pub scale: f64,
     /// Rotation in degrees.
     pub angle: f64,
+    /// A tile drawn from objects instead of the motif (its width is `scale`).
+    #[serde(default)]
+    pub tile: Option<PatternTile>,
+    /// Where the pattern starts, in points (moved on the canvas).
+    #[serde(default)]
+    pub offset: [f64; 2],
 }
 
 impl PatternFill {
     pub fn new(kind: PatternKind, fg: Rgba, bg: Rgba) -> PatternFill {
-        PatternFill { kind, fg, bg, scale: 16.0, angle: 0.0 }
+        PatternFill { kind, fg, bg, scale: 16.0, angle: 0.0, tile: None, offset: [0.0; 2] }
+    }
+}
+
+/// One shape of a pattern tile, a motif or a symbol drawn without the document: its outline in
+/// its own box, its fill and its stroke (paint and width).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MotifShape {
+    pub path: VPath,
+    pub fill: Paint,
+    #[serde(default)]
+    pub stroke: Option<(Paint, f64)>,
+}
+
+/// A pattern's tile made from objects: shapes in a `w` × `h` box (or a picture), repeated.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PatternTile {
+    pub name: String,
+    pub w: f64,
+    pub h: f64,
+    pub shapes: Vec<MotifShape>,
+    pub image: Option<Raster>,
+}
+
+/// The shape of the dots of a dot fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DotShape {
+    #[default]
+    Circle,
+    Square,
+    Diamond,
+    Ring,
+    Star,
+    Heart,
+    Line,
+}
+
+impl DotShape {
+    pub const ALL: [DotShape; 7] = [DotShape::Circle, DotShape::Square, DotShape::Diamond, DotShape::Ring, DotShape::Star, DotShape::Heart, DotShape::Line];
+    pub fn name(self) -> &'static str {
+        match self {
+            DotShape::Circle => "Círculos",
+            DotShape::Square => "Cuadrados",
+            DotShape::Diamond => "Rombos",
+            DotShape::Ring => "Anillos",
+            DotShape::Star => "Estrellas",
+            DotShape::Heart => "Corazones",
+            DotShape::Line => "Líneas",
+        }
+    }
+}
+
+/// Dots on a grid (CorelDRAW's halftone screens, Illustrator's dot patterns): their shape, size and
+/// step, the grid's angle, rows shifted half a step, and a fade that shrinks them across the
+/// object (a halftone gradient).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DotsFill {
+    pub shape: DotShape,
+    pub fg: Rgba,
+    pub bg: Rgba,
+    /// The dots' size in points.
+    pub size: f64,
+    /// The grid's step in points.
+    pub spacing: f64,
+    pub angle: f64,
+    pub stagger: bool,
+    /// 0: every dot the same; 1: they shrink to nothing across the object.
+    pub fade: f64,
+    pub fade_angle: f64,
+    pub offset: [f64; 2],
+}
+
+impl Default for DotsFill {
+    fn default() -> Self {
+        DotsFill { shape: DotShape::Circle, fg: Rgba::BLACK, bg: Rgba::WHITE, size: 6.0, spacing: 10.0, angle: 45.0, stagger: true, fade: 0.0, fade_angle: 0.0, offset: [0.0; 2] }
+    }
+}
+
+/// The patterns of a procedural fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ProcKind {
+    #[default]
+    Fractal,
+    Turbulence,
+    Marble,
+    Wood,
+    Cells,
+    Cracks,
+    Spots,
+    Camouflage,
+    Rays,
+    Spiral,
+    Rings,
+    Plasma,
+    Fabric,
+    Bark,
+}
+
+impl ProcKind {
+    pub const ALL: [ProcKind; 14] = [
+        ProcKind::Fractal,
+        ProcKind::Turbulence,
+        ProcKind::Marble,
+        ProcKind::Wood,
+        ProcKind::Cells,
+        ProcKind::Cracks,
+        ProcKind::Spots,
+        ProcKind::Camouflage,
+        ProcKind::Rays,
+        ProcKind::Spiral,
+        ProcKind::Rings,
+        ProcKind::Plasma,
+        ProcKind::Fabric,
+        ProcKind::Bark,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            ProcKind::Fractal => "Ruido fractal",
+            ProcKind::Turbulence => "Turbulencia",
+            ProcKind::Marble => "Mármol veteado",
+            ProcKind::Wood => "Vetas de madera",
+            ProcKind::Cells => "Celdas",
+            ProcKind::Cracks => "Grietas",
+            ProcKind::Spots => "Manchas",
+            ProcKind::Camouflage => "Camuflaje",
+            ProcKind::Rays => "Rayos",
+            ProcKind::Spiral => "Espiral",
+            ProcKind::Rings => "Ondas concéntricas",
+            ProcKind::Plasma => "Plasma",
+            ProcKind::Fabric => "Tejido",
+            ProcKind::Bark => "Corteza",
+        }
+    }
+}
+
+/// A procedural fill (CorelDRAW's texture and PostScript fills): a pattern computed from its
+/// settings, its values mapped to the colours of a gradient.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcFill {
+    pub kind: ProcKind,
+    pub colors: Gradient,
+    /// The pattern's size in points.
+    pub scale: f64,
+    /// Octaves of detail, 1..=8.
+    pub detail: u32,
+    /// 0..=2 (1: as computed).
+    pub contrast: f64,
+    pub angle: f64,
+    pub seed: u32,
+    pub offset: [f64; 2],
+}
+
+impl Default for ProcFill {
+    fn default() -> Self {
+        ProcFill { kind: ProcKind::Fractal, colors: Gradient::linear(Rgba::hex(0x1D3557), Rgba::hex(0xF1FAEE)), scale: 80.0, detail: 5, contrast: 1.0, angle: 0.0, seed: 11, offset: [0.0; 2] }
     }
 }
 
@@ -135,10 +329,33 @@ pub enum TextureKind {
     Granite,
     Waves,
     Cells,
+    Sand,
+    Paper,
+    Cloth,
+    Leather,
+    Cork,
+    Concrete,
+    Rust,
+    Terrazzo,
 }
 
 impl TextureKind {
-    pub const ALL: [TextureKind; 6] = [TextureKind::Clouds, TextureKind::Marble, TextureKind::Wood, TextureKind::Granite, TextureKind::Waves, TextureKind::Cells];
+    pub const ALL: [TextureKind; 14] = [
+        TextureKind::Clouds,
+        TextureKind::Marble,
+        TextureKind::Wood,
+        TextureKind::Granite,
+        TextureKind::Waves,
+        TextureKind::Cells,
+        TextureKind::Sand,
+        TextureKind::Paper,
+        TextureKind::Cloth,
+        TextureKind::Leather,
+        TextureKind::Cork,
+        TextureKind::Concrete,
+        TextureKind::Rust,
+        TextureKind::Terrazzo,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             TextureKind::Clouds => "Nubes",
@@ -147,6 +364,14 @@ impl TextureKind {
             TextureKind::Granite => "Granito",
             TextureKind::Waves => "Agua",
             TextureKind::Cells => "Células",
+            TextureKind::Sand => "Arena",
+            TextureKind::Paper => "Papel",
+            TextureKind::Cloth => "Tela",
+            TextureKind::Leather => "Cuero",
+            TextureKind::Cork => "Corcho",
+            TextureKind::Concrete => "Hormigón",
+            TextureKind::Rust => "Óxido",
+            TextureKind::Terrazzo => "Terrazo",
         }
     }
 }
@@ -160,11 +385,14 @@ pub struct TextureFill {
     /// The texture's grain in points.
     pub scale: f64,
     pub seed: u32,
+    /// Where the texture starts, in points (moved on the canvas).
+    #[serde(default)]
+    pub offset: [f64; 2],
 }
 
 impl TextureFill {
     pub fn new(kind: TextureKind, a: Rgba, b: Rgba) -> TextureFill {
-        TextureFill { kind, a, b, scale: 60.0, seed: 7 }
+        TextureFill { kind, a, b, scale: 60.0, seed: 7, offset: [0.0; 2] }
     }
 }
 
@@ -189,6 +417,155 @@ pub enum ArrowHead {
     Square,
     Diamond,
     Bar,
+}
+
+/// A marker of its own at an end of a line or on its nodes (the arrowhead editor's, CorelDRAW's
+/// way): an outline in units of the line's width with its tip at (0, 0) pointing along +x, and how
+/// it sits: its size, offset along and across the line, turn, stretch, thickness and slant.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Marker {
+    pub name: String,
+    pub path: VPath,
+    pub size: f64,
+    pub dx: f64,
+    pub dy: f64,
+    /// Degrees.
+    pub angle: f64,
+    pub stretch: f64,
+    pub thick: f64,
+    /// Degrees.
+    pub skew: f64,
+    /// Mirrored across the line.
+    pub flip: bool,
+    /// Drawn as a line instead of filled.
+    pub outline: bool,
+}
+
+impl Default for Marker {
+    fn default() -> Self {
+        Marker { name: String::new(), path: VPath::default(), size: 1.0, dx: 0.0, dy: 0.0, angle: 0.0, stretch: 1.0, thick: 1.0, skew: 0.0, flip: false, outline: false }
+    }
+}
+
+impl Marker {
+    /// Line-width units → the line's own units, for a tip at `tip` pointing along `dir`.
+    pub fn transform(&self, tip: Point, dir: kurbo::Vec2, width: f64) -> Affine {
+        let w = width.max(0.25);
+        let ang = dir.y.atan2(dir.x);
+        let skew = Affine::new([1.0, 0.0, self.skew.to_radians().tan(), 1.0, 0.0, 0.0]);
+        let flip = if self.flip { Affine::scale_non_uniform(1.0, -1.0) } else { Affine::IDENTITY };
+        Affine::translate(tip.to_vec2()) * Affine::rotate(ang) * Affine::translate((self.dx * w, self.dy * w)) * Affine::rotate(self.angle.to_radians()) * skew * flip * Affine::scale_non_uniform(self.size * self.stretch * w, self.size * self.thick * w)
+    }
+}
+
+/// How a motif goes along a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MotifMode {
+    /// Copies one after another (Illustrator's pattern brush).
+    #[default]
+    Repeat,
+    /// One copy bent along the whole line (an art brush).
+    Stretch,
+    /// Copies scattered along it, sizes and turns varied (a scatter brush, CorelDRAW's sprayer).
+    Scatter,
+}
+
+/// Vector or pixel motifs along a line instead of (or over) the line itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Motif {
+    pub name: String,
+    /// A vector motif in its own `w` × `h` box.
+    pub shapes: Vec<MotifShape>,
+    /// A picture instead.
+    pub image: Option<Raster>,
+    pub w: f64,
+    pub h: f64,
+    pub mode: MotifMode,
+    /// The motif's height in line widths.
+    pub size: f64,
+    /// The gap between copies, as a share of a copy's length.
+    pub spacing: f64,
+    /// Copies turn with the line.
+    pub rotate: bool,
+    /// Scatter: how far copies stray from the line (in their heights) and how much their size and
+    /// turn vary (0..1).
+    pub scatter: f64,
+    pub jitter: f64,
+    pub seed: u32,
+    /// The line is drawn under the motifs too.
+    pub keep_line: bool,
+    /// The motif takes the line's colour (Illustrator's tints) instead of its own.
+    pub tint: bool,
+}
+
+impl Default for Motif {
+    fn default() -> Self {
+        Motif { name: String::new(), shapes: vec![], image: None, w: 1.0, h: 1.0, mode: MotifMode::Repeat, size: 1.0, spacing: 0.1, rotate: true, scatter: 0.0, jitter: 0.0, seed: 3, keep_line: false, tint: true }
+    }
+}
+
+fn shape_of(b: BezPath) -> MotifShape {
+    MotifShape { path: VPath::from_bez(&b), fill: Paint::Solid(Rgba::BLACK), stroke: None }
+}
+
+fn svg_shape(d: &str) -> MotifShape {
+    shape_of(BezPath::from_svg(d).unwrap_or_default())
+}
+
+/// A leaf, 2 × 1 (the «Hojas» brush).
+pub fn leaf_shape() -> MotifShape {
+    svg_shape("M0 0.5 C0.6 -0.12 1.4 -0.12 2 0.5 C1.4 1.12 0.6 1.12 0 0.5 Z")
+}
+
+/// A five-pointed star, 1 × 1.
+pub fn star_shape() -> MotifShape {
+    let mut b = BezPath::new();
+    for i in 0..10 {
+        let t = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+        let r = if i % 2 == 0 { 0.5 } else { 0.21 };
+        let p = Point::new(0.5 + r * t.cos(), 0.5 + r * t.sin());
+        if i == 0 {
+            b.move_to(p);
+        } else {
+            b.line_to(p);
+        }
+    }
+    b.close_path();
+    shape_of(b)
+}
+
+/// A chain link, 2 × 1 (a ring: outline and hole).
+pub fn link_shape() -> MotifShape {
+    let mut b = kurbo::RoundedRect::new(0.05, 0.12, 1.95, 0.88, 0.38).to_path(0.01);
+    for el in kurbo::RoundedRect::new(0.42, 0.36, 1.58, 0.64, 0.14).to_path(0.01).elements() {
+        b.push(*el);
+    }
+    shape_of(b)
+}
+
+/// A round dot, 1 × 1.
+pub fn dot_shape() -> MotifShape {
+    shape_of(kurbo::Circle::new((0.5, 0.5), 0.42).to_path(0.01))
+}
+
+/// Two bands crossing, 2 × 1 (a braid when repeated).
+pub fn braid_shapes() -> Vec<MotifShape> {
+    vec![svg_shape("M0 0.08 C0.7 0.08 1.3 0.62 2 0.62 L2 0.92 C1.3 0.92 0.7 0.38 0 0.38 Z"), svg_shape("M0 0.62 C0.7 0.62 1.3 0.08 2 0.08 L2 0.38 C1.3 0.38 0.7 0.92 0 0.92 Z")]
+}
+
+/// A hand-drawn arrow, 6 × 1 (bent along a whole line).
+pub fn arrow_body_shape() -> MotifShape {
+    svg_shape("M0 0.46 C1.5 0.43 3 0.42 4.55 0.4 L4.4 0.08 L6 0.5 L4.4 0.92 L4.55 0.6 C3 0.58 1.5 0.57 0 0.54 Z")
+}
+
+impl Marker {
+    /// A built-in arrowhead as a marker of its own (to edit in the arrowhead editor).
+    pub fn from_arrow(kind: ArrowHead) -> Marker {
+        let b = crate::strokes::arrow_head(kind, Point::ZERO, kurbo::Vec2::new(1.0, 0.0), 1.0);
+        Marker { name: kind.name().to_string(), path: VPath::from_bez(&b), ..Default::default() }
+    }
 }
 
 impl ArrowHead {

@@ -21,7 +21,7 @@ enum LibOp {
 
 /// A button that opens a small pop-up to name what is saved; the name when «Guardar» is
 /// pressed (an empty one isn't taken).
-fn name_popup(ui: &mut egui::Ui, id: &str, label: &str, suggestion: &str) -> Option<String> {
+pub(crate) fn name_popup(ui: &mut egui::Ui, id: &str, label: &str, suggestion: &str) -> Option<String> {
     let key = egui::Id::new(("name-popup", id));
     let resp = ui.button(label);
     let mut out = None;
@@ -307,7 +307,7 @@ pub fn node_op(path: &mut VPath, s: usize, i: Option<usize>, op: NodeOp) -> Opti
 }
 
 /// The kinds of fill the Fill palette offers, with their names.
-const FILL_KINDS: [&str; 10] = ["Ninguno", "Uniforme", "Lineal", "Elíptico", "Cónico", "Cuadrado", "Con forma", "Malla", "Patrón", "Textura"];
+const FILL_KINDS: [&str; 12] = ["Ninguno", "Uniforme", "Lineal", "Elíptico", "Cónico", "Cuadrado", "Con forma", "Malla", "Patrón", "Textura", "Puntos", "Procedimental"];
 
 fn fill_kind(p: &Paint) -> usize {
     match p {
@@ -321,6 +321,8 @@ fn fill_kind(p: &Paint) -> usize {
         Paint::Mesh(_) => 7,
         Paint::Pattern(_) => 8,
         Paint::Texture(_) => 9,
+        Paint::Dots(_) => 10,
+        Paint::Procedural(_) => 11,
     }
 }
 
@@ -340,7 +342,9 @@ fn convert(p: &Paint, kind: usize) -> Paint {
         6 => Paint::Shaped(g),
         7 => Paint::Mesh(Mesh::new(3, 3, a, b)),
         8 => Paint::Pattern(PatternFill::new(PatternKind::Stripes, a, b)),
-        _ => Paint::Texture(TextureFill::new(TextureKind::Clouds, a, b)),
+        9 => Paint::Texture(TextureFill::new(TextureKind::Clouds, a, b)),
+        10 => Paint::Dots(DotsFill { fg: a, bg: b, ..Default::default() }),
+        _ => Paint::Procedural(ProcFill { colors: Gradient::linear(a, b), ..Default::default() }),
     }
 }
 
@@ -366,7 +370,7 @@ fn paint_name(p: &Paint) -> &'static str {
 }
 
 /// A stroke's chip: its paint as a ring, as thick as the stroke (within reason).
-fn stroke_chip(p: &egui::Painter, r: egui::Rect, st: &StrokeStyle, bg: egui::Color32) {
+pub(crate) fn stroke_chip(p: &egui::Painter, r: egui::Rect, st: &StrokeStyle, bg: egui::Color32) {
     crate::theme::paint_chip(p, r, &st.paint, 4.0);
     if !st.paint.is_none() {
         let t = (st.width as f32).clamp(1.5, 5.0);
@@ -377,7 +381,7 @@ fn stroke_chip(p: &egui::Painter, r: egui::Rect, st: &StrokeStyle, bg: egui::Col
 impl App {
     /// The extra fill (or stroke) chosen in Appearance, when it is one of the first selected
     /// object's: (object, entry, what it is).
-    fn look_target(&self, fill: bool) -> Option<(u64, usize, Appearance)> {
+    pub(crate) fn look_target(&self, fill: bool) -> Option<(u64, usize, Appearance)> {
         let (id, LookPick::Extra(k)) = self.look_sel? else { return None };
         let n = self.tab()?.first_selected()?;
         if n.id != id {
@@ -456,10 +460,11 @@ impl App {
                 remove = Some(k);
             }
         }
-        let own = if text { "Trazo del marco" } else { "Trazo" };
+        let on_path = matches!(&n.kind, Kind::Text(t) if t.opts.path.is_some());
+        let own = if on_path { "Trazado de la curva" } else if text { "Trazado del marco" } else { "Trazado" };
         let sr = row(ui, LookPick::Stroke, own.to_string(), if stroke.visible() { format!("{:.1} pt", stroke.width) } else { "Ninguno".into() }, &|p, r| stroke_chip(p, r, &stroke, bg));
         crate::dropstyle::source(&sr, crate::dropstyle::StyleDrop::Stroke(stroke.clone()));
-        let fr = row(ui, LookPick::Fill, if text { "Fondo del marco".into() } else { "Relleno".into() }, paint_name(&fill).to_string(), &|p, r| crate::theme::paint_chip(p, r, &fill, 4.0));
+        let fr = row(ui, LookPick::Fill, if on_path { "Relleno de la curva".into() } else if text { "Fondo del marco".into() } else { "Relleno".into() }, paint_name(&fill).to_string(), &|p, r| crate::theme::paint_chip(p, r, &fill, 4.0));
         crate::dropstyle::source(&fr, crate::dropstyle::StyleDrop::Fill(fill.clone()));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -481,7 +486,7 @@ impl App {
             chosen = LookPick::Extra(k);
         }
         if let Some(k) = remove {
-            self.edit("Quitar de la apariencia", |t| {
+            self.edit("Quitar del estilo", |t| {
                 if let Some(nd) = t.doc.get_mut(id) {
                     if k < nd.appearance.len() {
                         nd.appearance.remove(k);
@@ -495,17 +500,27 @@ impl App {
             };
         }
         self.look_sel = Some((id, chosen));
-        // The chosen fill or stroke, edited here.
         ui.add_space(6.0);
-        let is_fill = match chosen {
-            LookPick::Fill => true,
-            LookPick::Stroke => false,
-            LookPick::Extra(k) => self.tab().and_then(|t| t.doc.get(id)).and_then(|nd| nd.appearance.get(k).map(|a| a.is_fill())).unwrap_or(true),
-        };
-        if is_fill {
-            self.panel_fill(ui);
-        } else {
-            self.panel_outline(ui);
+        match chosen {
+            // A fill or stroke added over the object's own: its editor alone.
+            LookPick::Extra(k) => {
+                let is_fill = self.tab().and_then(|t| t.doc.get(id)).and_then(|nd| nd.appearance.get(k).map(|a| a.is_fill())).unwrap_or(true);
+                if is_fill {
+                    self.panel_fill(ui);
+                } else {
+                    self.panel_outline(ui);
+                }
+            }
+            // The object's own fill and stroke, both at hand with every option (any kind of fill;
+            // width, dashes, arrowheads and markers, variable width, brushes and motifs).
+            _ => {
+                if crate::theme::fold_header(ui, &pal, "look-fill", if text { "Fondo del marco" } else { "Relleno" }, !text || chosen == LookPick::Fill) {
+                    self.panel_fill(ui);
+                }
+                if crate::theme::fold_header(ui, &pal, "look-stroke", if text { "Trazado del marco" } else { "Trazado" }, !text || chosen == LookPick::Stroke) {
+                    self.panel_outline(ui);
+                }
+            }
         }
     }
 
@@ -623,11 +638,25 @@ impl App {
                 });
             }
             Paint::Pattern(pf) => {
+                let tiles = self.tab().map(|t| t.doc.library.patterns.clone()).unwrap_or_default();
                 egui::Grid::new("pattern-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Motivo");
-                    crate::theme::combo("pattern-kind").selected_text(pf.kind.name()).show_ui(ui, |ui| {
+                    let shown = pf.tile.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| pf.kind.name().to_string());
+                    crate::theme::combo("pattern-kind").selected_text(shown).show_ui(ui, |ui| {
                         for k in PatternKind::ALL {
-                            ui.selectable_value(&mut pf.kind, k, k.name());
+                            if ui.selectable_label(pf.tile.is_none() && pf.kind == k, k.name()).clicked() {
+                                pf.kind = k;
+                                pf.tile = None;
+                            }
+                        }
+                        if !tiles.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Patrones del documento").size(11.0).color(pal.muted));
+                            for t in &tiles {
+                                if ui.selectable_label(pf.tile.as_ref().is_some_and(|x| x.name == t.name), &t.name).clicked() {
+                                    pf.tile = Some(t.clone());
+                                }
+                            }
                         }
                     });
                     ui.end_row();
@@ -667,6 +696,94 @@ impl App {
                     ui.add(egui::DragValue::new(&mut tf.seed).range(0..=9999));
                     ui.end_row();
                 });
+            }
+            Paint::Dots(d) => {
+                egui::Grid::new("dots-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                    ui.label("Forma");
+                    crate::theme::combo("dots-shape").selected_text(d.shape.name()).show_ui(ui, |ui| {
+                        for k in DotShape::ALL {
+                            ui.selectable_value(&mut d.shape, k, k.name());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Colores");
+                    ui.horizontal(|ui| {
+                        color_button(ui, &mut d.fg);
+                        color_button(ui, &mut d.bg);
+                    });
+                    ui.end_row();
+                    ui.label("Tamaño");
+                    ui.add(egui::DragValue::new(&mut d.size).range(0.1..=500.0).speed(0.1).suffix(" pt"));
+                    ui.end_row();
+                    ui.label("Separación");
+                    ui.add(egui::DragValue::new(&mut d.spacing).range(0.5..=500.0).speed(0.1).suffix(" pt"));
+                    ui.end_row();
+                    ui.label("Ángulo");
+                    ui.add(egui::DragValue::new(&mut d.angle).range(-360.0..=360.0).suffix("°"));
+                    ui.end_row();
+                });
+                ui.checkbox(&mut d.stagger, "Filas alternas (al tresbolillo)");
+                let mut fade = d.fade * 100.0;
+                if crate::theme::pslider(ui, "Semitono", &mut fade, 0.0..=100.0, " %", 0, false).on_hover_text("Los puntos se achican hasta desaparecer a lo largo del objeto, como una trama de imprenta").changed() {
+                    d.fade = fade / 100.0;
+                }
+                if d.fade > 0.0 {
+                    ui.horizontal(|ui| {
+                        ui.label("Dirección");
+                        ui.add(egui::DragValue::new(&mut d.fade_angle).range(-360.0..=360.0).suffix("°"));
+                    });
+                }
+            }
+            Paint::Procedural(pf) => {
+                egui::Grid::new("proc-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                    ui.label("Tipo");
+                    crate::theme::combo("proc-kind").selected_text(pf.kind.name()).show_ui(ui, |ui| {
+                        for k in ProcKind::ALL {
+                            ui.selectable_value(&mut pf.kind, k, k.name());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Escala");
+                    ui.add(egui::DragValue::new(&mut pf.scale).range(2.0..=5000.0).speed(0.5).suffix(" pt"));
+                    ui.end_row();
+                    ui.label("Detalle");
+                    ui.add(egui::DragValue::new(&mut pf.detail).range(1..=8));
+                    ui.end_row();
+                    ui.label("Ángulo");
+                    ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°"));
+                    ui.end_row();
+                    ui.label("Variante");
+                    ui.add(egui::DragValue::new(&mut pf.seed).range(0..=99999));
+                    ui.end_row();
+                });
+                let mut c = pf.contrast * 100.0;
+                if crate::theme::pslider(ui, "Contraste", &mut c, 0.0..=300.0, " %", 0, false).changed() {
+                    pf.contrast = c / 100.0;
+                }
+                ui.label(RichText::new("Colores (de lo más bajo a lo más alto del motivo):").size(11.0).color(pal.muted));
+                let mut del = None;
+                let n = pf.colors.stops.len();
+                for (i, s) in pf.colors.stops.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        color_button(ui, &mut s.1);
+                        let mut t = s.0 * 100.0;
+                        let room = (ui.available_width() - 28.0).max(90.0);
+                        if crate::theme::pslider_sized(ui, room, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
+                            s.0 = t / 100.0;
+                        }
+                        if n > 2 && crate::theme::icon_button(ui, &pal, "minus", 20.0, false, "Quitar el color").clicked() {
+                            del = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = del {
+                    pf.colors.stops.remove(i);
+                }
+                if ui.button("+ Color").clicked() {
+                    let c = pf.colors.color_at(0.5);
+                    pf.colors.stops.push((0.5, c));
+                }
+                pf.colors.stops.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
             other => {
                 if let Some(g) = other.gradient_mut() {
@@ -709,7 +826,7 @@ impl App {
         }
     }
 
-    fn current_stroke(&self) -> (Vec<u64>, StrokeStyle) {
+    pub(crate) fn current_stroke(&self) -> (Vec<u64>, StrokeStyle) {
         if let Some((id, _, Appearance::Stroke(s))) = self.look_target(false) {
             return (vec![id], s);
         }
@@ -783,16 +900,10 @@ impl App {
             ui.label("Posición");
             crate::theme::segmented(ui, &pal, &mut st.align, &[(StrokeAlign::Inside, "Dentro"), (StrokeAlign::Center, "Centro"), (StrokeAlign::Outside, "Fuera")], 180.0);
             ui.end_row();
-            for (label, arrow) in [("Flecha inicial", &mut st.start_arrow), ("Flecha final", &mut st.end_arrow)] {
-                ui.label(label);
-                crate::theme::combo(("arrow", label)).selected_text(arrow.name()).show_ui(ui, |ui| {
-                    for a in ArrowHead::ALL {
-                        ui.selectable_value(arrow, a, a.name());
-                    }
-                });
-                ui.end_row();
-            }
         });
+        ui.add_space(4.0);
+        // Arrowheads and node markers (with their editor), the rough edge and the motifs.
+        let ask = self.stroke_more(ui, &mut st, &lib);
         ui.add_space(4.0);
         let mut cal = st.nib.is_some();
         if ui.checkbox(&mut cal, "Caligrafía (plumilla)").changed() {
@@ -826,7 +937,9 @@ impl App {
                 }
             });
             if edited {
-                st.dash = pairs.iter().filter(|(d, g)| *d > 0.0 || *g > 0.0).flat_map(|(d, g)| [d.max(0.01), g.max(0.0)]).collect();
+                // A dash given no gap gets one as long as itself (a dash with no gap is a solid
+                // line, and looked as if the editor did nothing).
+                st.dash = pairs.iter().filter(|(d, g)| *d > 0.0 || *g > 0.0).flat_map(|(d, g)| [d.max(0.01), if *g <= 0.0 { d.max(1.0) } else { *g }]).collect();
             }
             let w = ui.available_width();
             crate::widths::dash_preview(ui, &pal, &st.dash, Vec2::new(w, 14.0));
@@ -963,9 +1076,18 @@ impl App {
                 }
             });
         }
+        // The arrowhead editor, or a motif made from the selection (asked for above).
+        match ask {
+            Some(crate::strokeui::StrokeAsk::EditArrow(place)) => self.open_arrow_editor(place),
+            Some(crate::strokeui::StrokeAsk::MotifFromSelection) => {
+                let now = ui.ctx().input(|i| i.time);
+                self.motif_from_selection(now);
+            }
+            None => {}
+        }
         if st != st0 {
             if let Some((id, k, _)) = self.look_target(false) {
-                self.live_edit("Contorno", |t| {
+                self.live_edit("Trazado", |t| {
                     if let Some(a) = t.doc.get_mut(id).and_then(|n| n.appearance.get_mut(k)) {
                         *a = Appearance::Stroke(st.clone());
                     }
@@ -974,7 +1096,7 @@ impl App {
             }
             self.stroke = st.clone();
             if !ids.is_empty() {
-                self.live_edit("Contorno", |t| {
+                self.live_edit("Trazado", |t| {
                     for id in &ids {
                         match t.doc.get_mut(*id).map(|n| &mut n.kind) {
                             Some(Kind::Shape(s)) => s.stroke = st.clone(),
@@ -1685,7 +1807,7 @@ impl App {
                 section(ui, &pal, "Relleno", None, |ui| self.panel_fill(ui));
             }
             Tool::Outline => {
-                section(ui, &pal, "Contorno", None, |ui| self.panel_outline(ui));
+                section(ui, &pal, "Trazado", None, |ui| self.panel_outline(ui));
             }
             Tool::Transparency | Tool::Shadow | Tool::Extrude | Tool::Envelope | Tool::Perspective => {
                 section(ui, &pal, "Efectos", None, |ui| self.panel_vfx(ui));
@@ -1710,7 +1832,7 @@ impl App {
             }
             Tool::Move if connector.is_some() => {
                 section(ui, &pal, "Conector", None, |ui| self.connector_options(ui, connector.unwrap()));
-                fold_section(ui, &pal, "conn-outline", "Contorno y flechas", true, |ui| self.panel_outline(ui));
+                fold_section(ui, &pal, "conn-outline", "Trazado y flechas", true, |ui| self.panel_outline(ui));
             }
             Tool::Move if !sel.is_empty() => {
                 // Pixelmator's Arrange, with the style below.
@@ -1739,7 +1861,7 @@ impl App {
                     fold_section(ui, &pal, "prop-para", "Párrafo", false, |ui| self.panel_paragraph(ui));
                 }
                 if sel.first().is_some_and(|n| matches!(n.kind, Kind::Shape(_) | Kind::Text(_))) {
-                    section(ui, &pal, "Apariencia", None, |ui| self.panel_appearance(ui));
+                    section(ui, &pal, "Estilo", None, |ui| self.panel_appearance(ui));
                 }
                 fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
@@ -1754,10 +1876,10 @@ impl App {
                     section(ui, &pal, "Ajustes", None, |ui| self.context_bar(ui));
                 }
                 if let Tool::Connector(_) = tool {
-                    fold_section(ui, &pal, "conn-style", "Contorno y flechas", true, |ui| self.panel_outline(ui));
+                    fold_section(ui, &pal, "conn-style", "Trazado y flechas", true, |ui| self.panel_outline(ui));
                 }
                 if tool == Tool::Calligraphic {
-                    fold_section(ui, &pal, "cal-style", "Contorno", true, |ui| self.panel_outline(ui));
+                    fold_section(ui, &pal, "cal-style", "Trazado", true, |ui| self.panel_outline(ui));
                 }
                 if tool == Tool::Table {
                     section(ui, &pal, "Tablas nuevas", None, |ui| {

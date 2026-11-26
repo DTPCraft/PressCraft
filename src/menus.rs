@@ -179,6 +179,15 @@ pub enum Action {
     AddColorToSwatches(crate::model::Rgba),
     Boolean(BoolOp),
     CompoundPath,
+    /// The selection kept as a symbol (and made one of its instances).
+    MakeSymbol,
+    /// The selection as a pattern tile kept in the document.
+    MakePattern,
+    /// The selection as a motif for lines kept in the document.
+    MakeMotif,
+    /// Artistic text set along the chosen path (and back).
+    TextOnPath,
+    TextOffPath,
     ReleaseCompound,
     ClipMask,
     ReleaseClip,
@@ -400,9 +409,9 @@ impl App {
                     a("Numeración de páginas…", A::Numbering, None),
                     S(),
                     a("Tamaño de imagen…", A::ImageSize, Some("Alt+Cmd+I")),
-                    a("Tamaño del lienzo…", A::CanvasSize, Some("Alt+Cmd+C")),
+                    a("Tamaño del Lienzo…", A::CanvasSize, Some("Alt+Cmd+C")),
                     a("Recortar a la selección", A::CropToSelection, None),
-                    sub("Rotar lienzo", vec![a("90° a la derecha", A::RotateCanvas(90), None), a("90° a la izquierda", A::RotateCanvas(-90), None), a("180°", A::RotateCanvas(180), None), S(), a("Voltear lienzo horizontal", A::FlipCanvas(true), None), a("Voltear lienzo vertical", A::FlipCanvas(false), None)]),
+                    sub("Rotar Lienzo", vec![a("90° a la derecha", A::RotateCanvas(90), None), a("90° a la izquierda", A::RotateCanvas(-90), None), a("180°", A::RotateCanvas(180), None), S(), a("Voltear Lienzo horizontal", A::FlipCanvas(true), None), a("Voltear Lienzo vertical", A::FlipCanvas(false), None)]),
                     sub("Modo de color", {
                         let m = tab.map(|t| t.doc.color_mode);
                         vec![
@@ -463,6 +472,9 @@ impl App {
                     ),
                     S(),
                     a("Crear contornos", A::CreateOutlines, Some("Shift+Cmd+O")),
+                    S(),
+                    a("Colocar texto en el trazado", A::TextOnPath, None),
+                    a("Separar texto del trazado", A::TextOffPath, None),
                     S(),
                     sub(
                         "Insertar",
@@ -603,6 +615,13 @@ impl App {
                     sub("Trazados", vec![a("Crear trazado compuesto", A::CompoundPath, Some("Cmd+8")), a("Liberar trazado compuesto", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
                     sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Soltar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
                     S(),
+                    // Symbols, patterns and line motifs made from the selection (Illustrator's
+                    // Object ▸ Pattern ▸ Make and New Symbol, CorelDRAW's symbols and brushes).
+                    a("Crear símbolo", A::MakeSymbol, Some("Shift+Cmd+F8")),
+                    a("Crear patrón con la selección", A::MakePattern, None),
+                    a("Crear motivo de trazado con la selección", A::MakeMotif, None),
+                    a("Panel Símbolos", A::ShowTab(0, crate::studio::P_SYMBOLS), None),
+                    S(),
                     sub("Encaje", vec![a("Llenar marco proporcionalmente", A::FitContent(Fit::FillProportional), Some("Alt+Shift+Cmd+C")), a("Encajar contenido proporcionalmente", A::FitContent(Fit::FitProportional), Some("Alt+Shift+Cmd+E")), a("Encajar contenido a marco", A::FitContent(Fit::ContentToFrame), None), a("Encajar marco a contenido", A::FitContent(Fit::FrameToContent), None), a("Centrar contenido", A::FitContent(Fit::Center), None)]),
                     sub("Efectos", vec![a("Sombra paralela", A::DropShadow, None), a("Resplandor exterior", A::OuterGlow, None), a("Borrar efectos", A::ClearEffects, None), S(), a("Panel Efectos", A::ShowTab(0, crate::studio::P_EFFECTS), None)]),
                 ],
@@ -651,7 +670,7 @@ impl App {
                     a("Ecualizar", A::Equalize, None),
                     S(),
                     a("Tamaño de imagen…", A::ImageSize, None),
-                    a("Tamaño del lienzo…", A::CanvasSize, None),
+                    a("Tamaño del Lienzo…", A::CanvasSize, None),
                     a("Recortar a la selección", A::CropToSelection, None),
                 ],
             ),

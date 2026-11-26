@@ -843,7 +843,7 @@ impl App {
     }
 
     pub fn rotate_canvas(&mut self, deg: i32) {
-        self.edit("Rotar lienzo", |t| {
+        self.edit("Rotar Lienzo", |t| {
             let i = t.page;
             let Some(p) = t.pages().get(i).cloned() else { return };
             let (w, h) = (p.w, p.h);
@@ -929,7 +929,7 @@ pub fn renumber(doc: &mut Document) {
         if kind == DocKind::Layout {
             p.name = format!("{}", k + 1);
         } else if p.name.is_empty() {
-            p.name = format!("Mesa de trabajo {}", k + 1);
+            p.name = format!("Lienzo {}", k + 1);
         }
     }
 }

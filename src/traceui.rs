@@ -247,7 +247,10 @@ impl App {
         let skip = self.trace.skip;
         let found = self.tab().and_then(|tab| {
             let valid = self.trace.source.filter(|id| self.trace.source_doc == active && tab.doc.get(*id).is_some_and(|n| n.visible && matches!(n.kind, Kind::Pixel(_))));
-            let id = valid.or_else(|| pick_source(tab, skip))?;
+            // The picture chosen (or just placed) is the one traced; else the one being traced,
+            // else the largest on the page.
+            let chosen = tab.selected().iter().find_map(|n| picture_of(n)).filter(|id| Some(*id) != skip);
+            let id = chosen.or(valid).or_else(|| pick_source(tab, skip))?;
             let Some(Node { kind: Kind::Pixel(pd), .. }) = tab.doc.get(id) else { return None };
             let scale = pd.xf.a().determinant().abs().sqrt();
             let px_per_pt = if scale > 1e-9 { 1.0 / scale } else { 1.0 };

@@ -25,8 +25,9 @@ pub fn side_w(edge_gap: bool) -> f32 {
 /// The palettes that open from the Tools sidebar's strip, per mode.
 pub fn palettes(p: Persona) -> Vec<u8> {
     match p {
-        Persona::Vector => vec![P_COLOR, P_SWATCHES, P_FILL, P_OUTLINE, P_EFFECTS, P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_GLYPHS, P_NAVIGATOR, P_HISTORY],
-        Persona::Layout => vec![P_COLOR, P_SWATCHES, P_FILL, P_OUTLINE, P_EFFECTS, P_STYLES, P_CHARACTER, P_PARAGRAPH, P_WRAP, P_GLYPHS, P_PREFLIGHT, P_HISTORY],
+        // Text, fill and stroke are in Estilo, which shows what the selection has.
+        Persona::Vector => vec![P_COLOR, P_SWATCHES, P_STYLE, P_SYMBOLS, P_EFFECTS, P_TRANSFORM, P_ALIGN, P_GLYPHS, P_NAVIGATOR, P_HISTORY],
+        Persona::Layout => vec![P_COLOR, P_SWATCHES, P_STYLE, P_SYMBOLS, P_EFFECTS, P_STYLES, P_WRAP, P_GLYPHS, P_PREFLIGHT, P_HISTORY],
         Persona::Pixel => vec![P_COLOR, P_SWATCHES, P_BRUSHES, P_ADJUST, P_EFFECTS, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_TRANSFORM, P_HISTORY],
         Persona::Trace => vec![P_COLOR, P_SWATCHES, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_HISTORY],
     }
@@ -40,10 +41,13 @@ impl App {
 
     pub fn open_palette(&mut self, id: u8) {
         self.settings.right_open = true;
+        // Text, fill and stroke live in Estilo (it shows what the selection has).
+        let id = if matches!(id, P_CHARACTER | P_PARAGRAPH | P_FILL | P_OUTLINE) && !palettes(self.persona).contains(&id) { P_STYLE } else { id };
         if self.docked().contains(&id) {
             self.dock_focus = Some(id);
         } else {
             self.spring = Some(id);
+            self.spring_sticky = true;
             self.spring_left = None;
         }
     }
@@ -166,13 +170,20 @@ impl App {
             if resp.clicked() {
                 if pinned {
                     self.dock_focus = Some(*id);
+                } else if open && self.spring_sticky {
+                    self.spring = None;
+                    self.spring_sticky = false;
                 } else {
-                    self.spring = if open { None } else { Some(*id) };
+                    // Chosen with a click, it stays open to keep using it (its × closes it).
+                    self.spring = Some(*id);
+                    self.spring_sticky = true;
                     self.spring_left = None;
                 }
             }
         }
         match hovered {
+            // A palette kept open stays; hovering others doesn't swap it.
+            Some(_) if self.spring_sticky && self.spring.is_some() => self.rail_hover = None,
             Some(id) if !docked.contains(&id) => {
                 let since = *self.rail_hover.get_or_insert((id, now));
                 if since.0 != id {
@@ -206,6 +217,7 @@ impl App {
         let x = if right_side { self.rail_rect.left() - size.x - 10.0 } else { self.rail_rect.right() + 10.0 };
         let pos = egui::pos2(x, (self.rail_rect.bottom() - size.y).max(60.0));
         let mut pin = false;
+        let mut close = false;
         let area = egui::Area::new(egui::Id::new("spring-palette")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             let card = Rect::from_min_size(ui.max_rect().min, size);
             ui.painter().add(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(if pal.dark { 120 } else { 45 }) }.as_shape(card, CornerRadius::same(crate::theme::CARD_RADIUS)));
@@ -220,6 +232,12 @@ impl App {
             }
             crate::icons::paint(ui, "pin", pr.shrink(4.0), pal.muted);
             pin = presp.clicked();
+            // Pixelmator's close button: a small circle with ×, left of the pin.
+            let xr = Rect::from_center_size(egui::pos2(card.right() - 44.0, card.top() + 17.0), Vec2::splat(20.0));
+            let xresp = ui.interact(xr, ui.id().with(("spring-close", id)), Sense::click()).on_hover_text("Cerrar");
+            ui.painter().circle_filled(xr.center(), 8.0, if xresp.hovered() { pal.hover } else { if pal.dark { Color32::from_white_alpha(18) } else { Color32::from_black_alpha(14) } });
+            crate::icons::paint(ui, "x", Rect::from_center_size(xr.center(), Vec2::splat(10.0)), if xresp.hovered() { pal.ink } else { pal.muted });
+            close = xresp.clicked();
             let body = Rect::from_min_max(egui::pos2(card.left() + 10.0, card.top() + 34.0), egui::pos2(card.right() - 10.0, card.bottom() - 8.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 let out = egui::ScrollArea::vertical().id_salt(("spring", id)).auto_shrink(false).show(ui, |ui| {
@@ -235,13 +253,19 @@ impl App {
             ui.allocate_rect(card, Sense::hover());
         });
         if pin {
+            self.spring_sticky = false;
             self.toggle_dock(id);
+            return;
+        }
+        if close {
+            self.spring = None;
+            self.spring_sticky = false;
             return;
         }
         let now = ctx.input(|i| i.time);
         let inside = ctx.input(|i| i.pointer.hover_pos()).map(|p| area.response.rect.expand(10.0).contains(p) || self.rail_rect.contains(p)).unwrap_or(false);
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.any_popup_open() || ctx.egui_wants_keyboard_input();
-        if inside || busy {
+        if inside || busy || self.spring_sticky {
             self.spring_left = None;
         } else {
             let since = *self.spring_left.get_or_insert(now);
@@ -251,8 +275,9 @@ impl App {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() {
             self.spring = None;
+            self.spring_sticky = false;
         }
     }
 }

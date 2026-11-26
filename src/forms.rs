@@ -138,7 +138,7 @@ pub fn forms_list(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16
         if let Some(li) = filter.and_then(|f| f.checked_sub(COLLECTIONS.len())) {
             let Some(lib) = libs.get(li) else { return };
             if lib.shapes.is_empty() {
-                ui.label(RichText::new("Esta biblioteca no tiene formas todavía: elige una forma en el lienzo y pulsa «Añadir la selección» en «Mis formas».").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Esta biblioteca no tiene formas todavía: elige una forma en el Lienzo y pulsa «Añadir la selección» en «Mis formas».").size(11.5).color(pal.muted));
             }
             for (si, s) in lib.shapes.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
@@ -270,7 +270,7 @@ impl App {
         }
         let mut stroke_on = !self.stroke.paint.is_none();
         let stroke_was = stroke_on;
-        crate::theme::section(ui, &pal, "Contorno", Some(&mut stroke_on), |ui| self.panel_outline(ui));
+        crate::theme::section(ui, &pal, "Trazado", Some(&mut stroke_on), |ui| self.panel_outline(ui));
         if stroke_on != stroke_was {
             let key = egui::Id::new("forms-last-stroke");
             if stroke_on {
@@ -286,7 +286,7 @@ impl App {
             self.apply_paint_to_selection(false);
         }
         ui.add_space(6.0);
-        if ui.add_sized(Vec2::new(ui.available_width(), 24.0), egui::Button::new("Restablecer estilo")).on_hover_text("Relleno violeta y contorno negro de 1 pt").clicked() {
+        if ui.add_sized(Vec2::new(ui.available_width(), 24.0), egui::Button::new("Restablecer estilo")).on_hover_text("Relleno violeta y trazado negro de 1 pt").clicked() {
             self.fill = Paint::Solid(Rgba::hex(0x7B5CFF));
             self.stroke = StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0);
             self.apply_paint_to_selection(true);
@@ -347,7 +347,7 @@ impl App {
             }
         }
         let mut w = self.stroke.width;
-        if pslider(ui, "Grosor del contorno", &mut w, 0.0..=50.0, " pt", 1, false).changed() {
+        if pslider(ui, "Grosor del trazado", &mut w, 0.0..=50.0, " pt", 1, false).changed() {
             self.stroke.width = w;
             self.live_edit("Grosor de trazo", |t| {
                 for id in &ids {

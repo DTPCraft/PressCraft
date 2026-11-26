@@ -102,7 +102,9 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Star => i("Estrella", "star", 'U'),
         Tool::Shape(k) => i(k.name(), k.icon(), 'U'),
         Tool::Line => i("Línea", "slash", '\\'),
-        Tool::ArtText => i("Texto artístico", "type", 'T'),
+        // One Text tool (Affinity's and CorelDRAW's): a click and typing make artistic text, a
+        // drag makes a text frame for paragraphs.
+        Tool::ArtText => i("Texto", "type", 'T'),
         Tool::FrameText => i("Marco de texto", "text-cursor-input", 'T'),
         Tool::Gradient => i("Degradado", "blend", 'G'),
         Tool::Fill => i("Relleno", "paint-bucket", 'K'),
@@ -132,7 +134,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Connector(s) => i(s.name(), s.icon(), ' '),
         Tool::Calligraphic => i("Línea caligráfica", "calligraphy", 'B'),
         Tool::Mesh => i("Relleno de malla", "mesh", ' '),
-        Tool::Outline => i("Contorno", "outline-pen", 'Q'),
+        Tool::Outline => i("Trazado", "outline-pen", 'Q'),
         Tool::Transparency => i("Transparencia", "transparency", ' '),
         Tool::Shadow => i("Sombra", "shadow", ' '),
         Tool::Extrude => i("Extrusión", "extrude", ' '),
@@ -167,8 +169,8 @@ pub struct Group {
 // and centre point), a double click edits its nodes (Tool::Node, which has no button).
 const MOVE: Group = Group { name: "Selección", tools: &[Tool::Move] };
 // 2 — Frames, artistic text, tables.
-const FRAMES: Group = Group { name: "Marcos", tools: &[Tool::FrameText, Tool::RectFrame, Tool::EllipseFrame] };
-const ART_TEXT: Group = Group { name: "Texto artístico", tools: &[Tool::ArtText] };
+const FRAMES: Group = Group { name: "Marcos de imagen", tools: &[Tool::RectFrame, Tool::EllipseFrame] };
+const ART_TEXT: Group = Group { name: "Texto", tools: &[Tool::ArtText] };
 const TABLE: Group = Group { name: "Tabla", tools: &[Tool::Table] };
 // 3 — Shapes and lines: «Formas y figuras» (FORMS, by collection), drawing, artistic lines and
 // connectors.
@@ -193,7 +195,7 @@ pub const FLOW: &[Tool] = &[
 const CONNECTORS: Group = Group { name: "Conectores", tools: &[Tool::Connector(ConnStyle::Straight), Tool::Connector(ConnStyle::Elbow), Tool::Connector(ConnStyle::Curved)] };
 // 4 — Fill and outline.
 const FILLS: Group = Group { name: "Relleno interactivo", tools: &[Tool::Gradient, Tool::Mesh, Tool::Fill, Tool::Eyedropper] };
-const OUTLINE: Group = Group { name: "Contorno", tools: &[Tool::Outline] };
+const OUTLINE: Group = Group { name: "Trazado", tools: &[Tool::Outline] };
 // 5 — Effects.
 const EFFECTS: Group = Group { name: "Efectos", tools: &[Tool::Transparency, Tool::Shadow, Tool::Extrude, Tool::Envelope, Tool::Perspective] };
 // 6 — Pages (and cutting pages and paths).
@@ -284,7 +286,7 @@ pub fn collection_of(t: Tool) -> Option<usize> {
 }
 
 /// The sections of the tools bar, by what they do (each studio shows the ones it uses).
-pub const SECTIONS: [&str; 9] = ["Selección", "Marcos, texto y tablas", "Formas y líneas", "Relleno y contorno", "Efectos", "Página", "Píxeles", "Vista", "Colores"];
+pub const SECTIONS: [&str; 9] = ["Selección", "Marcos, texto y tablas", "Formas y líneas", "Relleno y trazado", "Efectos", "Página", "Píxeles", "Vista", "Colores"];
 
 /// The tool buttons each studio shows, section by section (None separates sections).
 pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
@@ -354,8 +356,8 @@ pub fn group_of(p: Persona, t: Tool) -> Option<&'static Group> {
 
 pub fn tool_hint(t: Tool) -> &'static str {
     match t {
-        Tool::Move => "Clic: elige el objeto (su caja, tiradores y punto central); arrastra para moverlo. Junto a una esquina aparece el giro y junto al tirador del centro de un lado, la inclinación. Doble clic: edita sus nodos (o su texto). Mayús añade a la selección, ⌥ duplica al arrastrar.",
-        Tool::Node => "Edición de nodos de la Selección. Arrastra nodos y manejadores; ⇧ clic o un recuadro eligen varios; doble clic en un nodo cambia su tipo (cúspide → simétrico → suavizado). Las flechas muestran la dirección, el círculo el nodo inicial y el triángulo el final. Esc o un clic fuera vuelven a la selección. ⌫ borra los nodos.",
+        Tool::Move => "Clic: elige el objeto (su caja, tiradores y punto central); arrastra para moverlo. Junto a una esquina aparece el giro y junto al tirador del centro de un lado, la inclinación. Doble clic: edita sus nodos (o su texto). Mayús añade a la selección, ⌥ duplica al arrastrar. Un degradado muestra sus extremos y colores sobre el objeto: arrástralos para girarlo, estirarlo o mover sus colores.",
+        Tool::Node => "Edición de nodos de la Selección. Arrastra nodos y manejadores; ⇧ clic o un recuadro eligen varios; doble clic en un nodo cambia su tipo (cúspide → simétrico → suavizado). Las flechas muestran la dirección, el círculo el nodo inicial y el triángulo el final. Un trazado de grosor variable muestra sus puntos de grosor: arrástralos a lo largo o hacia fuera; ⌥ clic en la línea añade uno (y la vuelve variable), doble clic lo quita. Esc o un clic fuera vuelven a la selección. ⌫ borra los nodos.",
         Tool::Hand => "Arrastra para desplazar la vista. Con cualquier herramienta, mantén la barra espaciadora.",
         Tool::Zoom => "Clic para acercar, ⌥ clic para alejar, arrastra un rectángulo para encuadrar.",
         Tool::Eyedropper => "Clic para tomar un color del documento (⌥ para el trazo o el color secundario).",
@@ -363,9 +365,9 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Pencil => "Arrastra para dibujar a mano alzada; la curva se suaviza al soltar.",
         Tool::VBrush => "Arrastra para pintar un trazo vectorial con el grosor de la barra contextual.",
         Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Line | Tool::Shape(_) => "Arrastra para dibujar. Mayús mantiene las proporciones, ⌥ dibuja desde el centro. Mantén pulsado el botón «Formas y figuras» para elegir otra.",
-        Tool::ArtText => "Clic para escribir texto artístico, o en un texto para editarlo.",
+        Tool::ArtText => "Haz clic y escribe para crear texto artístico (crece con lo que escribes; tamaño, fuente y efectos de objeto). Arrastra para trazar un marco de texto donde escribir o pegar párrafos, con columnas, sangrías, capitulares y todas las opciones de párrafo (mientras escribes, su regla de tabulaciones aparece encima). Clic en el borde de una forma o una línea: el texto sigue ese trazado. Clic en un texto existente: lo editas.",
         Tool::FrameText => "Arrastra para crear un marco de texto, o haz clic en un texto para editarlo.",
-        Tool::Gradient => "Arrastra sobre un objeto (o una capa de píxeles) para aplicar un degradado; ⌥ lo hace radial.",
+        Tool::Gradient => "Arrastra sobre un objeto (o una capa de píxeles) para aplicar un degradado; ⌥ lo hace radial. En el objeto elegido: arrastra sus extremos para girarlo o estirarlo, sus colores para moverlos y su línea para moverlo entero; doble clic en la línea añade un color.",
         Tool::Fill => "Clic en un objeto para darle el color de relleno actual.",
         Tool::Knife => "Clic sobre una curva para cortarla en ese punto.",
         Tool::RectFrame | Tool::EllipseFrame => "Arrastra para crear un marco de imagen; Archivo › Colocar… lo llena.",
@@ -382,10 +384,10 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Dodge | Tool::Burn | Tool::Sponge => "Pinta para aclarar, oscurecer o quitar saturación.",
         Tool::Rect3 | Tool::Ellipse3 => "Arrastra la base (en cualquier ángulo), suelta y mueve el puntero para dar la altura; haz clic para terminar.",
         Tool::Table => "Arrastra para crear una tabla. Con la tabla elegida, haz doble clic en una celda para escribir en ella desde la paleta.",
-        Tool::Connector(_) => "Arrastra de un objeto a otro para unirlos: la línea los sigue cuando se mueven. Las puntas de flecha están en Contorno.",
+        Tool::Connector(_) => "Arrastra de un objeto a otro para unirlos: la línea los sigue cuando se mueven. Las puntas de flecha están en Trazado.",
         Tool::Calligraphic => "Arrastra para trazar una línea caligráfica: el grosor cambia con la dirección, como una plumilla.",
         Tool::Mesh => "Haz clic en un objeto para darle un relleno de malla; luego elige un nodo y su color en la paleta.",
-        Tool::Outline => "Clic en un objeto para darle el contorno de la paleta. Con grosor variable, sus puntos aparecen en la línea elegida: arrástralos a lo largo o hacia fuera; ⌥ clic en la línea añade uno y doble clic lo quita.",
+        Tool::Outline => "Clic en un objeto para darle el trazado de la paleta. Con grosor variable, sus puntos aparecen en la línea elegida: arrástralos a lo largo o hacia fuera; ⌥ clic en la línea añade uno y doble clic lo quita.",
         Tool::Transparency => "Arrastra sobre un objeto para que se desvanezca en esa dirección; ⌥ lo hace radial. La paleta da transparencia uniforme.",
         Tool::Shadow => "Arrastra desde un objeto para darle una sombra en esa dirección y a esa distancia.",
         Tool::Extrude => "Arrastra desde un objeto para extruirlo en profundidad, en esa dirección.",
@@ -490,6 +492,10 @@ pub enum Drag {
     Vector { page: usize, tool: Tool, node: u64, start: Point, cur: Point, orig: Node },
     /// An envelope (kind 0) or perspective (kind 1) handle.
     FxHandle { node: u64, kind: u8, idx: usize, orig: Node },
+    /// A bracket of a path text, dragged along its path (`end`: the end bracket).
+    PathBracket { node: u64, end: bool },
+    /// A handle of a pattern-like fill on the canvas (src/fillgizmo.rs).
+    FillGizmo { node: u64, extra: Option<usize>, part: crate::fillgizmo::FillPart, page: usize, start: Point, corner: Point, reach: f64, orig: Paint },
     /// A page edge or corner (0..8, as the selection handles).
     PageResize { page: usize, handle: usize, start: Point, w0: f64, h0: f64 },
     /// A guide being moved with the Move tool (on every page when `all`): `pos` is where it is
@@ -1010,7 +1016,7 @@ impl SnapOpts {
         ("Cuadrícula", "Las líneas de la cuadrícula mientras se ve"),
         ("Bordes de los objetos", "Los lados de la caja de cada objeto"),
         ("Centros de los objetos", "El centro de cada objeto"),
-        ("Nodos de los trazados", "Los puntos de los contornos de los objetos"),
+        ("Nodos de los trazados", "Los puntos de los trazados de los objetos"),
         ("Puntos enteros (píxeles)", "Lo que no se ajusta a nada cae en puntos enteros, o en los píxeles de un documento de píxeles"),
         ("Mostrar el ajuste", "Las líneas y puntos donde se ajusta"),
     ];

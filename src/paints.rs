@@ -27,11 +27,12 @@ pub fn fill_path_rule(target: &mut Pixmap, path: &tiny_skia::Path, local: &BezPa
         Paint::Pattern(pf) => {
             let k = (a.determinant().abs().sqrt()).clamp(0.05, 64.0);
             let tile = pattern_tile(pf, k);
-            let tr = Transform::from_rotate(pf.angle as f32).pre_scale((1.0 / k) as f32, (1.0 / k) as f32);
+            let tr = Transform::from_translate(pf.offset[0] as f32, pf.offset[1] as f32).pre_concat(Transform::from_rotate(pf.angle as f32)).pre_scale((1.0 / k) as f32, (1.0 / k) as f32);
             let shader = tiny_skia::Pattern::new(tile.as_ref(), SpreadMode::Repeat, FilterQuality::Bilinear, 1.0, tr);
             let paint = tiny_skia::Paint { shader, anti_alias: true, ..Default::default() };
             target.fill_path(path, &paint, rule, skia_xf(a), clip);
         }
+        Paint::Dots(d) => fill_dots(target, path, d, bbox, a, clip, rule),
         _ => {
             if bbox.width() <= 1e-6 || bbox.height() <= 1e-6 {
                 return;
@@ -65,8 +66,12 @@ pub fn box_image(p: &Paint, local: &BezPath, bbox: Rect, k: f64) -> Pixmap {
                     g.color_at(d)
                 }
                 Paint::Texture(t) => {
-                    let (px, py) = (bbox.x0 + u * bbox.width(), bbox.y0 + v * bbox.height());
+                    let (px, py) = (bbox.x0 + u * bbox.width() - t.offset[0], bbox.y0 + v * bbox.height() - t.offset[1]);
                     t.a.lerp(t.b, texture_value(t, px, py))
+                }
+                Paint::Procedural(pf) => {
+                    let (px, py) = (bbox.x0 + u * bbox.width(), bbox.y0 + v * bbox.height());
+                    pf.colors.color_at(proc_value(pf, px, py))
                 }
                 other => other.sample(u, v),
             };
@@ -146,8 +151,43 @@ fn distance_field(local: &BezPath, bbox: Rect, w: u32, h: u32) -> Vec<f32> {
     d.iter().map(|v| (v / max).clamp(0.0, 1.0)).collect()
 }
 
+/// Draws motif shapes (a pattern tile's, a symbol's, a line's motif) scaled by `m` into `pm`;
+/// `tint` paints them all in that colour instead of their own.
+pub fn draw_shapes(pm: &mut Pixmap, shapes: &[MotifShape], m: Affine, tint: Option<&Paint>, clip: Option<&Mask>) {
+    for s in shapes {
+        let local = s.path.to_bez();
+        let Some(sp) = to_skia_path(&local) else { continue };
+        let bbox = kurbo::Shape::bounding_box(&local);
+        let fill = tint.unwrap_or(&s.fill);
+        fill_path(pm, &sp, &local, fill, bbox, m, clip);
+        if let Some((p, w)) = &s.stroke {
+            let p = tint.unwrap_or(p);
+            let st = StrokeStyle { paint: p.clone(), width: *w, ..Default::default() };
+            crate::strokes::draw(pm, &local, &st, bbox, m, clip, matches!(local.elements().last(), Some(kurbo::PathEl::ClosePath)));
+        }
+    }
+}
+
 /// One tile of a pattern at `k` pixels per point.
 pub fn pattern_tile(pf: &PatternFill, k: f64) -> Pixmap {
+    // A tile made from objects: their shapes (or picture) in a box `scale` points wide.
+    if let Some(t) = &pf.tile {
+        let (tw, th) = (t.w.max(1e-6), t.h.max(1e-6));
+        let w_pt = pf.scale.max(1.0);
+        let h_pt = w_pt * th / tw;
+        let (nw, nh) = (((w_pt * k).round() as u32).clamp(2, 1024), ((h_pt * k).round() as u32).clamp(2, 1024));
+        let mut pm = Pixmap::new(nw, nh).unwrap();
+        if pf.bg.a > 0.0 {
+            pm.fill(skia_color(pf.bg));
+        }
+        let m = Affine::scale_non_uniform(nw as f64 / tw, nh as f64 / th);
+        if let Some(img) = &t.image {
+            let tr = skia_xf(Affine::scale_non_uniform(nw as f64 / img.w() as f64, nh as f64 / img.h() as f64));
+            pm.draw_pixmap(0, 0, img.0.as_ref().as_ref(), &tiny_skia::PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None);
+        }
+        draw_shapes(&mut pm, &t.shapes, m, None, None);
+        return pm;
+    }
     let s = (pf.scale.max(1.0) * k).clamp(4.0, 512.0) as f32;
     let n = s.ceil() as u32;
     let mut pm = Pixmap::new(n, n).unwrap();
@@ -255,6 +295,116 @@ pub fn pattern_tile(pf: &PatternFill, k: f64) -> Pixmap {
             }
             pb.close();
         }
+        PatternKind::Triangles => {
+            pb.move_to(0.0, s);
+            pb.line_to(s / 2.0, 0.0);
+            pb.line_to(s, s);
+            pb.close();
+        }
+        PatternKind::Diamonds => {
+            pb.move_to(s / 2.0, 0.0);
+            pb.line_to(s, s / 2.0);
+            pb.line_to(s / 2.0, s);
+            pb.line_to(0.0, s / 2.0);
+            pb.close();
+        }
+        PatternKind::Crosses => {
+            let t = s * 0.12;
+            rect(&mut pb, s / 2.0 - t, s * 0.25, t * 2.0, s * 0.5);
+            rect(&mut pb, s * 0.25, s / 2.0 - t, s * 0.5, t * 2.0);
+        }
+        PatternKind::Hearts => {
+            let (cx, cy, r) = (s / 2.0, s * 0.42, s * 0.16);
+            pb.move_to(cx, cy + r * 2.4);
+            pb.cubic_to(cx - r * 3.2, cy + r * 0.4, cx - r * 1.6, cy - r * 2.0, cx, cy - r * 0.4);
+            pb.cubic_to(cx + r * 1.6, cy - r * 2.0, cx + r * 3.2, cy + r * 0.4, cx, cy + r * 2.4);
+            pb.close();
+        }
+        PatternKind::Herringbone => {
+            let mut st = tiny_skia::PathBuilder::new();
+            for off in [-s, 0.0] {
+                st.move_to(0.0, s * 0.5 + off);
+                st.line_to(s * 0.5, off);
+                st.move_to(s * 0.5, off);
+                st.line_to(s, s * 0.5 + off);
+                st.move_to(0.0, s + off);
+                st.line_to(s * 0.5, s * 0.5 + off);
+                st.move_to(s * 0.5, s * 0.5 + off);
+                st.line_to(s, s + off);
+            }
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w * 1.6, line_cap: tiny_skia::LineCap::Square, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Weave => {
+            let h = s / 2.0;
+            let g = line_w * 0.6;
+            for (x, y, horiz) in [(0.0, 0.0, true), (h, 0.0, false), (0.0, h, false), (h, h, true)] {
+                if horiz {
+                    for k in 0..3 {
+                        rect(&mut pb, x + g, y + g + k as f32 * (h - 2.0 * g) / 3.0, h - 2.0 * g, (h - 2.0 * g) / 3.0 - g * 0.5);
+                    }
+                } else {
+                    for k in 0..3 {
+                        rect(&mut pb, x + g + k as f32 * (h - 2.0 * g) / 3.0, y + g, (h - 2.0 * g) / 3.0 - g * 0.5, h - 2.0 * g);
+                    }
+                }
+            }
+        }
+        PatternKind::Plaid => {
+            let mut light = paint.clone();
+            let c = pf.fg;
+            light.set_color(skia_color(Rgba { a: c.a * 0.45, ..c }));
+            let mut bands = tiny_skia::PathBuilder::new();
+            if let Some(r) = tiny_skia::Rect::from_xywh(0.0, s * 0.3, s, s * 0.4) {
+                bands.push_rect(r);
+            }
+            if let Some(r) = tiny_skia::Rect::from_xywh(s * 0.3, 0.0, s * 0.4, s) {
+                bands.push_rect(r);
+            }
+            if let Some(p) = bands.finish() {
+                pm.fill_path(&p, &light, FillRule::Winding, Transform::identity(), None);
+            }
+            rect(&mut pb, 0.0, s * 0.47, s, line_w * 0.6);
+            rect(&mut pb, s * 0.47, 0.0, line_w * 0.6, s);
+        }
+        PatternKind::Houndstooth => {
+            let q = s / 4.0;
+            // The classic broken check: a square, two teeth and a slanted tail.
+            rect(&mut pb, 0.0, 0.0, q * 2.0, q * 2.0);
+            pb.move_to(q * 2.0, 0.0);
+            pb.line_to(q * 3.0, 0.0);
+            pb.line_to(q * 2.0, q);
+            pb.close();
+            pb.move_to(0.0, q * 2.0);
+            pb.line_to(q, q * 2.0);
+            pb.line_to(0.0, q * 3.0);
+            pb.close();
+            pb.move_to(q * 2.0, q * 2.0);
+            pb.line_to(s, q);
+            pb.line_to(s, q * 2.0);
+            pb.line_to(q * 2.0, s);
+            pb.line_to(q, s);
+            pb.close();
+        }
+        PatternKind::Circles => {
+            let mut st = tiny_skia::PathBuilder::new();
+            st.push_circle(s / 2.0, s / 2.0, s * 0.38);
+            st.push_circle(s / 2.0, s / 2.0, s * 0.2);
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Leaves => {
+            let (cx, cy) = (s / 2.0, s / 2.0);
+            let (l, w) = (s * 0.4, s * 0.17);
+            pb.move_to(cx - l, cy + l * 0.5);
+            pb.cubic_to(cx - l * 0.2, cy - w * 2.2, cx + l * 0.6, cy - w * 1.4, cx + l, cy - l * 0.5);
+            pb.cubic_to(cx + l * 0.2, cy + w * 2.2, cx - l * 0.6, cy + w * 1.4, cx - l, cy + l * 0.5);
+            pb.close();
+        }
     }
     if let Some(p) = pb.finish() {
         pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
@@ -323,19 +473,253 @@ pub fn texture_value(t: &TextureFill, x: f64, y: f64) -> f32 {
             let n = fbm(u, v, t.seed, 3) as f64;
             (((u * 3.0 + n * 4.0).sin() * (v * 2.0 + n * 3.0).cos() + 1.0) / 2.0) as f32
         }
-        TextureKind::Cells => {
-            // Distance to the nearest of one random point per cell.
-            let (cx, cy) = (u.floor() as i32, v.floor() as i32);
-            let mut best = f64::MAX;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let (gx, gy) = (cx + dx, cy + dy);
-                    let px = gx as f64 + hash(gx, gy, t.seed) as f64;
-                    let py = gy as f64 + hash(gx, gy, t.seed ^ 0x55) as f64;
-                    best = best.min((px - u).hypot(py - v));
-                }
+        TextureKind::Cells => (cells(u, v, t.seed).0 / 1.1).min(1.0) as f32,
+        TextureKind::Sand => {
+            let grain = hash((u * 60.0) as i32, (v * 60.0) as i32, t.seed);
+            (fbm(u * 2.0, v * 2.0, t.seed, 3) * 0.5 + grain * 0.5).clamp(0.0, 1.0)
+        }
+        TextureKind::Paper => {
+            let fibres = noise(u * 40.0, v * 3.0, t.seed ^ 9) * 0.25 + noise(u * 3.0, v * 40.0, t.seed ^ 3) * 0.25;
+            (fbm(u * 3.0, v * 3.0, t.seed, 4) * 0.3 + fibres + 0.2).clamp(0.0, 1.0)
+        }
+        TextureKind::Cloth => {
+            let (a, b) = ((u * 24.0 * std::f64::consts::PI).sin(), (v * 24.0 * std::f64::consts::PI).sin());
+            let weave = if ((u * 12.0).floor() as i64 + (v * 12.0).floor() as i64) % 2 == 0 { a.abs() } else { b.abs() };
+            (weave as f32 * 0.7 + fbm(u * 8.0, v * 8.0, t.seed, 2) * 0.3).clamp(0.0, 1.0)
+        }
+        TextureKind::Leather => {
+            let (d1, d2) = cells(u * 5.0, v * 5.0, t.seed);
+            let crease = ((d2 - d1) * 6.0).min(1.0) as f32;
+            (crease * 0.7 + fbm(u * 6.0, v * 6.0, t.seed, 3) * 0.3).clamp(0.0, 1.0)
+        }
+        TextureKind::Cork => {
+            let spots = hash((u * 30.0) as i32, (v * 30.0) as i32, t.seed);
+            let n = fbm(u * 4.0, v * 4.0, t.seed, 4);
+            if spots > 0.82 {
+                0.1
+            } else {
+                n * 0.6 + 0.3
             }
-            (best / 1.1).min(1.0) as f32
+        }
+        TextureKind::Concrete => {
+            let pit = hash((u * 45.0) as i32, (v * 45.0) as i32, t.seed ^ 77);
+            let n = fbm(u * 5.0, v * 5.0, t.seed, 5) * 0.6 + 0.25;
+            if pit > 0.97 {
+                n * 0.3
+            } else {
+                n
+            }
+        }
+        TextureKind::Rust => {
+            let n = fbm(u * 2.5, v * 2.5, t.seed, 6);
+            let speck = fbm(u * 18.0, v * 18.0, t.seed ^ 5, 2);
+            (n * n * 1.3 + speck * 0.25).clamp(0.0, 1.0)
+        }
+        TextureKind::Terrazzo => {
+            let (d1, _) = cells(u * 3.0, v * 3.0, t.seed);
+            let chip = hash((u * 3.0).floor() as i32, (v * 3.0).floor() as i32, t.seed ^ 31);
+            if d1 < 0.22 {
+                chip
+            } else {
+                0.85 + noise(u * 30.0, v * 30.0, t.seed) * 0.1
+            }
+        }
+    }
+}
+
+/// Worley noise: the distances to the nearest and second nearest of one random point per cell.
+fn cells(u: f64, v: f64, seed: u32) -> (f64, f64) {
+    let (cx, cy) = (u.floor() as i32, v.floor() as i32);
+    let (mut d1, mut d2) = (f64::MAX, f64::MAX);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (gx, gy) = (cx + dx, cy + dy);
+            let px = gx as f64 + hash(gx, gy, seed) as f64;
+            let py = gy as f64 + hash(gx, gy, seed ^ 0x55) as f64;
+            let d = (px - u).hypot(py - v);
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+    (d1, d2)
+}
+
+/// Turbulence: octaves of folded noise (|2n − 1|), 0..1.
+fn turbulence(x: f64, y: f64, seed: u32, octaves: u32) -> f32 {
+    let (mut sum, mut amp, mut freq, mut norm) = (0.0f32, 0.5f32, 1.0f64, 0.0f32);
+    for o in 0..octaves {
+        sum += (noise(x * freq, y * freq, seed.wrapping_add(o * 131)) * 2.0 - 1.0).abs() * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    sum / norm.max(1e-6)
+}
+
+/// A procedural fill's value (0..1, mapped to its colours) at a point in points.
+pub fn proc_value(p: &ProcFill, x: f64, y: f64) -> f32 {
+    let s = p.scale.max(1.0);
+    let (sx, sy) = (x - p.offset[0], y - p.offset[1]);
+    let (c, sn) = (p.angle.to_radians().cos(), p.angle.to_radians().sin());
+    let (u, v) = ((sx * c + sy * sn) / s, (-sx * sn + sy * c) / s);
+    let oct = p.detail.clamp(1, 8);
+    let seed = p.seed;
+    use std::f64::consts::{PI, TAU};
+    let raw: f32 = match p.kind {
+        ProcKind::Fractal => fbm(u, v, seed, oct),
+        ProcKind::Turbulence => turbulence(u, v, seed, oct),
+        ProcKind::Marble => (((u * 3.0 + turbulence(u, v, seed, oct) as f64 * 8.0).sin() + 1.0) / 2.0) as f32,
+        ProcKind::Wood => {
+            let r = (u * u + v * v).sqrt() * 8.0 + fbm(u, v, seed, oct) as f64 * 2.0;
+            (r.fract() * 0.8 + 0.2 * fbm(u * 20.0, v * 2.0, seed, 2) as f64) as f32
+        }
+        ProcKind::Cells => cells(u * 2.0, v * 2.0, seed).0.min(1.0) as f32,
+        ProcKind::Cracks => {
+            let (d1, d2) = cells(u * 2.0, v * 2.0, seed);
+            (((d2 - d1) / 0.12).min(1.0) * 0.9 + fbm(u * 4.0, v * 4.0, seed, 3) as f64 * 0.1) as f32
+        }
+        ProcKind::Spots => {
+            let n = fbm(u * 1.5, v * 1.5, seed, oct);
+            ((n - 0.45) * 6.0 + 0.5).clamp(0.0, 1.0)
+        }
+        ProcKind::Camouflage => (fbm(u, v, seed, oct.min(4)) * 4.0).floor() / 3.0,
+        ProcKind::Rays => {
+            let a = v.atan2(u);
+            (((a * 12.0 + fbm(u, v, seed, oct) as f64 * 4.0).sin() + 1.0) / 2.0) as f32
+        }
+        ProcKind::Spiral => {
+            let (a, r) = (v.atan2(u), (u * u + v * v).sqrt());
+            (((a * 3.0 + r * TAU * 2.0).sin() + 1.0) / 2.0) as f32
+        }
+        ProcKind::Rings => {
+            let r = (u * u + v * v).sqrt();
+            (((r * TAU * 2.0 + fbm(u, v, seed, oct) as f64 * 3.0).sin() + 1.0) / 2.0) as f32
+        }
+        ProcKind::Plasma => {
+            let w = (u.sin() + v.sin() + (u + v).sin() + ((u * u + v * v).sqrt() * PI).sin()) / 4.0;
+            ((w + 1.0) / 2.0) as f32 * 0.8 + fbm(u, v, seed, oct) * 0.2
+        }
+        ProcKind::Fabric => {
+            let (a, b) = ((u * 10.0 * PI).sin().abs(), (v * 10.0 * PI).sin().abs());
+            let over = ((u * 5.0).floor() as i64 + (v * 5.0).floor() as i64) % 2 == 0;
+            ((if over { a } else { b }) * 0.8) as f32 + fbm(u * 6.0, v * 6.0, seed, 2) * 0.2
+        }
+        ProcKind::Bark => {
+            let n = fbm(u * 6.0, v * 0.6, seed, oct);
+            (1.0 - ((n - 0.5).abs() * 4.0).min(1.0)) * 0.8 + fbm(u * 20.0, v * 20.0, seed, 2) * 0.2
+        }
+    };
+    (((raw - 0.5) as f64 * p.contrast.clamp(0.0, 3.0) + 0.5).clamp(0.0, 1.0)) as f32
+}
+
+/// Dots on a grid inside the object (vector, so they stay crisp at any zoom): their shape, size
+/// and fade, the grid turned and shifted.
+#[allow(clippy::too_many_arguments)]
+fn fill_dots(target: &mut Pixmap, path: &tiny_skia::Path, d: &DotsFill, bbox: Rect, a: Affine, clip: Option<&Mask>, rule: FillRule) {
+    let to = skia_xf(a);
+    if d.bg.a > 0.0 {
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        paint.set_color(skia_color(d.bg));
+        target.fill_path(path, &paint, rule, to, clip);
+    }
+    // The object as a mask (within the clip there is).
+    let Some(mut mask) = Mask::new(target.width(), target.height()) else { return };
+    mask.fill_path(path, rule, true, to);
+    if let Some(c) = clip {
+        for (v, c) in mask.data_mut().iter_mut().zip(c.data()) {
+            *v = ((*v as u32 * *c as u32) / 255) as u8;
+        }
+    }
+    let k = a.determinant().abs().sqrt().max(1e-6);
+    // Too many dots to see: the grid gets coarser (at most about 120 000).
+    let mut step = d.spacing.max(0.5);
+    let area = bbox.width() * bbox.height();
+    while area / (step * step) > 120_000.0 {
+        step *= 1.5;
+    }
+    let (ca, sa) = (d.angle.to_radians().cos(), d.angle.to_radians().sin());
+    let to_grid = |p: kurbo::Point| ((p.x - d.offset[0]) * ca + (p.y - d.offset[1]) * sa, -(p.x - d.offset[0]) * sa + (p.y - d.offset[1]) * ca);
+    let corners = [bbox.origin(), kurbo::Point::new(bbox.x1, bbox.y0), kurbo::Point::new(bbox.x1, bbox.y1), kurbo::Point::new(bbox.x0, bbox.y1)].map(to_grid);
+    let (gx0, gx1) = (corners.iter().map(|c| c.0).fold(f64::MAX, f64::min), corners.iter().map(|c| c.0).fold(f64::MIN, f64::max));
+    let (gy0, gy1) = (corners.iter().map(|c| c.1).fold(f64::MAX, f64::min), corners.iter().map(|c| c.1).fold(f64::MIN, f64::max));
+    let (fc, fs) = (d.fade_angle.to_radians().cos(), d.fade_angle.to_radians().sin());
+    let proj: Vec<f64> = [bbox.origin(), kurbo::Point::new(bbox.x1, bbox.y0), kurbo::Point::new(bbox.x1, bbox.y1), kurbo::Point::new(bbox.x0, bbox.y1)].iter().map(|p| p.x * fc + p.y * fs).collect();
+    let (p0, p1) = (proj.iter().copied().fold(f64::MAX, f64::min), proj.iter().copied().fold(f64::MIN, f64::max));
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut j = (gy0 / step).floor() as i64 - 1;
+    while (j as f64) * step <= gy1 + step {
+        let shift = if d.stagger && j.rem_euclid(2) == 1 { step / 2.0 } else { 0.0 };
+        let mut i = ((gx0 - shift) / step).floor() as i64 - 1;
+        while (i as f64) * step + shift <= gx1 + step {
+            let (u, v) = (i as f64 * step + shift, j as f64 * step);
+            let p = kurbo::Point::new(d.offset[0] + u * ca - v * sa, d.offset[1] + u * sa + v * ca);
+            let t = if p1 > p0 { ((p.x * fc + p.y * fs) - p0) / (p1 - p0) } else { 0.0 };
+            let r = d.size.max(0.05) / 2.0 * (1.0 - d.fade.clamp(0.0, 1.0) * t);
+            if r * k > 0.15 {
+                dot(&mut pb, d.shape, p, r, d.angle);
+            }
+            i += 1;
+        }
+        j += 1;
+    }
+    if let Some(p) = pb.finish() {
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        paint.set_color(skia_color(d.fg));
+        target.fill_path(&p, &paint, FillRule::EvenOdd, to, Some(&mask));
+    }
+}
+
+/// One dot of a dot fill, centred at `c`, `r` points across (half its size), turned with the grid.
+fn dot(pb: &mut tiny_skia::PathBuilder, shape: DotShape, c: kurbo::Point, r: f64, angle: f64) {
+    let (cx, cy, r) = (c.x as f32, c.y as f32, r as f32);
+    let (ca, sa) = (angle.to_radians().cos() as f32, angle.to_radians().sin() as f32);
+    let at = |x: f32, y: f32| (cx + x * ca - y * sa, cy + x * sa + y * ca);
+    let poly = |pb: &mut tiny_skia::PathBuilder, pts: &[(f32, f32)]| {
+        for (i, (x, y)) in pts.iter().enumerate() {
+            let (px, py) = at(*x, *y);
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+        pb.close();
+    };
+    match shape {
+        DotShape::Circle => pb.push_circle(cx, cy, r),
+        DotShape::Ring => {
+            pb.push_circle(cx, cy, r);
+            pb.push_circle(cx, cy, r * 0.55);
+        }
+        DotShape::Square => poly(pb, &[(-r, -r), (r, -r), (r, r), (-r, r)]),
+        DotShape::Diamond => poly(pb, &[(0.0, -r), (r, 0.0), (0.0, r), (-r, 0.0)]),
+        DotShape::Line => poly(pb, &[(-r, -r * 0.3), (r, -r * 0.3), (r, r * 0.3), (-r, r * 0.3)]),
+        DotShape::Star => {
+            let pts: Vec<(f32, f32)> = (0..10)
+                .map(|i| {
+                    let t = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                    let rr = if i % 2 == 0 { r } else { r * 0.45 };
+                    (rr * t.cos(), rr * t.sin())
+                })
+                .collect();
+            poly(pb, &pts);
+        }
+        DotShape::Heart => {
+            let s = r / 1.2;
+            let pts: Vec<(f32, f32)> = (0..24)
+                .map(|i| {
+                    let t = i as f32 / 24.0 * std::f32::consts::TAU;
+                    // The heart curve, scaled to the dot.
+                    let x = 16.0 * t.sin().powi(3);
+                    let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
+                    (x / 17.0 * s, y / 17.0 * s)
+                })
+                .collect();
+            poly(pb, &pts);
         }
     }
 }

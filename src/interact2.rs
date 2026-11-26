@@ -155,6 +155,72 @@ impl App {
         true
     }
 
+    /// The Node tool's press on a width point (or, with ⌥, on the line: a new one).
+    fn press_width_in_node_mode(&mut self, page: usize, p: Point, mods: egui::Modifiers) -> bool {
+        let ai = self.active;
+        let zoom = self.docs[ai].zoom;
+        let screen = crate::canvas::page_to_screen(&self.docs[ai], self.canvas_rect, page, p);
+        if let Some((g, i)) = self.width_handle_at(screen) {
+            let a = xf_to_screen(&self.docs[ai], self.canvas_rect, g.page);
+            let (c, _) = g.at(g.points[i].t);
+            let apart = g.handles(i).is_some_and(|(h1, h2)| pt(a * h1).distance(pt(a * c)).min(pt(a * h2).distance(pt(a * c))) >= 5.0);
+            if apart || mods.alt {
+                self.docs[ai].snapshot("Punto de grosor");
+                self.drag = Drag::Width { node: g.node, idx: i };
+                return true;
+            }
+        }
+        if !mods.alt {
+            return false;
+        }
+        // Only on free lines and curves (a live shape's own handles keep ⌥).
+        let Some(n) = self.tab().and_then(|t| t.first_selected()).cloned() else { return false };
+        let Kind::Shape(s) = &n.kind else { return false };
+        if crate::tools::has_shape_handles(&s.geom) || !s.stroke.visible() || self.tab().and_then(|t| t.page_of(n.id)) != Some(page) {
+            return false;
+        }
+        let was_plain = s.stroke.width_points().is_none();
+        if was_plain {
+            // Uniform first: two points of the line's own width.
+            let mut probe = n.clone();
+            if let Kind::Shape(ps) = &mut probe.kind {
+                ps.stroke.widths = vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)];
+            }
+            // Measured on the copy, so nothing changes if the press isn't on the line.
+            let tab = &mut self.docs[ai];
+            let before = tab.doc.get(n.id).cloned();
+            crate::tools::replace_node(&mut tab.doc, n.id, probe);
+            let near = self.width_geometry().map(|g| {
+                let (_, d) = g.nearest(p);
+                d * zoom <= 8.0 + g.width * zoom / 2.0
+            });
+            let tab = &mut self.docs[ai];
+            if let Some(b) = before {
+                crate::tools::replace_node(&mut tab.doc, n.id, b);
+            }
+            if near != Some(true) {
+                return false;
+            }
+            self.docs[ai].snapshot("Añadir punto de grosor");
+            self.set_width_points(n.id, vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)], false);
+        }
+        let Some(g) = self.width_geometry().filter(|g| g.page == page) else { return false };
+        let (t, d) = g.nearest(p);
+        if d * zoom > 8.0 + g.width * zoom / 2.0 {
+            return false;
+        }
+        if !was_plain {
+            self.docs[ai].snapshot("Añadir punto de grosor");
+        }
+        let mut pts = g.points.clone();
+        pts.push(WidthPoint::new(t, width_at(&g.points, t)));
+        pts.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let idx = pts.iter().position(|q| (q.t - t).abs() < 1e-12).unwrap_or(0);
+        self.set_width_points(g.node, pts, false);
+        self.drag = Drag::Width { node: g.node, idx };
+        true
+    }
+
     /// The top-level object under a point of page `page`.
     fn object_at(&self, page: usize, p: Point, tol: f64) -> Option<u64> {
         let tab = self.tab()?;
@@ -198,6 +264,16 @@ impl App {
         let ai = self.active;
         let zoom = self.docs[ai].zoom;
         let tol = 4.0 / zoom;
+        // A path text's brackets move along its path (with the tools that show them).
+        if matches!(tool, Tool::Move | Tool::Node | Tool::ArtText | Tool::FrameText) && self.press_path_bracket(page, p) {
+            return true;
+        }
+        // Node: a variable-width line's width points are dragged along and across it (those
+        // right on a thin line are left to the nodes); ⌥ on the line adds one and drags it out,
+        // making a line of one width variable.
+        if tool == Tool::Node && self.press_width_in_node_mode(page, p, mods) {
+            return true;
+        }
         match tool {
             Tool::Rect3 | Tool::Ellipse3 => {
                 if matches!(self.drag, Drag::ThreePt { phase2: true, .. }) {
@@ -264,7 +340,7 @@ impl App {
                 }
                 if let Some(id) = self.object_at(page, p, tol) {
                     let st = if self.stroke.visible() { self.stroke.clone() } else { StrokeStyle::solid(Rgba::BLACK, 1.0) };
-                    self.edit("Contorno", |t| {
+                    self.edit("Trazado", |t| {
                         match t.doc.get_mut(id).map(|n| &mut n.kind) {
                             Some(Kind::Shape(s)) => s.stroke = st,
                             Some(Kind::Text(tx)) => tx.stroke = st,
@@ -383,6 +459,15 @@ impl App {
                 }
                 true
             }
+            Drag::PathBracket { node, end } => {
+                let (node, end) = (*node, *end);
+                self.drag_path_bracket(node, end, pos);
+                true
+            }
+            Drag::FillGizmo { node, extra, part, page, start, corner, reach, orig } => {
+                self.drag_fill_gizmo(*node, *extra, *part, *page, *start, *corner, *reach, orig, pos, mods.shift);
+                true
+            }
             Drag::PageResize { page, handle, start, w0, h0 } => {
                 let p = self.to_page(*page, pos);
                 let d = p - *start;
@@ -469,7 +554,7 @@ impl App {
                 }
                 true
             }
-            Drag::FxHandle { .. } | Drag::PageResize { .. } => true,
+            Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } => true,
             other => {
                 self.drag = other;
                 false
@@ -553,9 +638,9 @@ impl App {
             painter.rect_filled(r, 2.0, if on { accent } else { Color32::WHITE });
             painter.rect_stroke(r, 2.0, Stroke::new(1.2, accent), egui::StrokeKind::Inside);
         };
-        // The Outline tool shows a variable-width line's points: a bar across the line with a
-        // round handle at each edge.
-        if self.tool() == Tool::Outline {
+        // The Outline and Node tools show a variable-width line's points: a bar across the line
+        // with a round handle at each edge.
+        if matches!(self.tool(), Tool::Outline | Tool::Node) {
             if let Some(g) = self.width_geometry() {
                 let a = xf_to_screen(tab, view, g.page);
                 let dragged = if let Drag::Width { idx, .. } = &self.drag { Some(*idx) } else { None };

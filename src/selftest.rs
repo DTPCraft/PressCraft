@@ -41,7 +41,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel") => return,
         // =flyoutall opens it on «Todas» (app.rs sets the filter first).
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
@@ -1140,7 +1140,7 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
             Some(name) => {
                 let lut = crate::colormgmt::lut_for(ColorMode::Cmyk, &name);
                 let blue = lut.as_ref().map(|l| l.map([0.0, 0.0, 1.0])).unwrap_or([0.0, 0.0, 1.0]);
-                crate::colormgmt::set_active(crate::colormgmt::View { lut: None, exposure: 0.0, hdr: false, cmyk: Some(name) });
+                crate::colormgmt::set_active(crate::colormgmt::View { lut: None, exposure: 0.0, hdr: false, cmyk: Some(name), intent: Default::default() });
                 let black = crate::colormgmt::cmyk_to_rgb([0.0, 0.0, 0.0, 1.0]);
                 crate::colormgmt::set_active(crate::colormgmt::View::default());
                 lut.is_some() && (blue[0] > 0.05 || blue[2] < 0.95) && black.r < 0.35 && black.r > 0.05
@@ -1185,6 +1185,33 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
         let wide_ok = fl.and_then(|f| f.lines.iter().find(|x| x.para == 2)).map(|x| ((x.carets.last().copied().unwrap_or(0.0) - x.carets[0]) - 2.0 * normal_w).abs() < 0.5).unwrap_or(false);
         let roman = crate::compose::list_number(4, NumStyle::UpperRoman) == "IV" && crate::compose::list_number(28, NumStyle::LowerAlpha) == "ab";
         check(&format!("composición: sílabas en español, párrafo justificado parejo, tabulación a la derecha, escala horizontal, listas romanas ({} líneas; parejo {even}, sílabas {hyphenated}, tab {tab_ok}, ancho {wide_ok}, romanas {roman}; fines {:?})", lines.len(), lines.iter().map(|x| (x.end, x.carets.last().copied().unwrap_or(0.0).round())).collect::<Vec<_>>()), even && hyphenated && tab_ok && wide_ok && roman, r);
+    }
+    // Text on a path: on a circle the letters stand outside it (each at its radius, turned
+    // along it), flipped they run inside; points go onto the path and back; a click on the
+    // letters finds the caret.
+    {
+        let mut doc = crate::sample::sample_document();
+        let cf = CharFmt { family: "Georgia".into(), style: "Regular".into(), size: 12.0, ..Default::default() };
+        let circle = kurbo::Shape::to_path(&kurbo::Circle::new((100.0, 100.0), 80.0), 0.01);
+        for (sid, fid, flip) in [(71_000u64, 71_001u64, false), (71_002, 71_003, true)] {
+            let tp = TextPath { path: VPath::from_bez(&circle), flip, ..Default::default() };
+            let t = TextData { kind: TextKind::Artistic, w: 200.0, h: 200.0, xf: Xf::default(), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts { path: Some(tp), ..Default::default() } };
+            doc.stories.push(Story { id: sid, paras: vec![Para::new("Texto sobre un círculo", "[Párrafo básico]", cf.clone(), ParaFmt::default())], frames: vec![fid] });
+            doc.pages[0].layers[0].children.push(Node::new(fid, "T", Kind::Text(t)));
+        }
+        let layout = |sid: u64| doc.story(sid).map(|s| crate::text::layout_story(&doc, fonts, s)).unwrap_or_default();
+        // How far from the centre each letter's middle is (a little up from its baseline).
+        let radii = |sid: u64, fid: u64| -> Vec<f64> { layout(sid).frame(fid).map(|f| f.glyphs.iter().map(|g| (crate::text::glyph_affine(Affine::IDENTITY, g) * Point::new(0.25, -0.35) - Point::new(100.0, 100.0)).hypot()).collect()).unwrap_or_default() };
+        let (outside, inside) = (radii(71_000, 71_001), radii(71_002, 71_003));
+        let out_ok = outside.len() > 10 && outside.iter().all(|r| *r > 80.5 && *r < 92.0);
+        let in_ok = inside.len() > 10 && inside.iter().all(|r| *r < 79.5 && *r > 68.0);
+        let w = crate::compose::PathWarp::new(&circle);
+        let back = w.unmap(w.map(Point::new(50.0, 3.0)));
+        let round = (back - Point::new(50.0, 3.0)).hypot() < 0.05;
+        // A click on the fifth letter's middle puts the caret by it.
+        let l = layout(71_000);
+        let hit_ok = l.frame(71_001).and_then(|f| f.glyphs.get(4)).map(|g| crate::text::glyph_affine(Affine::IDENTITY, g) * Point::new(0.3, -0.3)).and_then(|p| l.hit(71_001, p)).is_some_and(|(pa, ch)| pa == 0 && (4..=5).contains(&ch));
+        check(&format!("texto en trazado: por fuera del círculo y, invertido, por dentro; ida y vuelta por el trazado; clic en las letras ({} y {} letras; fuera {out_ok}, dentro {in_ok}, ida y vuelta {round}, clic {hit_ok})", outside.len(), inside.len()), out_ok && in_ok && round && hit_ok, r);
     }
     // Rich text: RTF and HTML give text with its fonts; PostScript names find their family; a
     // character the font lacks is drawn with one that has it.

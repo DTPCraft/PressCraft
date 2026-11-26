@@ -29,7 +29,12 @@ pub struct LGlyph {
     pub sx: f64,
     pub sy: f64,
     pub skew: f64,
+    /// The letter's own turn and lean on a path (a 2×2 matrix); `NO_TURN` in lines.
+    pub turn: [f64; 4],
 }
+
+/// A letter that doesn't turn (set in a line).
+pub const NO_TURN: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
 
 #[derive(Clone, Debug)]
 pub struct LLine {
@@ -69,6 +74,150 @@ pub struct FrameLayout {
     pub fills: Vec<Fill>,
     /// Size the text needs (artistic text sizes itself to it; frames that grow take its height).
     pub natural: (f64, f64),
+    /// Text on a path: how its straight line maps onto the path (carets, selection, clicks).
+    pub warp: Option<Arc<PathWarp>>,
+}
+
+/// A path that text follows: positions along the straight line of text (x along it, y down
+/// from its baseline) mapped onto the path and back.
+#[derive(Clone, Debug, Default)]
+pub struct PathWarp {
+    /// The path flattened, with the distance along it at each point.
+    pts: Vec<(Point, f64)>,
+    closed: bool,
+    /// Distance along the path where the line's x = 0 sits.
+    pub origin: f64,
+    /// The line's baseline in its own coordinates (its y there sits on the path).
+    pub base: f64,
+    /// How far the baseline sits from the path, towards the letters' feet (points).
+    pub lift: f64,
+    /// Where the start and end brackets are along the path.
+    pub from: f64,
+    pub to: f64,
+    /// The box round the path and its letters, in the text's coordinates.
+    pub bounds: Rect,
+}
+
+impl PathWarp {
+    pub fn new(path: &kurbo::BezPath) -> PathWarp {
+        let mut pts: Vec<(Point, f64)> = vec![];
+        let mut closed = false;
+        let mut first: Option<Point> = None;
+        // Only the first sub-path carries text: 0 before it, 1 in it, 2 after it.
+        let mut state = 0;
+        kurbo::flatten(path.iter(), 0.05, |el| match el {
+            kurbo::PathEl::MoveTo(p) => {
+                if state == 0 {
+                    first = Some(p);
+                    pts.push((p, 0.0));
+                    state = 1;
+                } else {
+                    state = 2;
+                }
+            }
+            kurbo::PathEl::LineTo(p) if state == 1 => {
+                let (q, d) = *pts.last().unwrap();
+                let step = (p - q).hypot();
+                if step > 1e-9 {
+                    pts.push((p, d + step));
+                }
+            }
+            kurbo::PathEl::ClosePath if state == 1 => {
+                if let (Some(f), Some(&(q, d))) = (first, pts.last()) {
+                    let step = (f - q).hypot();
+                    if step > 1e-9 {
+                        pts.push((f, d + step));
+                    }
+                }
+                closed = true;
+                state = 2;
+            }
+            _ => {}
+        });
+        PathWarp { pts, closed, ..Default::default() }
+    }
+    pub fn len(&self) -> f64 {
+        self.pts.last().map(|p| p.1).unwrap_or(0.0)
+    }
+    /// The point and unit direction at distance `s` along the path (wrapping round a closed one,
+    /// carrying on straight past the ends of an open one).
+    pub fn at(&self, s: f64) -> (Point, kurbo::Vec2) {
+        let n = self.pts.len();
+        if n < 2 {
+            return (self.pts.first().map(|p| p.0).unwrap_or(Point::ZERO), kurbo::Vec2::new(1.0, 0.0));
+        }
+        let len = self.len();
+        let s = if self.closed && len > 0.0 { s.rem_euclid(len) } else { s };
+        let dir = |i: usize| {
+            let d = self.pts[i + 1].0 - self.pts[i].0;
+            let l = d.hypot();
+            if l > 1e-12 { d / l } else { kurbo::Vec2::new(1.0, 0.0) }
+        };
+        if s <= 0.0 {
+            let t = dir(0);
+            return (self.pts[0].0 + t * s, t);
+        }
+        if s >= len {
+            let t = dir(n - 2);
+            return (self.pts[n - 1].0 + t * (s - len), t);
+        }
+        // Binary search for the segment holding s.
+        let (mut lo, mut hi) = (0usize, n - 1);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if self.pts[mid].1 <= s {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (a, da) = self.pts[lo];
+        let (b, db) = self.pts[hi];
+        let k = if db > da { (s - da) / (db - da) } else { 0.0 };
+        // A direction smoothed across the corner between flattened segments.
+        let t0 = dir(lo);
+        let t = if k > 0.5 && hi + 1 < n {
+            let t1 = dir(hi);
+            let m = t0 * (1.5 - k) + t1 * (k - 0.5);
+            let l = m.hypot();
+            if l > 1e-9 { m / l } else { t0 }
+        } else if k < 0.5 && lo > 0 {
+            let tp = dir(lo - 1);
+            let m = tp * (0.5 - k) + t0 * (0.5 + k);
+            let l = m.hypot();
+            if l > 1e-9 { m / l } else { t0 }
+        } else {
+            t0
+        };
+        (a.lerp(b, k), t)
+    }
+    /// The side of the path the letters' feet point to (the path's direction turned a right angle).
+    fn normal(t: kurbo::Vec2) -> kurbo::Vec2 {
+        kurbo::Vec2::new(-t.y, t.x)
+    }
+    /// A point of the straight line mapped onto the path.
+    pub fn map(&self, p: Point) -> Point {
+        let (q, t) = self.at(self.origin + p.x);
+        q + PathWarp::normal(t) * (p.y - self.base + self.lift)
+    }
+    /// A point near the path mapped back onto the straight line.
+    pub fn unmap(&self, p: Point) -> Point {
+        let mut best = (f64::MAX, 0.0, 0.0);
+        for w in self.pts.windows(2) {
+            let (a, da) = w[0];
+            let (b, db) = w[1];
+            let ab = b - a;
+            let l2 = ab.hypot2();
+            let k = if l2 > 1e-12 { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let q = a.lerp(b, k);
+            let d = (p - q).hypot2();
+            if d < best.0 {
+                let t = if l2 > 1e-12 { ab / l2.sqrt() } else { kurbo::Vec2::new(1.0, 0.0) };
+                best = (d, da + (db - da) * k, (p - q).dot(PathWarp::normal(t)));
+            }
+        }
+        Point::new(best.1 - self.origin, best.2 + self.base - self.lift)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -100,9 +249,58 @@ impl StoryLayout {
         }
         best
     }
+    /// The caret at (para, ch) as a line in its frame's own coordinates (across the path for
+    /// text on a path).
+    pub fn caret_line(&self, para: usize, ch: usize) -> Option<(u64, Point, Point)> {
+        let (fid, x, top, bottom) = self.caret(para, ch)?;
+        let (a, b) = (Point::new(x, top), Point::new(x, bottom));
+        Some(match self.frame(fid).and_then(|f| f.warp.as_ref()) {
+            Some(w) => (fid, w.map(a), w.map(b)),
+            None => (fid, a, b),
+        })
+    }
+    /// The selection as four-cornered pieces in each frame's own coordinates (many small ones
+    /// along a path).
+    pub fn selection_quads(&self, a: (usize, usize), b: (usize, usize)) -> Vec<(u64, [Point; 4])> {
+        let mut out = vec![];
+        for (fid, r) in self.selection_rects(a, b) {
+            match self.frame(fid).and_then(|f| f.warp.as_ref()) {
+                Some(w) => {
+                    let steps = ((r.width() / 2.0).ceil() as usize).clamp(1, 400);
+                    for i in 0..steps {
+                        let x0 = r.x0 + r.width() * i as f64 / steps as f64;
+                        let x1 = r.x0 + r.width() * (i + 1) as f64 / steps as f64;
+                        out.push((fid, [w.map(Point::new(x0, r.y0)), w.map(Point::new(x1, r.y0)), w.map(Point::new(x1, r.y1)), w.map(Point::new(x0, r.y1))]));
+                    }
+                }
+                None => out.push((fid, [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)])),
+            }
+        }
+        out
+    }
     /// The caret nearest to a point in frame `node`'s own coordinates.
     pub fn hit(&self, node: u64, p: Point) -> Option<(usize, usize)> {
         let f = self.frame(node)?;
+        if let Some(w) = &f.warp {
+            // On a path: back onto the straight row, then the line holding that point of it.
+            let q = w.unmap(p);
+            let span = |l: &LLine| (l.carets.iter().copied().fold(f64::MAX, f64::min), l.carets.iter().copied().fold(f64::MIN, f64::max));
+            let line = f.lines.iter().min_by(|a, b| {
+                let d = |l: &LLine| {
+                    let (x0, x1) = span(l);
+                    if q.x < x0 { x0 - q.x } else if q.x > x1 { q.x - x1 } else { 0.0 }
+                };
+                d(a).total_cmp(&d(b))
+            })?;
+            let mut best = (0usize, f64::MAX);
+            for (i, &x) in line.carets.iter().enumerate() {
+                let d = (x - q.x).abs();
+                if d < best.1 {
+                    best = (i, d);
+                }
+            }
+            return Some((line.para, line.start + best.0));
+        }
         let line = f.lines.iter().min_by(|a, b| {
             let da = if p.y < a.top { a.top - p.y } else if p.y > a.bottom { p.y - a.bottom } else { 0.0 };
             let db = if p.y < b.top { b.top - p.y } else if p.y > b.bottom { p.y - b.bottom } else { 0.0 };
@@ -146,7 +344,8 @@ impl StoryLayout {
 
 /// Frame-local transform of a glyph: position, slant, scale, then the frame's transform.
 pub fn glyph_affine(frame: Affine, g: &LGlyph) -> Affine {
-    frame * Affine::translate((g.x, g.y)) * Affine::new([1.0, 0.0, -g.skew, 1.0, 0.0, 0.0]) * Affine::scale_non_uniform(g.size * g.sx, g.size * g.sy)
+    let turn = if g.turn == NO_TURN { Affine::IDENTITY } else { Affine::new([g.turn[0], g.turn[1], g.turn[2], g.turn[3], 0.0, 0.0]) };
+    frame * Affine::translate((g.x, g.y)) * turn * Affine::new([1.0, 0.0, -g.skew, 1.0, 0.0, 0.0]) * Affine::scale_non_uniform(g.size * g.sx, g.size * g.sy)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -752,6 +951,214 @@ fn tab_advance(pf: &ParaFmt, pen: f64, after: f64, before_decimal: f64) -> (f64,
 
 /// Sets `story` into its frames.
 pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
+    let mut out = compose_story(doc, fonts, story);
+    // Artistic text: its lines aligned inside the widest one (left, centred, right; justified
+    // lines as their last line goes), so the text always sits inside its own box.
+    let artistic = story.frames.first().and_then(|id| doc.get(*id)).is_some_and(|n| matches!(&n.kind, Kind::Text(t) if t.kind == TextKind::Artistic));
+    if artistic {
+        for f in &mut out.frames {
+            let ext: Vec<(f64, f64)> = f.lines.iter().map(|l| (l.carets.iter().copied().fold(f64::MAX, f64::min), l.carets.iter().copied().fold(f64::MIN, f64::max))).map(|(a, b)| if a <= b { (a, b) } else { (0.0, 0.0) }).collect();
+            let wide = ext.iter().map(|(a, b)| b - a).fold(0.0, f64::max);
+            let mut shifts: Vec<(f64, f64, f64)> = vec![];
+            for (i, l) in f.lines.iter_mut().enumerate() {
+                let (x0, x1) = ext[i];
+                let lw = x1 - x0;
+                let align = story.paras.get(l.para).map(|p| p.fmt.align).unwrap_or(Align::Left);
+                let target = match align {
+                    Align::Center | Align::JustifyCenter => (wide - lw) / 2.0,
+                    Align::Right | Align::JustifyRight => wide - lw,
+                    _ => 0.0,
+                };
+                let dx = target - x0;
+                for c in l.carets.iter_mut() {
+                    *c += dx;
+                }
+                shifts.push((l.top, l.bottom, dx));
+            }
+            let shift_at = |y: f64| shifts.iter().find(|(t, b, _)| y >= *t - 0.01 && y <= *b + 0.01).or_else(|| shifts.iter().min_by(|a, b| ((a.0 + a.1) / 2.0 - y).abs().total_cmp(&((b.0 + b.1) / 2.0 - y).abs()))).map(|s| s.2).unwrap_or(0.0);
+            for g in f.glyphs.iter_mut() {
+                g.x += shift_at(g.y);
+            }
+            for d in f.decos.iter_mut() {
+                let dx = shift_at(d.y);
+                d.x0 += dx;
+                d.x1 += dx;
+            }
+            for fl in f.fills.iter_mut() {
+                let dx = shift_at(fl.rect.center().y);
+                fl.rect = fl.rect + kurbo::Vec2::new(dx, 0.0);
+            }
+            f.natural.0 = wide.max(f.natural.0.min(wide + 1.0));
+        }
+        // Text on a path: the line follows it.
+        for f in &mut out.frames {
+            let Some(Kind::Text(t)) = doc.get(f.node).map(|n| &n.kind) else { continue };
+            let Some(tp) = &t.opts.path else { continue };
+            let align = story.paras.first().map(|p| p.fmt.align).unwrap_or(Align::Left);
+            set_on_path(f, tp, align);
+        }
+    }
+    out
+}
+
+/// Sets a frame's lines one after another along a path: each letter placed and turned at its
+/// point (as the path's effect says), the carets and selection mapped through the path.
+fn set_on_path(f: &mut FrameLayout, tp: &TextPath, align: Align) {
+    let mut bez = tp.path.to_bez();
+    if tp.flip {
+        bez = bez.reverse_subpaths();
+    }
+    let mut warp = PathWarp::new(&bez);
+    let len = warp.len();
+    let path_box = if bez.elements().is_empty() { Rect::ZERO } else { kurbo::Shape::bounding_box(&bez) };
+    f.decos.clear();
+    f.fills.clear();
+    if f.lines.is_empty() || len <= 1e-6 {
+        warp.bounds = path_box;
+        f.natural = (path_box.width(), path_box.height());
+        f.warp = Some(Arc::new(warp));
+        return;
+    }
+    // One row: each line after the one before, a word space apart.
+    let (base0, top0, bottom0) = (f.lines[0].baseline, f.lines[0].top, f.lines[0].bottom);
+    let gap = ((bottom0 - top0) * 0.25).max(1.0);
+    let mut run = 0.0;
+    let mut shifts: Vec<(f64, f64, f64, f64)> = vec![];
+    for l in f.lines.iter_mut() {
+        let x0 = l.carets.iter().copied().fold(f64::MAX, f64::min);
+        let x1 = l.carets.iter().copied().fold(f64::MIN, f64::max);
+        let (x0, x1) = if x0 <= x1 { (x0, x1) } else { (0.0, 0.0) };
+        let dx = run - x0;
+        shifts.push((l.top, l.bottom, dx, base0 - l.baseline));
+        for c in l.carets.iter_mut() {
+            *c += dx;
+        }
+        run += (x1 - x0) + gap;
+        l.baseline = base0;
+        l.top = top0;
+        l.bottom = bottom0;
+    }
+    let total = (run - gap).max(0.0);
+    let shift_at = |y: f64| {
+        shifts
+            .iter()
+            .find(|(t, b, _, _)| y >= *t - 0.01 && y <= *b + 0.01)
+            .or_else(|| shifts.iter().min_by(|a, b| ((a.0 + a.1) / 2.0 - y).abs().total_cmp(&((b.0 + b.1) / 2.0 - y).abs())))
+            .map(|s| (s.2, s.3))
+            .unwrap_or((0.0, 0.0))
+    };
+    for g in f.glyphs.iter_mut() {
+        let (dx, dy) = shift_at(g.y);
+        g.x += dx;
+        g.y += dy;
+    }
+    // Every caret of the row, in order, for the letters' widths and the extra spacing.
+    let mut carets: Vec<f64> = f.lines.iter().flat_map(|l| l.carets.iter().copied()).collect();
+    carets.sort_by(|a, b| a.total_cmp(b));
+    carets.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let before = |x: f64| carets.partition_point(|c| *c < x - 0.01) as f64;
+    // Between the brackets: where the text starts, and any spreading of a fully justified line.
+    let (mut from, mut to) = (tp.start.clamp(0.0, 1.0) * len, tp.end.clamp(0.0, 1.0) * len);
+    if to < from {
+        std::mem::swap(&mut from, &mut to);
+    }
+    let count = (carets.len() as f64 - 1.0).max(1.0);
+    let mut spacing = tp.spacing;
+    let natural_len = total + spacing * count;
+    let avail = to - from;
+    let origin = match align {
+        Align::Center | Align::JustifyCenter => from + (avail - natural_len) / 2.0,
+        Align::Right | Align::JustifyRight => to - natural_len,
+        Align::JustifyAll if natural_len < avail => {
+            spacing += (avail - natural_len) / count;
+            from
+        }
+        _ => from,
+    };
+    if spacing != 0.0 {
+        for l in f.lines.iter_mut() {
+            for c in l.carets.iter_mut() {
+                *c += spacing * before(*c);
+            }
+        }
+        for g in f.glyphs.iter_mut() {
+            g.x += spacing * before(g.x);
+        }
+        carets = carets.iter().map(|c| c + spacing * before(*c)).collect();
+    }
+    // How far the baseline sits from the path.
+    let asc = f.glyphs.iter().map(|g| g.font.ascent * g.size * g.sy).fold(0.0, f64::max).max(1e-3);
+    let desc = f.glyphs.iter().map(|g| g.font.descent * g.size * g.sy).fold(0.0, f64::max);
+    let lift = match tp.align {
+        PathAlign::Baseline => 0.0,
+        PathAlign::Ascender => asc,
+        PathAlign::Descender => -desc,
+        PathAlign::Center => (asc - desc) / 2.0,
+    } - tp.offset;
+    warp.origin = origin;
+    warp.base = base0;
+    warp.lift = lift;
+    warp.from = from;
+    warp.to = to;
+    let centre = path_box.center();
+    let mut bounds = path_box;
+    let glyphs = std::mem::take(&mut f.glyphs);
+    for mut g in glyphs {
+        let next = carets.iter().copied().find(|c| *c > g.x + 0.01).unwrap_or(g.x + g.size * 0.5);
+        let adv = (next - g.x).clamp(0.0, g.size * 3.0);
+        let stair = tp.effect == PathEffect::Stair;
+        let along = if stair { g.x } else { g.x + adv / 2.0 };
+        let s = origin + along;
+        // Letters past the brackets are hidden (as Illustrator's overset path text).
+        if s < from - 0.5 || s > to + 0.5 {
+            continue;
+        }
+        let (q, t) = warp.at(s);
+        let nrm = kurbo::Vec2::new(-t.y, t.x);
+        let rise = g.y - base0 + lift;
+        let slope = |k: f64| k.clamp(-4.0, 4.0);
+        let (xa, ya) = match tp.effect {
+            PathEffect::Rainbow => (t, nrm),
+            PathEffect::Skew => {
+                let k = if t.x.abs() > 1e-3 { slope(t.y / t.x) } else { 4.0 * t.y.signum() };
+                (kurbo::Vec2::new(1.0, k), kurbo::Vec2::new(0.0, 1.0))
+            }
+            PathEffect::Ribbon => {
+                let k = if nrm.y.abs() > 1e-3 { slope(nrm.x / nrm.y) } else { 4.0 * nrm.x.signum() };
+                (kurbo::Vec2::new(1.0, 0.0), kurbo::Vec2::new(k, 1.0))
+            }
+            PathEffect::Stair => (kurbo::Vec2::new(1.0, 0.0), kurbo::Vec2::new(0.0, 1.0)),
+            PathEffect::Gravity => {
+                let out = q - centre;
+                let l = out.hypot();
+                let mut down = if l > 1e-6 { -out / l } else { nrm };
+                // Keep the letters on their side of the path.
+                if down.dot(nrm) < 0.0 {
+                    down = -down;
+                }
+                (kurbo::Vec2::new(down.y, -down.x), down)
+            }
+        };
+        let foot = q + ya * rise;
+        let o = if stair { foot } else { foot - xa * (adv / 2.0) };
+        g.x = o.x;
+        g.y = o.y;
+        g.turn = [xa.x, xa.y, ya.x, ya.y];
+        // The letter's box, for the text's own box.
+        let (ga, gd) = (g.font.ascent * g.size * g.sy, g.font.descent * g.size * g.sy);
+        for (u, v) in [(0.0, -ga), (adv, -ga), (adv, gd), (0.0, gd)] {
+            let p = o + xa * u + ya * v;
+            bounds = bounds.union_pt(p);
+        }
+        f.glyphs.push(g);
+    }
+    warp.bounds = bounds;
+    f.natural = (bounds.width(), bounds.height());
+    f.warp = Some(Arc::new(warp));
+}
+
+/// Sets a story into its frames (layout_story adds artistic text's alignment).
+fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
     let mut out = StoryLayout { story: story.id, frames: vec![], overset: false };
     let frames: Vec<(u64, TextData)> = story
         .frames
@@ -1219,7 +1626,7 @@ pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayou
                 if visible {
                     a *= glyph_k;
                     for (g, _) in &sp.glyphs[k] {
-                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: pen + g.dx * glyph_k, y: baseline + g.dy, size: g.size, color: g.color, sx: g.sx * glyph_k, sy: g.sy, skew: g.skew });
+                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: pen + g.dx * glyph_k, y: baseline + g.dy, size: g.size, color: g.color, sx: g.sx * glyph_k, sy: g.sy, skew: g.skew, turn: NO_TURN });
                     }
                 }
                 if is_space(c) && k < trail {
@@ -1239,7 +1646,7 @@ pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayou
                             while lx + lw <= pen + a - 1.0 {
                                 let mut gx = lx;
                                 for g in shaped.iter() {
-                                    cur.glyphs.push(LGlyph { font: font.clone(), gid: g.gid, x: gx + g.dx * f.size, y: baseline, size: f.size, color: f.color, sx: 1.0, sy: 1.0, skew: 0.0 });
+                                    cur.glyphs.push(LGlyph { font: font.clone(), gid: g.gid, x: gx + g.dx * f.size, y: baseline, size: f.size, color: f.color, sx: 1.0, sy: 1.0, skew: 0.0, turn: NO_TURN });
                                     gx += g.adv * f.size;
                                 }
                                 lx += lw;
@@ -1267,7 +1674,7 @@ pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayou
             if hyphen_end {
                 if let Some((glyphs, w)) = sp.hyphen_at(end.saturating_sub(1)).cloned() {
                     for g in glyphs {
-                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: pen + g.dx, y: baseline + g.dy, size: g.size, color: g.color, sx: g.sx, sy: g.sy, skew: g.skew });
+                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: pen + g.dx, y: baseline + g.dy, size: g.size, color: g.color, sx: g.sx, sy: g.sy, skew: g.skew, turn: NO_TURN });
                     }
                     pen += w;
                 }
@@ -1279,7 +1686,7 @@ pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayou
                 let cap_base = baseline + line_h_for(base_size) * (pf.drop_lines as f64 - 1.0);
                 for k in 0..drop_n {
                     for (g, _) in &sp.glyphs[k] {
-                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: dx + g.dx * drop_scale, y: cap_base, size: g.size * drop_scale, color: g.color, sx: g.sx, sy: g.sy, skew: g.skew });
+                        cur.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: dx + g.dx * drop_scale, y: cap_base, size: g.size * drop_scale, color: g.color, sx: g.sx, sy: g.sy, skew: g.skew, turn: NO_TURN });
                     }
                     if let Some(c) = carets.get_mut(k) {
                         *c = dx;
@@ -1295,7 +1702,7 @@ pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayou
                         let mx = sx0 - marker_w;
                         let mut mpen = mx;
                         for g in font.shape(m).iter() {
-                            cur.glyphs.push(LGlyph { font: font.clone(), gid: g.gid, x: mpen + g.dx * f.size, y: baseline, size: f.size, color: f.color, sx: 1.0, sy: 1.0, skew: 0.0 });
+                            cur.glyphs.push(LGlyph { font: font.clone(), gid: g.gid, x: mpen + g.dx * f.size, y: baseline, size: f.size, color: f.color, sx: 1.0, sy: 1.0, skew: 0.0, turn: NO_TURN });
                             mpen += g.adv * f.size;
                         }
                     }

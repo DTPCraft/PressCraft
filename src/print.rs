@@ -628,6 +628,7 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
     let bleed_s = plan.bleed * s;
     let mut sheets: Vec<Sheet> = vec![];
     let ctx = crate::render::Ctx { doc: &tab.doc, fonts: app_fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
+    let proof = crate::colormgmt::view_for(&tab.doc, 0.0);
     for (pi_plan, sp) in plan.sheets.iter().enumerate() {
         if done(sheets.len()) {
             break;
@@ -649,6 +650,11 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
                 let xf = Affine::translate((-ix, -iy)) * Affine::scale(k) * Affine::translate(c.trim.origin().to_vec2()) * Affine::scale(s) * turn(c.rot, page.w, page.h);
                 ctx.page_number.set(Some(tab.doc.page_number(pi)));
                 crate::render::render_page(&ctx, page, &mut img, xf, false);
+                // Composite and grey prints show the colours as the canvas does (the document's
+                // profile simulated); separations take the document's own colours apart.
+                if st.color != 2 {
+                    crate::colormgmt::proof_pixmap(&proof, &mut img);
+                }
                 sheet.draw_pixmap(ix as i32, iy as i32, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             }
         }

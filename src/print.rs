@@ -33,9 +33,32 @@ pub const INKS: [(&str, [u8; 3]); 4] = [("Cian", [0, 174, 239]), ("Magenta", [23
 pub const LAYOUTS: [&str; 6] = ["Como en el documento", "2 por hoja", "4 por hoja", "Folleto (a caballete)", "Cuadrícula", "Repetir (paso y repetición)"];
 pub const ORDERS: [&str; 3] = ["Por filas", "Por columnas", "Cortar y apilar"];
 pub const DOTS: [&str; 5] = ["Redondo", "Elíptico", "Cuadrado", "Rombo", "Línea"];
-pub const LPIS: [f64; 8] = [65.0, 85.0, 100.0, 120.0, 133.0, 150.0, 175.0, 200.0];
+/// Lineatures offered (any from 1 to 300 lpp can be typed): coarse ones for posters, screen
+/// printing and effects, down to 5 lpp.
+pub const LPIS: [f64; 14] = [5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 65.0, 85.0, 100.0, 120.0, 133.0, 150.0, 175.0, 200.0];
 /// The usual screen angles: cyan 15°, magenta 75°, yellow 0°, black 45°.
 pub const STD_ANGLES: [f64; 4] = [15.0, 75.0, 0.0, 45.0];
+/// The output choices (Salida): what the sheets carry.
+pub const OUTPUTS: [&str; 4] = ["Color compuesto", "Escala de grises", "Proceso (CMYK)", "Tintas planas (CMYK y planas)"];
+
+/// A spot ink of the document as it prints: its plate (whether it prints) and its screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpotInk {
+    pub name: String,
+    pub color: Rgba,
+    pub print: bool,
+    pub lpi: f64,
+    pub angle: f64,
+    pub dot: u8,
+}
+
+impl SpotInk {
+    /// The colour its plate is shown in.
+    pub fn rgb(&self) -> [u8; 3] {
+        let [r, g, b, _] = self.color.to_u8();
+        [r, g, b]
+    }
+}
 
 pub struct PrintState {
     pub tab: u8,
@@ -53,7 +76,8 @@ pub struct PrintState {
     pub collate: bool,
     /// The last sheet first (for printers that stack face up).
     pub reverse: bool,
-    /// 0 color, 1 escala de grises, 2 separaciones CMYK.
+    /// The output (OUTPUTS): 0 color compuesto, 1 escala de grises, 2 proceso (CMYK
+    /// separations), 3 tintas planas (CMYK separations and a plate per spot ink).
     pub color: u8,
     pub dpi: f64,
     /// Separations: which plates (cyan, magenta, yellow, black).
@@ -69,6 +93,11 @@ pub struct PrintState {
     pub dot: u8,
     /// Screen angle of each ink (cyan, magenta, yellow, black).
     pub angles: [f64; 4],
+    /// Lineature and dot shape of each process ink (cyan, magenta, yellow, black).
+    pub lpis: [f64; 4],
+    pub dots: [u8; 4],
+    /// The document's spot inks, each with its plate and screen.
+    pub spots: Vec<SpotInk>,
     /// 0 como en el documento, 1 ajustar a la página, 2 cambiar la posición.
     pub position: u8,
     pub anchor: u8,
@@ -209,8 +238,16 @@ impl PrintState {
             (self.overlap, self.imposition, self.bleed, self.invert, self.mirror, self.crop_marks, self.reg_marks, self.color_bars, self.densitometer, self.file_info, self.page_numbers),
             (self.reverse, self.plates, self.skip_empty, self.ink_in_color, self.halftone, self.lpi, self.dot, self.angles, self.cols, self.rows, self.gap_x),
             (self.gap_y, self.order, self.signature, self.creep, self.fold_marks, self.crop_len, self.crop_off, self.crop_w, self.plate_info, self.offset_x, self.offset_y),
-            (self.unprintable, &self.cell_rot, &self.cell_page),
+            (self.unprintable, &self.cell_rot, &self.cell_page, self.lpis, self.dots, &self.spots),
         )
+    }
+    /// Ink `i`'s screen: process inks 0..4 (cyan, magenta, yellow, black), then the spot inks.
+    pub fn ink_screen(&self, i: usize) -> (f64, f64, u8) {
+        if i < 4 {
+            (self.lpis[i], self.angles[i], self.dots[i])
+        } else {
+            self.spots.get(i - 4).map(|s| (s.lpi, s.angle, s.dot)).unwrap_or((self.lpi, 45.0, self.dot))
+        }
     }
     /// What the slots are counted in: the pages picked and turned in the advanced view belong to it.
     fn layout_key(&self) -> String {
@@ -264,6 +301,9 @@ impl PrintState {
             lpi: 150.0,
             dot: 0,
             angles: STD_ANGLES,
+            lpis: [150.0; 4],
+            dots: [0; 4],
+            spots: crate::spot::inks(&tab.doc).into_iter().map(|(name, color)| SpotInk { name, color, print: true, lpi: 150.0, angle: 45.0, dot: 0 }).collect(),
             position: 0,
             anchor: 0,
             scale: 100.0,
@@ -634,30 +674,41 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
             break;
         }
         let (w, h) = ((pw * k).round().max(1.0) as u32, (ph * k).round().max(1.0) as u32);
-        let Some(mut sheet) = Pixmap::new(w, h) else { continue };
-        sheet.fill(tiny_skia::Color::WHITE);
-        for c in &sp.cells {
-            let Some(pi) = c.page else { continue };
-            let page = &tab.doc.pages[pi];
-            // The page with its bleed, turned and placed on the sheet, as far as it shows.
-            let (ix, iy) = ((c.show.x0 * k).round(), (c.show.y0 * k).round());
-            let (iw, ih) = (((c.show.x1 * k).round() - ix).max(1.0) as u32, ((c.show.y1 * k).round() - iy).max(1.0) as u32);
-            if let Some(mut img) = Pixmap::new(iw, ih) {
-                if let Some(bg) = page.bg {
-                    // The bleed carries the page's colour too.
-                    img.fill(crate::render::skia_color(bg));
+        // The sheet's pages drawn as one plate sees them (none: as they are).
+        let render_sheet = |plate: Option<crate::spot::Plate>| -> Option<Pixmap> {
+            crate::spot::with_plate(plate, || {
+                let mut sheet = Pixmap::new(w, h)?;
+                sheet.fill(tiny_skia::Color::WHITE);
+                for c in &sp.cells {
+                    let Some(pi) = c.page else { continue };
+                    let page = &tab.doc.pages[pi];
+                    // The page with its bleed, turned and placed on the sheet, as far as it shows.
+                    let (ix, iy) = ((c.show.x0 * k).round(), (c.show.y0 * k).round());
+                    let (iw, ih) = (((c.show.x1 * k).round() - ix).max(1.0) as u32, ((c.show.y1 * k).round() - iy).max(1.0) as u32);
+                    if let Some(mut img) = Pixmap::new(iw, ih) {
+                        if let Some(bg) = page.bg {
+                            // The bleed carries the page's colour too.
+                            img.fill(crate::render::skia_color(bg));
+                        }
+                        let xf = Affine::translate((-ix, -iy)) * Affine::scale(k) * Affine::translate(c.trim.origin().to_vec2()) * Affine::scale(s) * turn(c.rot, page.w, page.h);
+                        ctx.page_number.set(Some(tab.doc.page_number(pi)));
+                        crate::render::render_page(&ctx, page, &mut img, xf, false);
+                        // Composite and grey prints show the colours as the canvas does (the
+                        // document's profile simulated); separations take the document's own
+                        // colours apart.
+                        if st.color <= 1 {
+                            crate::colormgmt::proof_pixmap(&proof, &mut img);
+                        }
+                        sheet.draw_pixmap(ix as i32, iy as i32, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                    }
                 }
-                let xf = Affine::translate((-ix, -iy)) * Affine::scale(k) * Affine::translate(c.trim.origin().to_vec2()) * Affine::scale(s) * turn(c.rot, page.w, page.h);
-                ctx.page_number.set(Some(tab.doc.page_number(pi)));
-                crate::render::render_page(&ctx, page, &mut img, xf, false);
-                // Composite and grey prints show the colours as the canvas does (the document's
-                // profile simulated); separations take the document's own colours apart.
-                if st.color != 2 {
-                    crate::colormgmt::proof_pixmap(&proof, &mut img);
-                }
-                sheet.draw_pixmap(ix as i32, iy as i32, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-            }
-        }
+                Some(sheet)
+            })
+        };
+        // With spot plates, the process plates leave the spot inks out.
+        let spot_colors: Vec<Rgba> = st.spots.iter().map(|s| s.color).collect();
+        let process = if st.color == 3 && !spot_colors.is_empty() { Some(crate::spot::Plate::Process(spot_colors)) } else { None };
+        let Some(mut sheet) = render_sheet(process) else { continue };
         let block = block_of(&sp.cells);
         // Colour bars and the densitometer scale, once for the whole sheet, are printed in ink,
         // so they go on before the colours are separated.
@@ -695,12 +746,22 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
                 }
             }
             if st.plate_info && margin > 0.0 {
-                let ink = plate.map(|i| INKS[i].0).unwrap_or(if st.color == 1 { "Escala de grises" } else { "Compuesto" });
-                let screen = if st.halftone { format!(" · {:.0} lpp · {}{}", st.lpi, DOTS[st.dot as usize % DOTS.len()], plate.map(|i| format!(" · {:.1}°", st.angles[i])).unwrap_or_default()) } else { String::new() };
+                // The plate's ink (process 0..4, then the spot inks) and its screen.
+                let ink = match plate {
+                    Some(i) if i < 4 => INKS[i].0.to_string(),
+                    Some(i) => st.spots.get(i - 4).map(|s| s.name.clone()).unwrap_or_default(),
+                    None => (if st.color == 1 { "Escala de grises" } else { "Compuesto" }).to_string(),
+                };
+                let screen = if st.halftone {
+                    let (lpi, ang, dot) = st.ink_screen(plate.unwrap_or(3));
+                    format!(" · {lpi:.0} lpp · {}{}", DOTS[dot as usize % DOTS.len()], plate.map(|_| format!(" · {ang:.1}°")).unwrap_or_default())
+                } else {
+                    String::new()
+                };
                 label_text(pm, app_fonts, &format!("{} · {ink}{screen}", tab.title()), margin, ph - margin / 3.0, 6.5, k);
             }
         };
-        if st.color == 2 {
+        if st.color >= 2 {
             for (plate, (name, rgb)) in INKS.iter().enumerate() {
                 if !st.plates[plate] {
                     continue;
@@ -711,7 +772,8 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
                     continue;
                 }
                 if st.halftone {
-                    screen(&mut sep, dpi, st.lpi, st.angles[plate], st.dot);
+                    let (lpi, ang, dot) = st.ink_screen(plate);
+                    screen(&mut sep, dpi, lpi, ang, dot);
                 }
                 registration(&mut sep, Some(plate));
                 if st.ink_in_color {
@@ -720,11 +782,34 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
                 finish(&mut sep, st);
                 sheets.push(Sheet { w: pw, h: ph, pm: sep, name: format!("Página {label} · {name}"), plan: pi_plan });
             }
+            // Each spot ink on a plate of its own, with its own screen.
+            if st.color == 3 {
+                for (si, spot) in st.spots.iter().enumerate() {
+                    if !spot.print {
+                        continue;
+                    }
+                    let Some(mut sep) = render_sheet(Some(crate::spot::Plate::Spot(spot.color))) else { continue };
+                    grayscale(&mut sep);
+                    if st.skip_empty && is_blank(&sep) {
+                        continue;
+                    }
+                    if st.halftone {
+                        screen(&mut sep, dpi, spot.lpi, spot.angle, spot.dot);
+                    }
+                    registration(&mut sep, Some(4 + si));
+                    if st.ink_in_color {
+                        tint(&mut sep, spot.rgb());
+                    }
+                    finish(&mut sep, st);
+                    sheets.push(Sheet { w: pw, h: ph, pm: sep, name: format!("Página {label} · {}", spot.name), plan: pi_plan });
+                }
+            }
         } else {
             if st.color == 1 {
                 grayscale(&mut sheet);
                 if st.halftone {
-                    screen(&mut sheet, dpi, st.lpi, st.angles[3], st.dot);
+                    let (lpi, ang, dot) = st.ink_screen(3);
+                    screen(&mut sheet, dpi, lpi, ang, dot);
                 }
             } else if st.halftone {
                 screened_composite(&mut sheet, dpi, st);
@@ -856,7 +941,8 @@ fn screened_composite(pm: &mut Pixmap, dpi: f64, st: &PrintState) {
     for plate in 0..4 {
         let mut sep = pm.clone();
         separate(&mut sep, plate);
-        screen(&mut sep, dpi, st.lpi, st.angles[plate], st.dot);
+        let (lpi, ang, dot) = st.ink_screen(plate);
+        screen(&mut sep, dpi, lpi, ang, dot);
         plates.push(sep);
     }
     let (c, m, y, k) = (plates[0].pixels(), plates[1].pixels(), plates[2].pixels(), plates[3].pixels());
@@ -1024,14 +1110,21 @@ pub fn issues(tab: &DocTab, st: &PrintState) -> Vec<String> {
     if low > 0 {
         v.push(format!("{low} imagen(es) tienen menos de 150 ppp efectivos y pueden verse pixeladas."));
     }
-    if st.color == 2 && tab.doc.color_mode != ColorMode::Cmyk {
+    if st.color >= 2 && tab.doc.color_mode != ColorMode::Cmyk {
         v.push("Se imprimen separaciones de un documento RGB: los colores se convierten a CMYK al imprimir.".into());
     }
-    if st.color == 2 && !st.plates.iter().any(|p| *p) {
+    if st.color >= 2 && !st.plates.iter().any(|p| *p) && !(st.color == 3 && st.spots.iter().any(|s| s.print)) {
         v.push("No hay ninguna plancha elegida: no se imprimirá nada.".into());
     }
-    if st.halftone && st.lpi > st.dpi / 6.0 {
-        v.push(format!("A {:.0} ppp la trama se simula con {:.0} lpp: para {:.0} lpp sube la resolución o deja que la impresora haga la trama.", st.dpi, st.dpi / 6.0, st.lpi));
+    if st.color == 3 && st.spots.is_empty() {
+        v.push("El documento no tiene tintas planas: crea una en Muestras ▸ «+ Tinta plana» y aplícala a los objetos.".into());
+    }
+    if st.color == 2 && !st.spots.is_empty() {
+        v.push("Con «Proceso» las tintas planas se imprimen convertidas a CMYK; elige «Tintas planas» para darles su propia plancha.".into());
+    }
+    let finest = (0..4 + st.spots.len()).map(|i| st.ink_screen(i).0).fold(0.0, f64::max);
+    if st.halftone && finest > st.dpi / 6.0 {
+        v.push(format!("A {:.0} ppp la trama se simula con {:.0} lpp: para {:.0} lpp sube la resolución o deja que la impresora haga la trama.", st.dpi, st.dpi / 6.0, finest));
     }
     if st.imposition == 3 && st.creep > 0.0 && st.signature == 1 {
         v.push("Con firmas de una hoja el deslizamiento no cambia nada.".into());

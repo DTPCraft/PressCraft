@@ -1,5 +1,5 @@
 //! The tools added for the DTP tools bar, working on the canvas: rectangles and ellipses by three
-//! points, tables, connectors between objects, the mesh fill and outline tools, the effect tools
+//! points, tables, the mesh fill and outline tools, the effect tools
 //! (transparency, shadow, extrusion, envelope, perspective) and the page tool, with what they
 //! draw over the canvas while they work. `interact.rs` hands them the pointer first.
 
@@ -73,10 +73,20 @@ impl WidthGeo {
 impl App {
     /// The selected line with a variable width, ready to be edited on the canvas.
     pub(crate) fn width_geometry(&self) -> Option<WidthGeo> {
+        self.width_geo(false)
+    }
+
+    /// The same, also for a line of one width when `any` (as if it had a full-width point at
+    /// each end), so its first width point can be added.
+    pub(crate) fn width_geo(&self, any: bool) -> Option<WidthGeo> {
         let tab = self.tab()?;
         let n = tab.first_selected()?;
         let Kind::Shape(s) = &n.kind else { return None };
-        let points = s.stroke.width_points()?;
+        let points = match s.stroke.width_points() {
+            Some(p) => p,
+            None if any && s.stroke.visible() => vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)],
+            None => return None,
+        };
         let page = tab.page_of(n.id)?;
         let xf = s.xf.a();
         let path = xf * s.geom.to_bez();
@@ -155,63 +165,26 @@ impl App {
         true
     }
 
-    /// The Node tool's press on a width point (or, with ⌥, on the line: a new one).
-    fn press_width_in_node_mode(&mut self, page: usize, p: Point, mods: egui::Modifiers) -> bool {
+    /// The selection tool on a line's width (Illustrator's width tool, in Pixelmator's look): a
+    /// width point's handles are dragged along and across the line; the «+» that shows beside the
+    /// line, where the pointer is near it, adds a width point there (making a line of one width
+    /// variable) and drags it out. A double click on a width point takes it away.
+    fn press_width_in_move_mode(&mut self, page: usize, p: Point) -> bool {
         let ai = self.active;
-        let zoom = self.docs[ai].zoom;
+        if self.docs[ai].sel.len() != 1 {
+            return false;
+        }
         let screen = crate::canvas::page_to_screen(&self.docs[ai], self.canvas_rect, page, p);
         if let Some((g, i)) = self.width_handle_at(screen) {
-            let a = xf_to_screen(&self.docs[ai], self.canvas_rect, g.page);
-            let (c, _) = g.at(g.points[i].t);
-            let apart = g.handles(i).is_some_and(|(h1, h2)| pt(a * h1).distance(pt(a * c)).min(pt(a * h2).distance(pt(a * c))) >= 5.0);
-            if apart || mods.alt {
-                self.docs[ai].snapshot("Punto de grosor");
-                self.drag = Drag::Width { node: g.node, idx: i };
-                return true;
-            }
+            self.docs[ai].snapshot("Punto de grosor");
+            self.drag = Drag::Width { node: g.node, idx: i };
+            return true;
         }
-        if !mods.alt {
+        let Some((g, t, ghost)) = self.width_ghost(screen) else { return false };
+        if ghost.distance(screen) > 7.0 || g.page != page {
             return false;
         }
-        // Only on free lines and curves (a live shape's own handles keep ⌥).
-        let Some(n) = self.tab().and_then(|t| t.first_selected()).cloned() else { return false };
-        let Kind::Shape(s) = &n.kind else { return false };
-        if crate::tools::has_shape_handles(&s.geom) || !s.stroke.visible() || self.tab().and_then(|t| t.page_of(n.id)) != Some(page) {
-            return false;
-        }
-        let was_plain = s.stroke.width_points().is_none();
-        if was_plain {
-            // Uniform first: two points of the line's own width.
-            let mut probe = n.clone();
-            if let Kind::Shape(ps) = &mut probe.kind {
-                ps.stroke.widths = vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)];
-            }
-            // Measured on the copy, so nothing changes if the press isn't on the line.
-            let tab = &mut self.docs[ai];
-            let before = tab.doc.get(n.id).cloned();
-            crate::tools::replace_node(&mut tab.doc, n.id, probe);
-            let near = self.width_geometry().map(|g| {
-                let (_, d) = g.nearest(p);
-                d * zoom <= 8.0 + g.width * zoom / 2.0
-            });
-            let tab = &mut self.docs[ai];
-            if let Some(b) = before {
-                crate::tools::replace_node(&mut tab.doc, n.id, b);
-            }
-            if near != Some(true) {
-                return false;
-            }
-            self.docs[ai].snapshot("Añadir punto de grosor");
-            self.set_width_points(n.id, vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)], false);
-        }
-        let Some(g) = self.width_geometry().filter(|g| g.page == page) else { return false };
-        let (t, d) = g.nearest(p);
-        if d * zoom > 8.0 + g.width * zoom / 2.0 {
-            return false;
-        }
-        if !was_plain {
-            self.docs[ai].snapshot("Añadir punto de grosor");
-        }
+        self.docs[ai].snapshot("Añadir punto de grosor");
         let mut pts = g.points.clone();
         pts.push(WidthPoint::new(t, width_at(&g.points, t)));
         pts.sort_by(|a, b| a.t.total_cmp(&b.t));
@@ -219,6 +192,37 @@ impl App {
         self.set_width_points(g.node, pts, false);
         self.drag = Drag::Width { node: g.node, idx };
         true
+    }
+
+    /// Where the «+» that adds a width point shows (screen): beside the chosen line at the point
+    /// nearest the pointer, just outside its edge on the pointer's side — so a press on the line
+    /// itself still moves it.
+    pub(crate) fn width_ghost(&self, pos: Pos2) -> Option<(WidthGeo, f64, Pos2)> {
+        if self.tool() != Tool::Move || !matches!(self.drag, Drag::None) {
+            return None;
+        }
+        let tab = self.tab()?;
+        if tab.sel.len() != 1 {
+            return None;
+        }
+        let n = tab.first_selected()?;
+        let Kind::Shape(s) = &n.kind else { return None };
+        if matches!(s.geom, Geom::Table(_)) || s.frame || !s.stroke.visible() || s.stroke.motif.is_some() {
+            return None;
+        }
+        let g = self.width_geo(true)?;
+        let a = xf_to_screen(tab, self.canvas_rect, g.page);
+        let p = a.inverse() * Point::new(pos.x as f64, pos.y as f64);
+        let (t, d) = g.nearest(p);
+        let zoom = tab.zoom.max(1e-6);
+        let hw = width_at(&g.points, t) * g.width / 2.0;
+        if (d - hw) * zoom > 16.0 || self.width_handle_at(pos).is_some() {
+            return None;
+        }
+        let (c, nrm) = g.at(t);
+        let side = if (p - c).dot(nrm) >= 0.0 { 1.0 } else { -1.0 };
+        let gp = c + nrm * side * (hw + 9.0 / zoom);
+        Some((g, t, pt(a * gp)))
     }
 
     /// The top-level object under a point of page `page`.
@@ -268,10 +272,8 @@ impl App {
         if matches!(tool, Tool::Move | Tool::Node | Tool::ArtText | Tool::FrameText) && self.press_path_bracket(page, p) {
             return true;
         }
-        // Node: a variable-width line's width points are dragged along and across it (those
-        // right on a thin line are left to the nodes); ⌥ on the line adds one and drags it out,
-        // making a line of one width variable.
-        if tool == Tool::Node && self.press_width_in_node_mode(page, p, mods) {
+        // Selection: a line's width points, and the «+» beside it that adds one.
+        if tool == Tool::Move && self.press_width_in_move_mode(page, p) {
             return true;
         }
         match tool {
@@ -293,12 +295,6 @@ impl App {
                     }
                 }
                 self.drag = Drag::Create { page, tool, start: p, node: None };
-                true
-            }
-            Tool::Connector(style) => {
-                let from = self.object_at(page, p, tol).filter(|id| !self.is_connector(*id));
-                let a = from.and_then(|id| self.docs[ai].doc.get(id)).and_then(|n| n.page_bounds()).map(|b| b.center()).unwrap_or(p);
-                self.drag = Drag::Connect { page, style, from, a, cur: p };
                 true
             }
             Tool::Mesh => {
@@ -419,10 +415,6 @@ impl App {
                 *p1 = self.to_page(*page, pos);
                 true
             }
-            Drag::Connect { page, cur, .. } => {
-                *cur = self.to_page(*page, pos);
-                true
-            }
             Drag::Vector { page, tool, node, start, cur, orig } => {
                 *cur = self.to_page(*page, pos);
                 let (tool, node, start, cur) = (*tool, *node, *start, *cur);
@@ -466,6 +458,10 @@ impl App {
             }
             Drag::FillGizmo { node, extra, part, page, start, corner, reach, orig } => {
                 self.drag_fill_gizmo(*node, *extra, *part, *page, *start, *corner, *reach, orig, pos, mods.shift);
+                true
+            }
+            Drag::Repeat { node, part, page, b, orig } => {
+                self.drag_repeat(*node, *part, *page, *b, orig, pos, mods.shift);
                 true
             }
             Drag::PageResize { page, handle, start, w0, h0 } => {
@@ -518,28 +514,6 @@ impl App {
                 self.drag = drag;
                 true
             }
-            Drag::Connect { page, style, from, a, .. } => {
-                let b0 = self.to_page(page, pos);
-                let zoom = self.docs[ai].zoom;
-                let to = self.object_at(page, b0, 4.0 / zoom).filter(|id| Some(*id) != from && !self.is_connector(*id));
-                if a.distance(b0) < 3.0 / zoom && to.is_none() {
-                    return true;
-                }
-                let mut stroke = if self.stroke.visible() { self.stroke.clone() } else { StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.25) };
-                if stroke.end_arrow == ArrowHead::None && stroke.start_arrow == ArrowHead::None {
-                    stroke.end_arrow = ArrowHead::Triangle;
-                }
-                let tab = &mut self.docs[ai];
-                tab.snapshot(style.name());
-                let id = tab.doc.new_id();
-                let data = ConnectorData { style, a: [a.x, a.y], b: [b0.x, b0.y], from, to };
-                let node = Node::new(id, style.name(), Kind::Shape(ShapeData { geom: Geom::Connector(data), fill: Paint::None, stroke, xf: Xf::default(), frame: false }));
-                tab.insert(page, node);
-                tab.doc.update_connectors();
-                tab.touch();
-                let _ = mods;
-                true
-            }
             Drag::Vector { node, start, cur, .. } => {
                 let zoom = self.docs[ai].zoom;
                 if start.distance(cur) < 2.0 / zoom {
@@ -554,7 +528,7 @@ impl App {
                 }
                 true
             }
-            Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } => true,
+            Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } | Drag::Repeat { .. } => true,
             other => {
                 self.drag = other;
                 false
@@ -593,10 +567,8 @@ impl App {
         let mut x = Xf::default();
         x.set(xf);
         tab.insert(page, Node::new(id, name, Kind::Shape(ShapeData { geom, fill, stroke, xf: x, frame: false })));
-    }
-
-    fn is_connector(&self, id: u64) -> bool {
-        matches!(self.tab().and_then(|t| t.doc.get(id)).map(|n| &n.kind), Some(Kind::Shape(s)) if matches!(s.geom, Geom::Connector(_)))
+        // Chosen with the selection tool, ready to scale, turn or flip.
+        self.set_tool(Tool::Move);
     }
 
     /// The table cell under a page point, when `id` is a table.
@@ -638,9 +610,16 @@ impl App {
             painter.rect_filled(r, 2.0, if on { accent } else { Color32::WHITE });
             painter.rect_stroke(r, 2.0, Stroke::new(1.2, accent), egui::StrokeKind::Inside);
         };
-        // The Outline and Node tools show a variable-width line's points: a bar across the line
-        // with a round handle at each edge.
-        if matches!(self.tool(), Tool::Outline | Tool::Node) {
+        // The selection and Outline tools show a variable-width line's points: a bar across the
+        // line with a round handle at each edge (with the selection tool, for one line chosen).
+        let one = tab.sel.len() == 1;
+        if self.tool() == Tool::Outline || (self.tool() == Tool::Move && one && matches!(self.drag, Drag::None | Drag::Width { .. })) {
+            // The «+» beside the line where a width point would be added.
+            if let Some((_, _, ghost)) = painter.ctx().input(|i| i.pointer.hover_pos()).and_then(|h| self.width_ghost(h)) {
+                painter.circle(ghost, 6.5, Color32::WHITE, Stroke::new(1.2, accent));
+                painter.line_segment([ghost - egui::vec2(3.5, 0.0), ghost + egui::vec2(3.5, 0.0)], Stroke::new(1.6, accent));
+                painter.line_segment([ghost - egui::vec2(0.0, 3.5), ghost + egui::vec2(0.0, 3.5)], Stroke::new(1.6, accent));
+            }
             if let Some(g) = self.width_geometry() {
                 let a = xf_to_screen(tab, view, g.page);
                 let dragged = if let Drag::Width { idx, .. } = &self.drag { Some(*idx) } else { None };
@@ -669,17 +648,6 @@ impl App {
                 painter.add(egui::Shape::closed_line(s.clone(), line));
                 painter.circle_filled(s[0], 3.0, accent);
                 painter.circle_filled(s[1], 3.0, accent);
-            }
-            Drag::Connect { page, style, a, cur, .. } => {
-                let xa = xf_to_screen(tab, view, *page);
-                let c = ConnectorData { style: *style, a: [a.x, a.y], b: [cur.x, cur.y], from: None, to: None };
-                let mut pts = vec![];
-                kurbo::flatten(c.path().elements().iter().copied(), 0.5, |el| match el {
-                    kurbo::PathEl::MoveTo(q) | kurbo::PathEl::LineTo(q) => pts.push(pt(xa * q)),
-                    _ => {}
-                });
-                painter.add(egui::Shape::line(pts, Stroke::new(1.6, accent)));
-                painter.circle_filled(pt(xa * *a), 4.0, accent);
             }
             _ => {}
         }

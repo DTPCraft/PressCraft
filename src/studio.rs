@@ -301,7 +301,7 @@ impl App {
             let (cr, cresp) = ui.allocate_exact_size(Vec2::new(30.0, 18.0), Sense::drag());
             crate::theme::paint_chip(ui.painter(), cr, &Paint::Solid(c), 4.0);
             crate::dropstyle::source(&cresp, crate::dropstyle::StyleDrop::Color(c));
-            cresp.on_hover_text("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo");
+            cresp.on_hover_text(crate::keys::os("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo"));
             ui.label(RichText::new("Hex").size(11.5).color(pal.muted));
             let key = ui.id().with("hex");
             let mut s = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.to_hex());
@@ -323,14 +323,19 @@ impl App {
         let pal = self.pal;
         let Some(tab) = self.tab() else { return };
         let swatches = tab.doc.swatches.clone();
+        let cmyk_doc = tab.doc.color_mode == ColorMode::Cmyk;
+        let draft_id = egui::Id::new(SWATCH_DRAFT);
+        let mut draft: SwatchDraft = ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_default();
         let cell = 22.0;
         let per_row = ((ui.available_width() + 4.0) / (cell + 4.0)).floor().max(1.0) as usize;
         let mut pick: Option<Paint> = None;
         let mut remove: Option<usize> = None;
+        let mut toggle_spot: Option<usize> = None;
         for row in swatches.chunks(per_row).enumerate() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (k, s) in row.1.iter().enumerate() {
+                    let idx = row.0 * per_row + k;
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click_and_drag());
                     let paint = if s.color.a == 0.0 { Paint::None } else { Paint::Solid(s.color) };
                     // Dragged onto an object: its fill (on its edge or with ⌥, its stroke).
@@ -339,19 +344,37 @@ impl App {
                         p => crate::dropstyle::StyleDrop::Fill(p.clone()),
                     });
                     crate::theme::paint_chip(ui.painter(), r, &paint, 4.0);
-                    let tip = if s.cmyk {
+                    if s.spot {
+                        spot_mark(ui.painter(), r);
+                    }
+                    if draft.open && draft.edit == Some(idx) {
+                        ui.painter().rect_stroke(r.expand(2.0), 6.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
+                    }
+                    let values = if s.cmyk {
                         let [c, m, y, kk] = s.color.to_cmyk();
-                        format!("{} — C{:.0} M{:.0} Y{:.0} K{:.0}", s.name, c * 100.0, m * 100.0, y * 100.0, kk * 100.0)
+                        format!("C{:.0} M{:.0} Y{:.0} K{:.0}", c * 100.0, m * 100.0, y * 100.0, kk * 100.0)
                     } else {
-                        format!("{} — #{}", s.name, s.color.to_hex())
+                        format!("#{}", s.color.to_hex())
                     };
+                    let tip = if s.spot { format!("{} — tinta plana · {values}", s.name) } else { format!("{} — {values}", s.name) };
                     let resp = resp.on_hover_text(tip);
-                    if resp.clicked() {
+                    if resp.double_clicked() {
+                        draft = SwatchDraft::of(idx, s);
+                    } else if resp.clicked() {
                         pick = Some(paint);
                     }
                     resp.context_menu(|ui| {
+                        if ui.button("Editar muestra…").clicked() {
+                            draft = SwatchDraft::of(idx, s);
+                            ui.close();
+                        }
+                        if ui.button(if s.spot { "Convertir en color de proceso" } else { "Convertir en tinta plana" }).clicked() {
+                            toggle_spot = Some(idx);
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("Eliminar muestra").clicked() {
-                            remove = Some(row.0 * per_row + k);
+                            remove = Some(idx);
                             ui.close();
                         }
                     });
@@ -359,12 +382,119 @@ impl App {
             });
         }
         ui.add_space(6.0);
-        if ui.button("+ Añadir el color actual").clicked() {
-            let c = self.edit_color();
-            let n = self.tab().map(|t| t.doc.swatches.len()).unwrap_or(0);
-            self.edit("Nueva muestra", |t| t.doc.swatches.push(Swatch { name: format!("Muestra {n}"), color: c, cmyk: t.doc.color_mode == ColorMode::Cmyk }));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ Color actual").on_hover_text("Guarda el color actual como muestra del documento").clicked() {
+                let c = self.edit_color();
+                let n = swatches.len();
+                self.edit("Nueva muestra", |t| t.doc.swatches.push(Swatch { name: format!("Muestra {n}"), color: c, cmyk: cmyk_doc, spot: false }));
+            }
+            if ui.button("+ Tinta plana").on_hover_text("Una tinta con nombre que se imprime en su propia plancha, con su lineatura (Imprimir ▸ Salida ▸ Tintas planas)").clicked() {
+                let n = swatches.iter().filter(|s| s.spot).count() + 1;
+                let c = self.edit_color();
+                draft = SwatchDraft { open: true, edit: None, name: format!("Tinta plana {n}"), color: [c.r, c.g, c.b, 1.0], spot: true };
+            }
+        });
+        // The card that names a new spot ink or edits a swatch (Pixelmator's inline popover).
+        if draft.open {
+            ui.add_space(4.0);
+            let mut commit = false;
+            let mut cancel = false;
+            egui::Frame::new().fill(pal.field).stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(if draft.edit.is_some() { "Editar muestra" } else { "Nueva tinta plana" }).font(crate::theme::semibold(12.5)).color(pal.ink));
+                ui.add_space(2.0);
+                egui::Grid::new("swatch-draft-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Nombre").size(12.0).color(pal.muted));
+                    let name = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width((ui.available_width() - 4.0).max(80.0)).hint_text("Nombre de la tinta"));
+                    if name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        commit = true;
+                    }
+                    ui.end_row();
+                    ui.label(RichText::new("Color").size(12.0).color(pal.muted));
+                    ui.horizontal(|ui| {
+                        let [r, g, b, a] = draft.color;
+                        let mut c = Rgba { r, g, b, a };
+                        if crate::colorui::edit(ui, &mut c) {
+                            draft.color = [c.r, c.g, c.b, 1.0];
+                        }
+                        let shown = if cmyk_doc {
+                            let [cc, m, y, k] = c.to_cmyk();
+                            format!("C{:.0} M{:.0} Y{:.0} K{:.0}", cc * 100.0, m * 100.0, y * 100.0, k * 100.0)
+                        } else {
+                            format!("#{}", c.to_hex())
+                        };
+                        ui.label(RichText::new(shown).size(11.5).color(pal.muted));
+                    });
+                    ui.end_row();
+                    ui.label(RichText::new("Tipo").size(12.0).color(pal.muted));
+                    let mut kind = draft.spot as u8;
+                    crate::theme::segmented(ui, &pal, &mut kind, &[(1, "Tinta plana"), (0, "Proceso")], (ui.available_width() - 4.0).max(120.0));
+                    draft.spot = kind == 1;
+                    ui.end_row();
+                });
+                let [r, g, b, a] = draft.color;
+                let c = Rgba { r, g, b, a };
+                let clash = draft.spot && swatches.iter().enumerate().any(|(i, s)| s.spot && Some(i) != draft.edit && crate::spot::is_ink(s.color, c));
+                let empty = draft.name.trim().is_empty();
+                if clash {
+                    ui.label(RichText::new("Ya hay una tinta plana de este color: cada tinta necesita un color propio.").size(11.0).color(pal.warn));
+                }
+                ui.label(
+                    RichText::new(if draft.spot {
+                        "Se imprime en su propia plancha con la salida «Tintas planas»; lo que la lleva se reserva en las demás planchas."
+                    } else {
+                        "Se imprime con las tintas de proceso (CMYK)."
+                    })
+                    .size(11.0)
+                    .color(pal.muted),
+                );
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!clash && !empty, |ui| {
+                        if crate::dialogs_ui::primary(ui, &pal, if draft.edit.is_some() { "Guardar" } else { "Añadir" }) {
+                            commit = true;
+                        }
+                    });
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+                if clash || empty {
+                    commit = false;
+                }
+            });
+            if commit {
+                let [r, g, b, a] = draft.color;
+                let c = Rgba { r, g, b, a };
+                let (name, spot, edit) = (draft.name.trim().to_string(), draft.spot, draft.edit);
+                match edit {
+                    None => self.edit("Nueva tinta plana", |t| t.doc.swatches.push(Swatch { name, color: c, cmyk: cmyk_doc, spot })),
+                    Some(i) => self.edit("Editar muestra", |t| {
+                        let Some(s) = t.doc.swatches.get(i).cloned() else { return };
+                        // A spot ink's objects follow its new colour, so they stay on its plate.
+                        if s.spot && !crate::spot::is_ink(s.color, c) {
+                            crate::spot::recolor(&mut t.doc, s.color, c);
+                        }
+                        if let Some(sw) = t.doc.swatches.get_mut(i) {
+                            sw.name = name;
+                            sw.color = Rgba { a: s.color.a, ..c };
+                            sw.spot = spot;
+                        }
+                    }),
+                }
+                draft = SwatchDraft::default();
+            } else if cancel {
+                draft = SwatchDraft::default();
+            }
         }
-        ui.label(RichText::new("Clic aplica la muestra; arrástrala a cualquier objeto (al borde o con ⌥, a su trazo); clic derecho la elimina.").size(11.0).color(pal.muted));
+        ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
+        ui.label(RichText::new(crate::keys::os("Clic aplica la muestra; arrástrala a cualquier objeto (al borde o con ⌥, a su trazo). Doble clic la edita; clic derecho, más opciones. Las tintas planas llevan la marca ◉.")).size(11.0).color(pal.muted));
+        if let Some(i) = toggle_spot {
+            self.edit("Tinta plana", |t| {
+                if let Some(s) = t.doc.swatches.get_mut(i) {
+                    s.spot = !s.spot;
+                }
+            });
+        }
         if let Some(p) = pick {
             match p {
                 Paint::Solid(c) => self.set_edit_color(c),
@@ -815,4 +945,32 @@ pub fn small_label(ui: &mut egui::Ui, pal: &Pal, s: &str) {
 
 pub fn section(ui: &mut egui::Ui, pal: &Pal, s: &str) {
     section_title(ui, pal, s);
+}
+
+/// The egui memory key of the Muestras card that names or edits a swatch.
+pub(crate) const SWATCH_DRAFT: &str = "presscraft-swatch-draft";
+
+/// The swatch being named or edited in Muestras: a new spot ink (`edit` none) or the swatch at
+/// `edit`.
+#[derive(Clone, Default)]
+pub(crate) struct SwatchDraft {
+    pub open: bool,
+    pub edit: Option<usize>,
+    pub name: String,
+    pub color: [f32; 4],
+    pub spot: bool,
+}
+
+impl SwatchDraft {
+    fn of(i: usize, s: &Swatch) -> SwatchDraft {
+        SwatchDraft { open: true, edit: Some(i), name: s.name.clone(), color: [s.color.r, s.color.g, s.color.b, 1.0], spot: s.spot }
+    }
+}
+
+/// A spot ink's mark on its swatch: a small white disc with an ink dot in its lower right
+/// corner (as Illustrator and InDesign mark spot colours).
+fn spot_mark(p: &egui::Painter, r: Rect) {
+    let c = egui::pos2(r.right() - 5.0, r.bottom() - 5.0);
+    p.circle(c, 4.2, Color32::WHITE, Stroke::new(0.8, Color32::from_black_alpha(110)));
+    p.circle_filled(c, 1.7, Color32::from_gray(30));
 }

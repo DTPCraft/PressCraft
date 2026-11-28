@@ -7,7 +7,7 @@
 //! the button; Visualización ▸ Información emergente turns that help off.
 
 use crate::app::{App, ColorTarget, Flyout, Persona};
-use crate::model::{ConnStyle, Paint, Rgba, ShapeKind};
+use crate::model::{Paint, Rgba, ShapeKind};
 use crate::theme::{chevron, Dir};
 use crate::tools::{groups_for, info, Group, Tool};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2};
@@ -93,9 +93,6 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Rect3 => "Rectángulo girado: base en dos clics y alto",
         Tool::Ellipse3 => "Elipse girada: eje en dos clics y ancho",
         Tool::Table => "Tablas de filas y columnas editables",
-        Tool::Connector(ConnStyle::Straight) => "Línea recta que une dos objetos",
-        Tool::Connector(ConnStyle::Elbow) => "Conector en ángulo que sigue a los objetos",
-        Tool::Connector(ConnStyle::Curved) => "Conector curvo que sigue a los objetos",
         Tool::Calligraphic => "Trazo de plumilla, grueso según el ángulo",
         Tool::Mesh => "Relleno de malla con un color por nodo",
         Tool::Outline => "Grosor, estilo, puntas y flechas del trazado",
@@ -451,7 +448,7 @@ impl App {
                 egui::ScrollArea::vertical().max_height(max_h - 40.0).auto_shrink([true, true]).show(ui, |ui| {
                     for t in g.tools {
                         let inf = info(*t);
-                        let desc = ui.painter().layout(about(*t).to_string(), FontId::proportional(11.0), pal.muted, 236.0);
+                        let desc = ui.painter().layout(crate::keys::os(about(*t)), FontId::proportional(11.0), pal.muted, 236.0);
                         let h = 26.0 + desc.size().y;
                         let (r, resp) = ui.allocate_exact_size(Vec2::new(316.0, h), Sense::click());
                         let on = cur == *t;

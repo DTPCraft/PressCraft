@@ -1102,12 +1102,20 @@ fn set_on_path(f: &mut FrameLayout, tp: &TextPath, align: Align) {
     warp.to = to;
     let centre = path_box.center();
     let mut bounds = path_box;
+    // The row's length, for text read as in a mirror (from its end back to its start).
+    let row_len = carets.last().copied().unwrap_or(0.0);
     let glyphs = std::mem::take(&mut f.glyphs);
     for mut g in glyphs {
         let next = carets.iter().copied().find(|c| *c > g.x + 0.01).unwrap_or(g.x + g.size * 0.5);
         let adv = (next - g.x).clamp(0.0, g.size * 3.0);
-        let stair = tp.effect == PathEffect::Stair;
-        let along = if stair { g.x } else { g.x + adv / 2.0 };
+        let stair = tp.effect == PathEffect::Stair && !tp.mirror_h;
+        let along = if tp.mirror_h {
+            row_len - (g.x + adv / 2.0)
+        } else if stair {
+            g.x
+        } else {
+            g.x + adv / 2.0
+        };
         let s = origin + along;
         // Letters past the brackets are hidden (as Illustrator's overset path text).
         if s < from - 0.5 || s > to + 0.5 {
@@ -1117,7 +1125,7 @@ fn set_on_path(f: &mut FrameLayout, tp: &TextPath, align: Align) {
         let nrm = kurbo::Vec2::new(-t.y, t.x);
         let rise = g.y - base0 + lift;
         let slope = |k: f64| k.clamp(-4.0, 4.0);
-        let (xa, ya) = match tp.effect {
+        let (mut xa, mut ya) = match tp.effect {
             PathEffect::Rainbow => (t, nrm),
             PathEffect::Skew => {
                 let k = if t.x.abs() > 1e-3 { slope(t.y / t.x) } else { 4.0 * t.y.signum() };
@@ -1139,6 +1147,13 @@ fn set_on_path(f: &mut FrameLayout, tp: &TextPath, align: Align) {
                 (kurbo::Vec2::new(down.y, -down.x), down)
             }
         };
+        // Mirrored: each letter turned round along the path, or upside down across it.
+        if tp.mirror_h {
+            xa = -xa;
+        }
+        if tp.mirror_v {
+            ya = -ya;
+        }
         let foot = q + ya * rise;
         let o = if stair { foot } else { foot - xa * (adv / 2.0) };
         g.x = o.x;

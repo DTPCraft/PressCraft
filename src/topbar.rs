@@ -111,7 +111,7 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
                 st.snap_to.guides = true;
             }
         });
-        ui.label(egui::RichText::new("Mantén ⌘ mientras arrastras para no ajustar en ese momento.").size(11.0).color(pal.muted));
+        ui.label(egui::RichText::new(crate::keys::os("Mantén ⌘ mientras arrastras para no ajustar en ese momento.")).size(11.0).color(pal.muted));
     });
     if (st.snap, st.snap_to) != before {
         st.save();
@@ -290,7 +290,38 @@ impl App {
         let test = std::env::var("PRESSCRAFT_TEST").ok();
         match (test.as_deref(), self.frame_no) {
             (Some("view"), 215) => egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&vresp)),
-            (Some("print" | "printscreens" | "printimpose" | "printbig" | "printgrid" | "printgridgap" | "printtools"), 200) => act = Some(Action::Print),
+            (Some("print" | "printscreens" | "printimpose" | "printbig" | "printgrid" | "printgridgap" | "printtools" | "printspots" | "printspotplate"), 200) => act = Some(Action::Print),
+            // A spot ink in Muestras, on the page's first shapes, before Imprimir opens.
+            (Some("printspots" | "printspotplate" | "swatchspot"), 190) => self.test_spot_ink(),
+            // Muestras with the spot ink and the card naming a new one.
+            (Some("swatchspot"), 195) => self.open_palette(crate::studio::P_SWATCHES),
+            (Some("swatchspot"), 198) => {
+                let n = self.tab().map(|t| t.doc.swatches.iter().filter(|s| s.spot).count()).unwrap_or(0) + 1;
+                let draft = crate::studio::SwatchDraft { open: true, edit: None, name: format!("Tinta plana {n}"), color: [0.13, 0.42, 0.72, 1.0], spot: true };
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(crate::studio::SWATCH_DRAFT), draft));
+            }
+            // Salida ▸ Tintas planas: the process and spot inks, each with its own screen (the
+            // spot ink at 20 lpp); «printspotplate» shows the spot ink's own plate.
+            (Some(v @ ("printspots" | "printspotplate")), 205) => {
+                if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
+                    ps.tab = 1;
+                    ps.color = 3;
+                    ps.halftone = true;
+                    ps.ink_in_color = true;
+                    ps.crop_marks = true;
+                    ps.reg_marks = true;
+                    ps.plate_info = true;
+                    ps.lpis = [25.0, 25.0, 25.0, 25.0];
+                    if let Some(s) = ps.spots.first_mut() {
+                        s.lpi = 20.0;
+                        s.angle = 30.0;
+                        s.dot = 1;
+                    }
+                    if v == "printspotplate" {
+                        ps.sheet = 4;
+                    }
+                }
+            }
             // «Ajuste avanzado» with a 2 × 2 imposition: one set of sheet marks, crop marks per
             // page (shared with no gutter), a page picked with the pointer and turned 180°.
             (Some(v @ ("printgrid" | "printgridgap" | "printtools")), 205) => {
@@ -332,7 +363,7 @@ impl App {
             }
             (Some("printscreens"), 205) => {
                 if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
-                    ps.tab = 2;
+                    ps.tab = 1;
                     ps.color = 2;
                     ps.halftone = true;
                     ps.ink_in_color = true;
@@ -343,7 +374,7 @@ impl App {
             }
             (Some("printimpose"), 205) => {
                 if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
-                    ps.tab = 3;
+                    ps.tab = 2;
                     ps.paper = 2;
                     ps.imposition = 4;
                     ps.cols = 2;
@@ -379,6 +410,23 @@ impl App {
             // A line with arrowheads and node markers: the arrowhead editor, or Estilo.
             (Some("arrowedit"), 60) => self.test_arrow_line(true),
             (Some("strokepanel"), 60) => self.test_arrow_line(false),
+            (Some("dashes"), 60) => self.test_dash_lines(),
+            (Some("effects" | "scrollstrips"), 60) => self.test_new_effects(ctx.input(|i| i.time)),
+            // Scrolling draws only the uncovered strips: twenty small scrolls right before the
+            // picture (PRESSCRAFT_FULLDRAW=1 draws the view whole every time, to compare).
+            (Some("scrollstrips"), f) if (238..258).contains(&f) => {
+                if let Some(t) = self.tab_mut() {
+                    t.pan += egui::vec2(-7.0, -5.0);
+                }
+            }
+            // Advanced repeat: radial, grid, mirror and linear copies; the flower chosen.
+            (Some("repeat" | "repeatgrid"), 60) => self.test_repeat(),
+            (Some("repeatgrid"), 70) => {
+                let id = self.tab().and_then(|t| t.doc.pages.get(t.page)).and_then(|p| p.layers.iter().flat_map(|l| l.children.iter()).find(|n| n.name == "Baldosa").map(|n| n.id));
+                if let (Some(id), Some(t)) = (id, self.tab_mut()) {
+                    t.sel = vec![id];
+                }
+            }
             (Some("tabs"), 150) => act = Some(Action::Sample),
             (Some("forms"), 150) => self.set_tool(Tool::Shape(ShapeKind::Sun)),
             (Some("hideui"), 200) => act = Some(Action::ToggleHideUi),
@@ -397,7 +445,7 @@ impl App {
         for (i, m) in modes.iter().enumerate() {
             let r = Rect::from_min_size(egui::pos2(track.left() + 2.0 + seg * i as f32, track.top() + 2.0), Vec2::new(seg, CH - 4.0));
             let key = Persona::ALL.iter().position(|p| p == m).unwrap_or(0) + 1;
-            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).on_hover_text(format!("{} (⌃{key})\n{}", m.name(), m.description()));
+            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).on_hover_text(crate::keys::os(&format!("{} (⌃{key})\n{}", m.name(), m.description())));
             let on = self.persona == *m;
             if on {
                 capsule_knob(ui.painter(), r, &pal, true);
@@ -448,7 +496,7 @@ impl App {
                 if !out {
                     ui.painter().line_segment([p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)], Stroke::new(1.4, c));
                 }
-                if resp.on_hover_text(tip).clicked() {
+                if resp.on_hover_text(crate::keys::os(tip)).clicked() {
                     act = Some(if out { Action::ZoomOut } else { Action::ZoomIn });
                 }
             }
@@ -488,7 +536,7 @@ impl App {
                 ui.painter().rect_filled(mr, CornerRadius::same((mr.height() / 2.0) as u8), pal.hover);
             }
             crate::icons::paint(ui, "magnet", Rect::from_center_size(mr.center(), Vec2::splat(15.0)), if on { pal.accent } else if mresp.hovered() { pal.ink } else { pal.muted });
-            if mresp.on_hover_text(if on { "Ajuste activado: los objetos se ajustan a lo que eliges en la lista (⇧⌘;). Mantén ⌘ al arrastrar para no ajustar" } else { "Ajuste desactivado (⇧⌘;)" }).clicked() {
+            if mresp.on_hover_text(crate::keys::os(if on { "Ajuste activado: los objetos se ajustan a lo que eliges en la lista (⇧⌘;). Mantén ⌘ al arrastrar para no ajustar" } else { "Ajuste desactivado (⇧⌘;)" })).clicked() {
                 act = Some(Action::ToggleSnap);
             }
             capsule_divider(ui.painter(), split, sc, &pal);
@@ -534,10 +582,10 @@ impl App {
             let image = cap_button(ui, &pal, rm, "image", "image", "Imagen: tamaño, Lienzo, rotar y voltear", true);
             let items = image_items();
             egui::Popup::menu(&image).show(|ui| crate::menus::draw_menu_items(ui, &items, &mut act));
-            if cap_button(ui, &pal, rp, "print", "printer", "Imprimir (⌘P)", false).clicked() {
+            if cap_button(ui, &pal, rp, "print", "printer", &crate::keys::os("Imprimir (⌘P)"), false).clicked() {
                 act = Some(Action::Print);
             }
-            if cap_button(ui, &pal, re, "export", "share", "Exportar (⌥⇧⌘W)", false).clicked() {
+            if cap_button(ui, &pal, re, "export", "share", &crate::keys::os("Exportar (⌥⇧⌘W)"), false).clicked() {
                 act = Some(Action::Export);
             }
             rx = ac.left() - 10.0;
@@ -552,7 +600,7 @@ impl App {
             .enumerate()
             {
                 let r = Rect::from_min_size(egui::pos2(vc.left() + 2.0 + 32.0 * i as f32, vc.top() + 2.0), Vec2::new(32.0, CH - 4.0));
-                let resp = ui.interact(r, ui.id().with(("vm", i)), Sense::click()).on_hover_text(*tip);
+                let resp = ui.interact(r, ui.id().with(("vm", i)), Sense::click()).on_hover_text(crate::keys::os(tip));
                 let on = self.view_mode == *m || (*m == ViewMode::Pixel && self.view_mode == ViewMode::Retina);
                 if on {
                     capsule_knob(ui.painter(), r, &pal, false);
@@ -618,7 +666,7 @@ impl App {
                 }
                 crate::icons::paint(ui, "x", xr.shrink(4.0), if xresp.hovered() { pal.ink } else { pal.muted });
             }
-            if xresp.on_hover_text("Cerrar (⌘W)").clicked() {
+            if xresp.on_hover_text(crate::keys::os("Cerrar (⌘W)")).clicked() {
                 close = Some(i);
             } else if resp.clicked() {
                 activate = Some(i);
@@ -629,7 +677,7 @@ impl App {
             ui.painter().circle_filled(plus.center(), 11.0, pal.hover);
         }
         crate::icons::paint(ui, "plus", plus.shrink(5.0), if presp.hovered() { pal.ink } else { pal.muted });
-        if presp.on_hover_text("Nuevo documento (⌘N)").clicked() {
+        if presp.on_hover_text(crate::keys::os("Nuevo documento (⌘N)")).clicked() {
             self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
         }
         if let Some(i) = activate {

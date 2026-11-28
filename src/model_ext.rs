@@ -1,6 +1,6 @@
 //! More of the document model: fills beyond solid colours and two-point gradients (mesh, pattern
 //! and texture fills), live vector effects (fading transparency, extrusion, envelope,
-//! perspective), tables, connector lines, and the extra shapes of the Shape and Flowchart tools.
+//! perspective), tables, and the extra shapes of the Shape and Flowchart tools.
 //! `model.rs` re-exports everything here.
 
 use crate::model::{Align, Gradient, Paint, Raster, Rgba, ShapeKind, VPath};
@@ -84,10 +84,18 @@ pub enum PatternKind {
     Houndstooth,
     Circles,
     Leaves,
+    Chevron,
+    Polka,
+    Cubes,
+    GreekKey,
+    Tiles,
+    Flowers,
+    Rings,
+    Clover,
 }
 
 impl PatternKind {
-    pub const ALL: [PatternKind; 22] = [
+    pub const ALL: [PatternKind; 30] = [
         PatternKind::Stripes,
         PatternKind::Dots,
         PatternKind::Checker,
@@ -110,6 +118,14 @@ impl PatternKind {
         PatternKind::Houndstooth,
         PatternKind::Circles,
         PatternKind::Leaves,
+        PatternKind::Chevron,
+        PatternKind::Polka,
+        PatternKind::Cubes,
+        PatternKind::GreekKey,
+        PatternKind::Tiles,
+        PatternKind::Flowers,
+        PatternKind::Rings,
+        PatternKind::Clover,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -135,6 +151,14 @@ impl PatternKind {
             PatternKind::Houndstooth => "Pata de gallo",
             PatternKind::Circles => "Círculos",
             PatternKind::Leaves => "Hojas",
+            PatternKind::Chevron => "Galones",
+            PatternKind::Polka => "Topos alternos",
+            PatternKind::Cubes => "Cubos",
+            PatternKind::GreekKey => "Greca",
+            PatternKind::Tiles => "Tejas",
+            PatternKind::Flowers => "Flores",
+            PatternKind::Rings => "Anillos enlazados",
+            PatternKind::Clover => "Tréboles",
         }
     }
 }
@@ -196,10 +220,15 @@ pub enum DotShape {
     Star,
     Heart,
     Line,
+    Triangle,
+    Hexagon,
+    Cross,
+    Ellipse,
+    Drop,
 }
 
 impl DotShape {
-    pub const ALL: [DotShape; 7] = [DotShape::Circle, DotShape::Square, DotShape::Diamond, DotShape::Ring, DotShape::Star, DotShape::Heart, DotShape::Line];
+    pub const ALL: [DotShape; 12] = [DotShape::Circle, DotShape::Square, DotShape::Diamond, DotShape::Ring, DotShape::Star, DotShape::Heart, DotShape::Line, DotShape::Triangle, DotShape::Hexagon, DotShape::Cross, DotShape::Ellipse, DotShape::Drop];
     pub fn name(self) -> &'static str {
         match self {
             DotShape::Circle => "Círculos",
@@ -209,6 +238,11 @@ impl DotShape {
             DotShape::Star => "Estrellas",
             DotShape::Heart => "Corazones",
             DotShape::Line => "Líneas",
+            DotShape::Triangle => "Triángulos",
+            DotShape::Hexagon => "Hexágonos",
+            DotShape::Cross => "Cruces",
+            DotShape::Ellipse => "Elipses",
+            DotShape::Drop => "Gotas",
         }
     }
 }
@@ -258,10 +292,16 @@ pub enum ProcKind {
     Plasma,
     Fabric,
     Bark,
+    Ridged,
+    Swirl,
+    Interference,
+    Lava,
+    Flames,
+    Veins,
 }
 
 impl ProcKind {
-    pub const ALL: [ProcKind; 14] = [
+    pub const ALL: [ProcKind; 20] = [
         ProcKind::Fractal,
         ProcKind::Turbulence,
         ProcKind::Marble,
@@ -276,6 +316,12 @@ impl ProcKind {
         ProcKind::Plasma,
         ProcKind::Fabric,
         ProcKind::Bark,
+        ProcKind::Ridged,
+        ProcKind::Swirl,
+        ProcKind::Interference,
+        ProcKind::Lava,
+        ProcKind::Flames,
+        ProcKind::Veins,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -293,6 +339,12 @@ impl ProcKind {
             ProcKind::Plasma => "Plasma",
             ProcKind::Fabric => "Tejido",
             ProcKind::Bark => "Corteza",
+            ProcKind::Ridged => "Crestas",
+            ProcKind::Swirl => "Remolino",
+            ProcKind::Interference => "Interferencias",
+            ProcKind::Lava => "Lava",
+            ProcKind::Flames => "Llamas",
+            ProcKind::Veins => "Venas",
         }
     }
 }
@@ -337,10 +389,16 @@ pub enum TextureKind {
     Concrete,
     Rust,
     Terrazzo,
+    Stone,
+    Denim,
+    Foam,
+    Smoke,
+    Gravel,
+    Caustics,
 }
 
 impl TextureKind {
-    pub const ALL: [TextureKind; 14] = [
+    pub const ALL: [TextureKind; 20] = [
         TextureKind::Clouds,
         TextureKind::Marble,
         TextureKind::Wood,
@@ -355,6 +413,12 @@ impl TextureKind {
         TextureKind::Concrete,
         TextureKind::Rust,
         TextureKind::Terrazzo,
+        TextureKind::Stone,
+        TextureKind::Denim,
+        TextureKind::Foam,
+        TextureKind::Smoke,
+        TextureKind::Gravel,
+        TextureKind::Caustics,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -372,6 +436,12 @@ impl TextureKind {
             TextureKind::Concrete => "Hormigón",
             TextureKind::Rust => "Óxido",
             TextureKind::Terrazzo => "Terrazo",
+            TextureKind::Stone => "Piedra",
+            TextureKind::Denim => "Tela vaquera",
+            TextureKind::Foam => "Espuma",
+            TextureKind::Smoke => "Humo",
+            TextureKind::Gravel => "Grava",
+            TextureKind::Caustics => "Reflejos de piscina",
         }
     }
 }
@@ -498,11 +568,15 @@ pub struct Motif {
     pub keep_line: bool,
     /// The motif takes the line's colour (Illustrator's tints) instead of its own.
     pub tint: bool,
+    /// Stretch: only the part between these two places (motif units along it) stretches with the
+    /// line; before and after keep their proportions (Illustrator's stretch between guides), so
+    /// an arrow's head and tail stay arrow-shaped on any line.
+    pub keep_ends: Option<[f64; 2]>,
 }
 
 impl Default for Motif {
     fn default() -> Self {
-        Motif { name: String::new(), shapes: vec![], image: None, w: 1.0, h: 1.0, mode: MotifMode::Repeat, size: 1.0, spacing: 0.1, rotate: true, scatter: 0.0, jitter: 0.0, seed: 3, keep_line: false, tint: true }
+        Motif { name: String::new(), shapes: vec![], image: None, w: 1.0, h: 1.0, mode: MotifMode::Repeat, size: 1.0, spacing: 0.1, rotate: true, scatter: 0.0, jitter: 0.0, seed: 3, keep_line: false, tint: true, keep_ends: None }
     }
 }
 
@@ -878,148 +952,6 @@ impl TableData {
             self.delete_col(self.cols - 1);
         }
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Connectors
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ConnStyle {
-    Straight,
-    Elbow,
-    Curved,
-}
-
-impl ConnStyle {
-    pub fn name(self) -> &'static str {
-        match self {
-            ConnStyle::Straight => "Conector recto",
-            ConnStyle::Elbow => "Conector en ángulo recto",
-            ConnStyle::Curved => "Conector curvo",
-        }
-    }
-    pub fn icon(self) -> &'static str {
-        match self {
-            ConnStyle::Straight => "connector-straight",
-            ConnStyle::Elbow => "connector-elbow",
-            ConnStyle::Curved => "connector-curved",
-        }
-    }
-}
-
-/// A line from `a` to `b` (the shape's own coordinates) that follows the objects it joins.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ConnectorData {
-    pub style: ConnStyle,
-    pub a: [f64; 2],
-    pub b: [f64; 2],
-    #[serde(default)]
-    pub from: Option<u64>,
-    #[serde(default)]
-    pub to: Option<u64>,
-}
-
-impl ConnectorData {
-    pub fn path(&self) -> BezPath {
-        let (a, b) = (Point::new(self.a[0], self.a[1]), Point::new(self.b[0], self.b[1]));
-        let mut p = BezPath::new();
-        p.move_to(a);
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        match self.style {
-            ConnStyle::Straight => p.line_to(b),
-            ConnStyle::Elbow => {
-                if dx.abs() >= dy.abs() {
-                    let mx = a.x + dx / 2.0;
-                    p.line_to((mx, a.y));
-                    p.line_to((mx, b.y));
-                } else {
-                    let my = a.y + dy / 2.0;
-                    p.line_to((a.x, my));
-                    p.line_to((b.x, my));
-                }
-                p.line_to(b);
-            }
-            ConnStyle::Curved => {
-                if dx.abs() >= dy.abs() {
-                    p.curve_to((a.x + dx / 2.0, a.y), (a.x + dx / 2.0, b.y), (b.x, b.y));
-                } else {
-                    p.curve_to((a.x, a.y + dy / 2.0), (b.x, a.y + dy / 2.0), (b.x, b.y));
-                }
-            }
-        }
-        p
-    }
-}
-
-impl crate::model::Document {
-    /// Moves the ends of connectors attached to objects onto those objects' edges (after the
-    /// objects moved); an end whose object is gone stays where it was.
-    pub fn update_connectors(&mut self) {
-        use crate::model::{Geom, Kind, Node};
-        use std::collections::HashMap;
-        fn collect(n: &Node, map: &mut HashMap<u64, Rect>) {
-            if !matches!(&n.kind, Kind::Shape(s) if matches!(s.geom, Geom::Connector(_))) {
-                if let Some(b) = n.page_bounds() {
-                    map.insert(n.id, b);
-                }
-            }
-            for c in &n.children {
-                collect(c, map);
-            }
-        }
-        fn fix(n: &mut Node, map: &HashMap<u64, Rect>) {
-            if let Kind::Shape(s) = &mut n.kind {
-                if let Geom::Connector(c) = &mut s.geom {
-                    if c.from.is_some() || c.to.is_some() {
-                        let xf = s.xf.a();
-                        let inv = xf.inverse();
-                        let (pa, pb) = (xf * Point::new(c.a[0], c.a[1]), xf * Point::new(c.b[0], c.b[1]));
-                        let ra = c.from.and_then(|id| map.get(&id)).copied();
-                        let rb = c.to.and_then(|id| map.get(&id)).copied();
-                        if ra.is_none() {
-                            c.from = None;
-                        }
-                        if rb.is_none() {
-                            c.to = None;
-                        }
-                        let (ta, tb) = (ra.map(|r| r.center()).unwrap_or(pa), rb.map(|r| r.center()).unwrap_or(pb));
-                        let na = ra.map(|r| box_exit(r, tb)).unwrap_or(pa);
-                        let nb = rb.map(|r| box_exit(r, ta)).unwrap_or(pb);
-                        let (la, lb) = (inv * na, inv * nb);
-                        c.a = [la.x, la.y];
-                        c.b = [lb.x, lb.y];
-                    }
-                }
-            }
-            for ch in &mut n.children {
-                fix(ch, map);
-            }
-        }
-        for pages in [&mut self.pages, &mut self.masters] {
-            for page in pages.iter_mut() {
-                let mut map = HashMap::new();
-                for l in &page.layers {
-                    collect(l, &mut map);
-                }
-                for l in &mut page.layers {
-                    fix(l, &map);
-                }
-            }
-        }
-    }
-}
-
-/// Where the line from `r`'s centre towards `toward` leaves `r`.
-pub fn box_exit(r: Rect, toward: Point) -> Point {
-    let c = r.center();
-    let d = toward - c;
-    if d.hypot() < 1e-9 {
-        return c;
-    }
-    let tx = if d.x.abs() > 1e-12 { (r.width() / 2.0) / d.x.abs() } else { f64::INFINITY };
-    let ty = if d.y.abs() > 1e-12 { (r.height() / 2.0) / d.y.abs() } else { f64::INFINITY };
-    let t = tx.min(ty).min(1.0);
-    c + d * t
 }
 
 // ---------------------------------------------------------------------------------------------

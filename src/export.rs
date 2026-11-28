@@ -238,7 +238,7 @@ fn paint_attr(p: &Paint, bbox: kurbo::Rect, defs: &mut String, next: &mut usize,
             let id = format!("g{next}");
             let map = |q: [f64; 2]| (bbox.x0 + q[0] * bbox.width(), bbox.y0 + q[1] * bbox.height());
             let (s, e) = (map(g.start), map(g.end));
-            let stops: String = g.stops.iter().map(|(t, c)| format!("<stop offset=\"{t:.3}\" stop-color=\"#{}\" stop-opacity=\"{:.3}\"/>", c.to_hex(), c.a)).collect();
+            let stops: String = g.render_stops().iter().map(|(t, c)| format!("<stop offset=\"{t:.3}\" stop-color=\"#{}\" stop-opacity=\"{:.3}\"/>", c.to_hex(), c.a)).collect();
             if matches!(p, Paint::Linear(_)) {
                 defs.push_str(&format!("<linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\">{stops}</linearGradient>", s.0, s.1, e.0, e.1));
             } else {

@@ -158,10 +158,14 @@ fn vector_tab() -> DocTab {
     tab
 }
 
-/// The test page of Pixel: a painted photo, nothing selected (as just opened), and the same line
-/// as in Draw on top of it.
+/// The test page of Pixel: a painted photo, nothing selected (as just opened), and the same
+/// rectangles and line as in Draw on top of it (the tools Pixel shares with Draw work on them).
 fn photo_tab() -> DocTab {
     let mut tab = DocTab::new(crate::fileio::doc_from_pixmap(crate::raster::landscape(1200, 800, false), "Prueba de herramientas"), None);
+    for (r, c, name) in [(R1, 0x888888, "Gris"), (R2, 0x3366CC, "Azul")] {
+        let id = tab.doc.new_id();
+        tab.insert(0, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: r.width(), h: r.height(), r: 0.0, rc: None }, fill: Paint::Solid(Rgba::hex(c)), stroke: StrokeStyle::default(), xf: Xf::translate(r.x0, r.y0), frame: false })));
+    }
     let id = tab.doc.new_id();
     let path = VPath { subs: vec![SubPath { nodes: LINE.iter().map(|p| PNode::corner(p.x, p.y)).collect(), closed: false }] };
     tab.insert(0, Node::new(id, "Línea", Kind::Shape(ShapeData { geom: Geom::Path(path), fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 3.0), xf: Xf::default(), frame: false })));
@@ -249,7 +253,7 @@ impl App {
         self.set_tool(tool);
         // The envelope and perspective tools work on the selected object.
         if matches!(tool, Tool::Envelope | Tool::Perspective) {
-            let first = self.docs[0].doc.pages[0].layers.iter().flat_map(|l| l.children.iter()).next().map(|n| n.id);
+            let first = self.docs[0].doc.pages[0].layers.iter().flat_map(|l| l.children.iter()).find(|n| matches!(&n.kind, Kind::Shape(s) if matches!(s.geom, Geom::Rect { .. }))).map(|n| n.id);
             self.docs[0].sel = first.into_iter().collect();
         }
     }
@@ -309,7 +313,6 @@ impl App {
             Tool::Fill | Tool::Mesh | Tool::Outline => click(&mut plan, &mut f, r1, none),
             Tool::Knife => click(&mut plan, &mut f, Point::new(150.0, 300.0), none),
             Tool::Gradient if !pixel => drag(&mut plan, &mut f, Point::new(R1.x0 + 10.0, r1.y), Point::new(R1.x1 - 10.0, r1.y)),
-            Tool::Connector(_) => drag(&mut plan, &mut f, r1, r2),
             Tool::Transparency | Tool::Shadow | Tool::Extrude => drag(&mut plan, &mut f, r1, r1 + kurbo::Vec2::new(70.0, 50.0)),
             Tool::Envelope | Tool::Perspective => {
                 let kind = if tool == Tool::Envelope { 0 } else { 1 };

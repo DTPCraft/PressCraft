@@ -58,16 +58,17 @@ impl App {
         let size = size.max(0.01);
         let a = angle.unwrap_or(0.0).to_radians();
         let (ux, uy) = (Vec2::new(a.cos(), a.sin()) * size, Vec2::new(-a.sin(), a.cos()) * size);
-        // A repeating fill shows a tile up and left of the object's middle (clear of the
+        // A repeating fill shows the tile nearest the place it was last moved to (anywhere on the
+        // object, or off it), at first up and left of the object's middle (clear of the
         // selection's centre point).
         let mut o = Point::new(offset[0], offset[1]);
         if periodic {
-            let c = Point::new(ef.bbox.x0 + ef.bbox.width() * 0.3, ef.bbox.y0 + ef.bbox.height() * 0.3);
+            let c = self.fill_anchor.get(&(ef.id, ef.extra)).map(|a| Point::new(a[0], a[1])).unwrap_or_else(|| Point::new(ef.bbox.x0 + ef.bbox.width() * 0.3, ef.bbox.y0 + ef.bbox.height() * 0.3));
             let d = c - o;
             let det = ux.x * uy.y - ux.y * uy.x;
             if det.abs() > 1e-12 {
-                let i = ((d.x * uy.y - d.y * uy.x) / det).floor();
-                let j = ((ux.x * d.y - ux.y * d.x) / det).floor();
+                let i = ((d.x * uy.y - d.y * uy.x) / det).round();
+                let j = ((ux.x * d.y - ux.y * d.x) / det).round();
                 o += ux * i + uy * j;
             }
         }
@@ -167,9 +168,65 @@ impl App {
         g.stops.insert(1, (0.45, Rgba::hex(0xFF375F)));
         g.start = [0.1, 0.2];
         g.end = [0.9, 0.8];
+        g.mids = vec![0.3, 0.7];
         let ell = tab.doc.new_id();
         tab.insert(page, Node::new(ell, "Degradado", Kind::Shape(ShapeData { geom: Geom::Ellipse { w: 260.0, h: 200.0 }, fill: Paint::Linear(g), stroke: StrokeStyle::default(), xf: Xf::translate(250.0, 360.0), frame: false })));
         tab.sel = vec![if gradient { ell } else { rect }];
+        tab.touch();
+        // The middle colour of the gradient chosen, its card open.
+        if gradient {
+            self.grad_stop = Some((ell, None, 1));
+        }
+    }
+
+    /// PRESSCRAFT_TEST=effects: one shape with each new effect (bevel, emboss, inner glow,
+    /// gradient overlay, motion blur, grain) and, at the bottom, a pattern made from a clipping
+    /// mask (a circle holding stripes that spill out of it).
+    pub(crate) fn test_new_effects(&mut self, now: f64) {
+        self.set_persona(crate::app::Persona::Vector);
+        self.set_tool(crate::tools::Tool::Move);
+        let Some(tab) = self.tab_mut() else { return };
+        let page = tab.page;
+        if let Some(pg) = tab.pages_mut().get_mut(page) {
+            for l in &mut pg.layers {
+                l.children.clear();
+            }
+        }
+        let fx_list: [(&str, Box<dyn Fn(&mut Effects)>); 6] = [
+            ("Bisel", Box::new(|e: &mut Effects| e.bevel = BevelFx { on: true, size: 10.0, ..Default::default() })),
+            ("Relieve", Box::new(|e: &mut Effects| e.bevel = BevelFx { on: true, size: 8.0, emboss: true, ..Default::default() })),
+            ("Resplandor interior", Box::new(|e: &mut Effects| e.inner_glow.on = true)),
+            ("Degradado", Box::new(|e: &mut Effects| e.gradient_overlay = Some(GradientOverlay { colors: Gradient::linear(Rgba::hex(0xFF9F0A), Rgba::hex(0x7A3FE0)), angle: 30.0, opacity: 0.9 }))),
+            ("Movimiento", Box::new(|e: &mut Effects| e.motion_blur = Some((24.0, 0.0)))),
+            ("Grano", Box::new(|e: &mut Effects| e.grain = 0.8)),
+        ];
+        for (i, (name, f)) in fx_list.iter().enumerate() {
+            let id = tab.doc.new_id();
+            let (x, y) = (230.0 + (i % 3) as f64 * 120.0, 80.0 + (i / 3) as f64 * 130.0);
+            let mut n = Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: 96.0, h: 96.0, r: 18.0, rc: None }, fill: Paint::Solid(Rgba::hex(0x3A6FD8)), stroke: StrokeStyle::default(), xf: Xf::translate(x, y), frame: false }));
+            f(&mut n.effects);
+            tab.insert(page, n);
+        }
+        // A clipping mask: a circle holding stripes wider than it.
+        let mask = tab.doc.new_id();
+        let mut m = Node::new(mask, "Máscara", Kind::Shape(ShapeData { geom: Geom::Ellipse { w: 60.0, h: 60.0 }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(20.0, 20.0), frame: true }));
+        for k in 0..4 {
+            let sid = tab.doc.new_id();
+            m.children.push(Node::new(sid, "Raya", Kind::Shape(ShapeData { geom: Geom::Rect { w: 140.0, h: 8.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::hex([0xE4572E, 0xF3A712, 0x29335C, 0x669BBC][k])), stroke: StrokeStyle::default(), xf: Xf::translate(-20.0, 22.0 + k as f64 * 14.0), frame: false })));
+        }
+        tab.insert(page, m);
+        tab.sel = vec![mask];
+        tab.touch();
+        self.pattern_from_selection(now);
+        let Some(tab) = self.tab_mut() else { return };
+        if let Some(tile) = tab.doc.library.patterns.last().cloned() {
+            let id = tab.doc.new_id();
+            let mut pf = PatternFill::new(PatternKind::Checker, Rgba::BLACK, Rgba::CLEAR);
+            pf.tile = Some(tile);
+            pf.scale = 40.0;
+            tab.insert(page, Node::new(id, "Patrón de máscara", Kind::Shape(ShapeData { geom: Geom::Rect { w: 340.0, h: 180.0, r: 10.0, rc: None }, fill: Paint::Pattern(pf), stroke: StrokeStyle::solid(Rgba::hex(0x1C3D6E), 1.0), xf: Xf::translate(230.0, 360.0), frame: false })));
+            tab.sel = vec![id];
+        }
         tab.touch();
     }
 
@@ -204,6 +261,9 @@ impl App {
                 *off = [o.x, o.y];
             }
         };
+        // The tile shown goes where the pointer takes it (and stays there afterwards).
+        let anchor = if part == FillPart::Move { c + (q1 - q0) } else { c };
+        self.fill_anchor.insert((node, extra), [anchor.x, anchor.y]);
         match part {
             FillPart::Move => set_offset(&mut paint, o0 + (q1 - q0)),
             FillPart::Size => {

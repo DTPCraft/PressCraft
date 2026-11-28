@@ -18,6 +18,9 @@ pub fn unpremul(p: PremultipliedColorU8) -> [f32; 4] {
 
 #[inline]
 pub fn premul(c: [f32; 4]) -> PremultipliedColorU8 {
+    // A separation's plate being printed sees spot inks apart (src/spot.rs); otherwise as is.
+    let f = crate::spot::filter(crate::model::Rgba { r: c[0], g: c[1], b: c[2], a: c[3] });
+    let c = [f.r, f.g, f.b, f.a];
     let a = c[3].clamp(0.0, 1.0);
     let q = |x: f32| (x.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
     PremultipliedColorU8::from_rgba(q(c[0]), q(c[1]), q(c[2]), (a * 255.0 + 0.5) as u8).unwrap_or(PremultipliedColorU8::TRANSPARENT)

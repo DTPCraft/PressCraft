@@ -55,7 +55,6 @@ pub enum Tool {
     Rect3,
     Ellipse3,
     Table,
-    Connector(ConnStyle),
     /// A calligraphic line (pen with a nib).
     Calligraphic,
     /// Mesh fill: a grid of colours on the object.
@@ -131,7 +130,6 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Rect3 => i("Rectángulo de 3 puntos", "rect-3pt", 'M'),
         Tool::Ellipse3 => i("Elipse de 3 puntos", "ellipse-3pt", 'L'),
         Tool::Table => i("Tabla", "table", 'J'),
-        Tool::Connector(s) => i(s.name(), s.icon(), ' '),
         Tool::Calligraphic => i("Línea caligráfica", "calligraphy", 'B'),
         Tool::Mesh => i("Relleno de malla", "mesh", ' '),
         Tool::Outline => i("Trazado", "outline-pen", 'Q'),
@@ -192,7 +190,6 @@ pub const FLOW: &[Tool] = &[
     Tool::Shape(ShapeKind::FlowManualOp),
     Tool::Shape(ShapeKind::FlowDisplay),
 ];
-const CONNECTORS: Group = Group { name: "Conectores", tools: &[Tool::Connector(ConnStyle::Straight), Tool::Connector(ConnStyle::Elbow), Tool::Connector(ConnStyle::Curved)] };
 // 4 — Fill and outline.
 const FILLS: Group = Group { name: "Relleno interactivo", tools: &[Tool::Gradient, Tool::Mesh, Tool::Fill, Tool::Eyedropper] };
 const OUTLINE: Group = Group { name: "Trazado", tools: &[Tool::Outline] };
@@ -209,7 +206,8 @@ const BRUSH: Group = Group { name: "Pincel", tools: &[Tool::Brush, Tool::PixelPe
 const CLONE: Group = Group { name: "Clonar y corregir", tools: &[Tool::Clone, Tool::Heal] };
 const RETOUCH: Group = Group { name: "Difuminar", tools: &[Tool::Blur, Tool::Smudge, Tool::Sharpen] };
 const TONE: Group = Group { name: "Tono y solarizar", tools: &[Tool::Dodge, Tool::Burn, Tool::Sponge, Tool::Solarize] };
-const FILL_PIXEL: Group = Group { name: "Relleno de píxeles", tools: &[Tool::Bucket, Tool::Gradient, Tool::Eyedropper] };
+// The gradient and the eyedropper are in «Relleno interactivo», which every studio has.
+const FILL_PIXEL: Group = Group { name: "Bote de pintura", tools: &[Tool::Bucket] };
 // 8 — View.
 const HAND: Group = Group { name: "Mano", tools: &[Tool::Hand] };
 const ZOOM: Group = Group { name: "Zoom", tools: &[Tool::Zoom] };
@@ -288,9 +286,12 @@ pub fn collection_of(t: Tool) -> Option<usize> {
 /// The sections of the tools bar, by what they do (each studio shows the ones it uses).
 pub const SECTIONS: [&str; 9] = ["Selección", "Marcos, texto y tablas", "Formas y líneas", "Relleno y trazado", "Efectos", "Página", "Píxeles", "Vista", "Colores"];
 
-/// The tool buttons each studio shows, section by section (None separates sections).
+/// The tool buttons each studio shows, section by section (None separates sections). Draw, Form
+/// and Pixel share the same tools in the same places (selection; text, frames and tables; shapes
+/// and lines; fill and outline; effects; page and cutting; view); Pixel adds its own (pixel
+/// selections, brushes, cloning, retouching, tone and the paint bucket) before the view tools.
 pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
-    let vector_like = |frames_first: bool| -> Vec<Option<&'static Group>> {
+    let common = |frames_first: bool| -> Vec<Option<&'static Group>> {
         vec![
             Some(&MOVE),
             None,
@@ -301,7 +302,6 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
             Some(&*FORMS),
             Some(&DRAW),
             Some(&ART_LINES),
-            Some(&CONNECTORS),
             None,
             Some(&FILLS),
             Some(&OUTLINE),
@@ -310,36 +310,13 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
             None,
             Some(&PAGES),
             Some(&CUT),
-            None,
-            Some(&HAND),
-            Some(&ZOOM),
         ]
     };
+    let view = [None, Some(&HAND), Some(&ZOOM)];
     match p {
-        Persona::Vector => vector_like(false),
-        Persona::Layout => vector_like(true),
-        Persona::Pixel => vec![
-            Some(&MOVE),
-            None,
-            Some(&ART_TEXT),
-            None,
-            Some(&*FORMS),
-            Some(&DRAW),
-            None,
-            Some(&FILL_PIXEL),
-            None,
-            Some(&MARQUEE),
-            Some(&LASSO),
-            Some(&WAND),
-            Some(&CUT),
-            Some(&BRUSH),
-            Some(&CLONE),
-            Some(&RETOUCH),
-            Some(&TONE),
-            None,
-            Some(&HAND),
-            Some(&ZOOM),
-        ],
+        Persona::Vector => common(false).into_iter().chain(view).collect(),
+        Persona::Layout => common(true).into_iter().chain(view).collect(),
+        Persona::Pixel => common(false).into_iter().chain([None, Some(&MARQUEE), Some(&LASSO), Some(&WAND), Some(&BRUSH), Some(&CLONE), Some(&RETOUCH), Some(&TONE), Some(&FILL_PIXEL)]).chain(view).collect(),
         Persona::Trace => vec![Some(&MOVE), None, Some(&TRACE), None, Some(&HAND), Some(&ZOOM)],
     }
 }
@@ -356,8 +333,8 @@ pub fn group_of(p: Persona, t: Tool) -> Option<&'static Group> {
 
 pub fn tool_hint(t: Tool) -> &'static str {
     match t {
-        Tool::Move => "Clic: elige el objeto (su caja, tiradores y punto central); arrastra para moverlo. Junto a una esquina aparece el giro y junto al tirador del centro de un lado, la inclinación. Doble clic: edita sus nodos (o su texto). Mayús añade a la selección, ⌥ duplica al arrastrar. Un degradado muestra sus extremos y colores sobre el objeto: arrástralos para girarlo, estirarlo o mover sus colores.",
-        Tool::Node => "Edición de nodos de la Selección. Arrastra nodos y manejadores; ⇧ clic o un recuadro eligen varios; doble clic en un nodo cambia su tipo (cúspide → simétrico → suavizado). Las flechas muestran la dirección, el círculo el nodo inicial y el triángulo el final. Un trazado de grosor variable muestra sus puntos de grosor: arrástralos a lo largo o hacia fuera; ⌥ clic en la línea añade uno (y la vuelve variable), doble clic lo quita. Esc o un clic fuera vuelven a la selección. ⌫ borra los nodos.",
+        Tool::Move => "Clic: elige el objeto (su caja, tiradores y punto central); arrastra para moverlo. Junto a una esquina aparece el giro y junto al tirador del centro de un lado, la inclinación. Doble clic: edita sus nodos (o su texto). Mayús añade a la selección, ⌥ duplica al arrastrar. Un degradado muestra sus extremos, colores y puntos medios sobre el objeto: arrástralos, o haz clic en un color para cambiarlo. Una línea muestra sus puntos de grosor: arrástralos a lo largo o hacia fuera; el «+» junto a la línea añade uno y doble clic lo quita.",
+        Tool::Node => "Edición de nodos de la Selección. Arrastra nodos y manejadores; ⇧ clic o un recuadro eligen varios; doble clic en un nodo cambia su tipo (cúspide → simétrico → suavizado). Las flechas muestran la dirección, el círculo el nodo inicial y el triángulo el final. Esc o un clic fuera vuelven a la selección. ⌫ borra los nodos.",
         Tool::Hand => "Arrastra para desplazar la vista. Con cualquier herramienta, mantén la barra espaciadora.",
         Tool::Zoom => "Clic para acercar, ⌥ clic para alejar, arrastra un rectángulo para encuadrar.",
         Tool::Eyedropper => "Clic para tomar un color del documento (⌥ para el trazo o el color secundario).",
@@ -384,7 +361,6 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Dodge | Tool::Burn | Tool::Sponge => "Pinta para aclarar, oscurecer o quitar saturación.",
         Tool::Rect3 | Tool::Ellipse3 => "Arrastra la base (en cualquier ángulo), suelta y mueve el puntero para dar la altura; haz clic para terminar.",
         Tool::Table => "Arrastra para crear una tabla. Con la tabla elegida, haz doble clic en una celda para escribir en ella desde la paleta.",
-        Tool::Connector(_) => "Arrastra de un objeto a otro para unirlos: la línea los sigue cuando se mueven. Las puntas de flecha están en Trazado.",
         Tool::Calligraphic => "Arrastra para trazar una línea caligráfica: el grosor cambia con la dirección, como una plumilla.",
         Tool::Mesh => "Haz clic en un objeto para darle un relleno de malla; luego elige un nodo y su color en la paleta.",
         Tool::Outline => "Clic en un objeto para darle el trazado de la paleta. Con grosor variable, sus puntos aparecen en la línea elegida: arrástralos a lo largo o hacia fuera; ⌥ clic en la línea añade uno y doble clic lo quita.",
@@ -486,8 +462,6 @@ pub enum Drag {
     ZoomRect { start: Pos2, cur: Pos2 },
     /// A 3-point rectangle or ellipse: the base p0-p1, then the height `h` (phase 2, no button).
     ThreePt { page: usize, tool: Tool, p0: Point, p1: Point, h: f64, phase2: bool },
-    /// A connector being dragged out from `a` (attached to `from`).
-    Connect { page: usize, style: ConnStyle, from: Option<u64>, a: Point, cur: Point },
     /// Transparency, shadow and extrusion: a vector dragged from the object.
     Vector { page: usize, tool: Tool, node: u64, start: Point, cur: Point, orig: Node },
     /// An envelope (kind 0) or perspective (kind 1) handle.
@@ -496,6 +470,8 @@ pub enum Drag {
     PathBracket { node: u64, end: bool },
     /// A handle of a pattern-like fill on the canvas (src/fillgizmo.rs).
     FillGizmo { node: u64, extra: Option<usize>, part: crate::fillgizmo::FillPart, page: usize, start: Point, corner: Point, reach: f64, orig: Paint },
+    /// A handle of an advanced repeat on the canvas (src/repeat.rs): `b` is the object's box.
+    Repeat { node: u64, part: crate::repeat::RepeatPart, page: usize, b: kurbo::Rect, orig: crate::model::Repeat },
     /// A page edge or corner (0..8, as the selection handles).
     PageResize { page: usize, handle: usize, start: Point, w0: f64, h0: f64 },
     /// A guide being moved with the Move tool (on every page when `all`): `pos` is where it is
@@ -771,10 +747,18 @@ fn deepest(n: &Node, pt: Point, tol: f64) -> u64 {
     n.id
 }
 
+/// Whether `pt` is on the node, or on any copy of its advanced repeat.
 pub fn node_hit(n: &Node, pt: Point, tol: f64) -> bool {
     if !n.visible {
         return false;
     }
+    if let Some(copies) = n.repeat_instances() {
+        return copies.iter().any(|(t, _)| node_hit_once(n, t.inverse() * pt, tol));
+    }
+    node_hit_once(n, pt, tol)
+}
+
+fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
     match &n.kind {
         Kind::Group => n.children.iter().any(|c| node_hit(c, pt, tol)),
         Kind::Shape(s) => {

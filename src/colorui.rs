@@ -340,6 +340,45 @@ pub fn edit(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
     changed
 }
 
+/// A colour button whose colour can also be none (no ink: see-through), as Pixelmator's colour
+/// wells for a gradient's colours and the two colours of pattern, texture, dot and procedural
+/// fills. None is a colour with no opacity; choosing a colour brings its opacity back.
+pub fn edit_or_none(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
+    let pal = Pal::new(ui.visuals().dark_mode);
+    let mut model = current_model(ui.ctx());
+    let none = c.a <= 0.0;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+    crate::theme::paint_chip(ui.painter(), r, &if none { crate::model::Paint::None } else { crate::model::Paint::Solid(*c) }, 4.0);
+    let resp = resp.on_hover_text(if none { "Ningún color" } else { "Color" });
+    let mut changed = false;
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(250.0);
+        ui.horizontal(|ui| {
+            let (nr, nresp) = ui.allocate_exact_size(Vec2::new(24.0, 18.0), Sense::click());
+            crate::theme::paint_chip(ui.painter(), nr, &crate::model::Paint::None, 4.0);
+            if none {
+                ui.painter().rect_stroke(nr.expand(2.0), 5.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
+            }
+            let lresp = ui.add(egui::Label::new(RichText::new("Ningún color").size(12.0)).sense(Sense::click()));
+            if (nresp.clicked() || lresp.clicked()) && !none {
+                c.a = 0.0;
+                changed = true;
+            }
+        });
+        ui.add_space(4.0);
+        let shown = if none { Rgba { a: 1.0, ..*c } } else { *c };
+        if let Some(mut n) = editor(ui, &pal, shown, &mut model) {
+            if n.a <= 0.0 {
+                n.a = 1.0;
+            }
+            *c = n;
+            changed = true;
+        }
+    });
+    set_model(ui.ctx(), model);
+    changed
+}
+
 /// The same for an egui colour (sRGB with alpha).
 pub fn edit32(ui: &mut egui::Ui, c: &mut Color32) -> bool {
     let mut rgba = crate::theme::from_c32(*c);

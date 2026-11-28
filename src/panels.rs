@@ -41,7 +41,7 @@ impl App {
             for (i, persona) in modes.iter().enumerate() {
                 let r = Rect::from_min_size(egui::pos2(rect.left() + seg * i as f32, rect.top()), Vec2::new(seg, rect.height())).shrink(2.0);
                 let key = Persona::ALL.iter().position(|x| x == persona).unwrap_or(0) + 1;
-                let resp = ui.interact(r, ui.id().with(("persona", i)), Sense::click()).on_hover_text(format!("Modo {} (⌃{key})\n{}", persona.name(), persona.description()));
+                let resp = ui.interact(r, ui.id().with(("persona", i)), Sense::click()).on_hover_text(crate::keys::os(&format!("Modo {} (⌃{key})\n{}", persona.name(), persona.description())));
                 let on = p == *persona;
                 if on {
                     ui.painter().add(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(45) }.as_shape(r, CornerRadius::same(7)));
@@ -78,7 +78,7 @@ impl App {
             .enumerate()
             {
                 let r = Rect::from_min_size(egui::pos2(vr.left() + seg_v * i as f32, vr.top()), Vec2::new(seg_v, vr.height())).shrink(2.0);
-                let resp = ui.interact(r, ui.id().with(("view-mode", i)), Sense::click()).on_hover_text(*tip);
+                let resp = ui.interact(r, ui.id().with(("view-mode", i)), Sense::click()).on_hover_text(crate::keys::os(tip));
                 let on = now_vm == *m || (*m == ViewMode::Pixel && now_vm == ViewMode::Retina);
                 if on {
                     ui.painter().add(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(40) }.as_shape(r, CornerRadius::same(6)));
@@ -106,7 +106,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dark = self.pal.dark;
-                if icon_button(ui, &pal, "settings", 30.0, false, "Ajustes (⌘,)").clicked() {
+                if icon_button(ui, &pal, "settings", 30.0, false, &crate::keys::os("Ajustes (⌘,)")).clicked() {
                     act = Some(Action::Settings);
                 }
                 if icon_button(ui, &pal, "appearance", 30.0, false, if dark { "Apariencia: pasar al modo claro" } else { "Apariencia: pasar al modo oscuro" }).clicked() {
@@ -119,13 +119,13 @@ impl App {
                     act = Some(Action::ToggleTools);
                 }
                 sep(ui, &pal);
-                if icon_button(ui, &pal, "share", 30.0, false, "Exportar (⌥⇧⌘W)").clicked() {
+                if icon_button(ui, &pal, "share", 30.0, false, &crate::keys::os("Exportar (⌥⇧⌘W)")).clicked() {
                     act = Some(Action::Export);
                 }
-                if icon_button(ui, &pal, "image-plus", 30.0, false, "Colocar imagen o SVG (⇧⌘P)").clicked() {
+                if icon_button(ui, &pal, "image-plus", 30.0, false, &crate::keys::os("Colocar imagen o SVG (⇧⌘P)")).clicked() {
                     act = Some(Action::Place);
                 }
-                if icon_button(ui, &pal, "printer", 30.0, false, "Imprimir (⌘P)").clicked() {
+                if icon_button(ui, &pal, "printer", 30.0, false, &crate::keys::os("Imprimir (⌘P)")).clicked() {
                     act = Some(Action::Print);
                 }
             });
@@ -257,7 +257,7 @@ impl App {
                             ui.add(egui::DragValue::new(&mut self.shape_opts.vbrush_width).range(0.5..=200.0).suffix(" pt"));
                         }
                         Tool::Gradient => {
-                            ui.label(RichText::new("Arrastra sobre la forma; ⌥ para radial").size(12.0).color(pal.muted));
+                            ui.label(RichText::new(crate::keys::os("Arrastra sobre la forma; ⌥ para radial")).size(12.0).color(pal.muted));
                         }
                         _ => {}
                     }
@@ -340,7 +340,7 @@ impl App {
                         }
                     }
                     if t == Tool::Clone {
-                        ui.label(RichText::new(if self.clone_src.is_some() { "Origen definido" } else { "⌥ clic para definir el origen" }).size(12.0).color(pal.muted));
+                        ui.label(RichText::new(crate::keys::os(if self.clone_src.is_some() { "Origen definido" } else { "⌥ clic para definir el origen" })).size(12.0).color(pal.muted));
                     }
                 }
                 Tool::Zoom | Tool::Hand => {
@@ -352,7 +352,7 @@ impl App {
                 }
                 Tool::Eyedropper => {
                     self.paint_chips(ui, 22.0);
-                    ui.label(RichText::new("Clic toma el color de relleno; ⌥ clic, el del trazo").size(12.0).color(pal.muted));
+                    ui.label(RichText::new(crate::keys::os("Clic toma el color de relleno; ⌥ clic, el del trazo")).size(12.0).color(pal.muted));
                 }
                 _ => {}
             }
@@ -770,7 +770,7 @@ impl App {
                     let sw = Rect::from_center_size(egui::pos2(r.right() - 24.0, r.center().y), Vec2::new(32.0, 18.0));
                     switch(ui.painter(), sw, on, &pal);
                     let key = Persona::ALL.iter().position(|x| *x == p).unwrap_or(0) + 1;
-                    if resp.on_hover_text(format!("{} {} (⌃{key} cambia a este estudio)", if on { "Ocultar" } else { "Mostrar" }, p.name())).clicked() {
+                    if resp.on_hover_text(crate::keys::os(&format!("{} {} (⌃{key} cambia a este estudio)", if on { "Ocultar" } else { "Mostrar" }, p.name()))).clicked() {
                         toggle = Some(p);
                     }
                 }

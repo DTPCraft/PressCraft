@@ -138,10 +138,31 @@ impl TextEdit {
     }
 }
 
+/// The Lienzo's picture of the view and what it was drawn with (canvas.rs). A scroll draws only
+/// the strips it uncovers; a zoom gesture shows the picture scaled until it rests; anything else
+/// draws the view whole.
 #[derive(Default)]
 pub struct CanvasCache {
     pub tex: Option<egui::TextureHandle>,
+    /// Set to None to have the view drawn whole again.
     pub key: Option<(u64, [u64; 6])>,
+    /// The picture (device pixels).
+    pub pm: Option<tiny_skia::Pixmap>,
+    /// What it was drawn with besides the scroll and the zoom: the document's revision, the
+    /// view's size, the screen's scale and the view options.
+    pub rest: Option<(u64, [u64; 4])>,
+    /// The scroll it was drawn at, in whole device pixels, and the zoom.
+    pub dev_pan: (i64, i64),
+    pub zoom: f64,
+    /// Strips were drawn apart while scrolling: drawn whole once the view rests (an effect that
+    /// spreads, a blur or a shadow, can't show a seam).
+    pub patched: bool,
+    /// When it last scrolled, when the zoom last changed (and to what), and when the view was
+    /// last drawn whole (seconds).
+    pub last_scroll: f64,
+    pub zoom_changed: f64,
+    pub seen_zoom: f64,
+    pub drawn_at: f64,
 }
 
 pub struct DocTab {
@@ -757,6 +778,14 @@ pub struct App {
     pub spring_sticky: bool,
     /// The Símbolos palette's pictures, by symbol (with what they were drawn from).
     pub sym_thumbs: HashMap<u64, (u64, egui::TextureHandle)>,
+    /// Where each object's pattern-like fill shows its tile on the Lienzo (its own units), once
+    /// the tile has been moved: (object, which fill) → point.
+    pub fill_anchor: HashMap<(u64, Option<usize>), [f64; 2]>,
+    /// The gradient colour chosen on the Lienzo (object, which fill, which colour): its colour
+    /// editor shows beside it.
+    pub grad_stop: Option<(u64, Option<usize>, usize)>,
+    /// A gradient handle being pressed has moved (a drag, not a click), and its undo step taken.
+    pub grad_moved: bool,
     pub rail_hover: Option<(u8, f64)>,
     pub rail_rect: Rect,
     pub dock_focus: Option<u8>,
@@ -866,6 +895,9 @@ impl App {
             spring_left: None,
             spring_sticky: false,
             sym_thumbs: HashMap::new(),
+            fill_anchor: HashMap::new(),
+            grad_stop: None,
+            grad_moved: false,
             rail_hover: None,
             rail_rect: Rect::NOTHING,
             dock_focus: None,
@@ -1564,7 +1596,7 @@ impl App {
                 ui.painter().rect_filled(pr, CornerRadius::same(6), pal.hover);
             }
             crate::icons::paint(ui, "plus", pr.shrink(4.0), pal.muted);
-            if resp.on_hover_text("Nuevo documento (⌘N)").clicked() {
+            if resp.on_hover_text(crate::keys::os("Nuevo documento (⌘N)")).clicked() {
                 self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
             }
         }

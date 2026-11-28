@@ -73,29 +73,106 @@ pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     });
 }
 
-pub(crate) fn color(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
+/// Salida: what the sheets carry (composite colour, grey, process separations, or process and
+/// spot plates), and every ink with its plate and screen — lineature, angle and dot shape each
+/// (the separations and the halftone screens together, as InDesign's Output and Ink Manager).
+pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Salida", None, |ui| {
-        ui.radio_value(&mut st.color, 0, "Color compuesto");
-        ui.radio_value(&mut st.color, 1, "Escala de grises");
-        ui.radio_value(&mut st.color, 2, "Separaciones (cian, magenta, amarillo y negro)");
+        let w = ui.available_width().min(300.0);
+        crate::theme::combo("print-output").width(w).selected_text(OUTPUTS[(st.color as usize).min(3)]).show_ui(ui, |ui| {
+            for (i, o) in OUTPUTS.iter().enumerate() {
+                ui.selectable_value(&mut st.color, i as u8, *o);
+            }
+        });
+        note(
+            ui,
+            pal,
+            match st.color {
+                0 => "Una hoja por página, en color, como se ve en el Lienzo.",
+                1 => "Una hoja por página, en grises.",
+                2 => "Una plancha por tinta de proceso (cian, magenta, amarillo y negro); las tintas planas se convierten a CMYK.",
+                _ => "Las planchas de proceso y una plancha para cada tinta plana del documento; lo que lleva una tinta plana se reserva en las demás.",
+            },
+        );
     });
-    section(ui, pal, "Planchas", None, |ui| {
-        ui.add_enabled_ui(st.color == 2, |ui| {
-            for (i, (name, rgb)) in INKS.iter().enumerate() {
+    let dpi = st.dpi;
+    let separated = st.color >= 2;
+    section(ui, pal, "Tintas y tramas", None, |ui| {
+        ui.horizontal(|ui| {
+            crate::theme::toggle(ui, pal, &mut st.halftone);
+            ui.label(RichText::new("Simular la trama de semitonos").size(12.0));
+        });
+        // Every ink at once: a lineature and a dot shape for all of them.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Para todas").size(11.5).color(pal.muted));
+            crate::theme::combo("print-lpi-all").width(96.0).selected_text("Lineatura…").show_ui(ui, |ui| {
+                for l in LPIS {
+                    if ui.selectable_label(false, format!("{l:.0} lpp")).clicked() {
+                        st.lpi = l;
+                        st.lpis = [l; 4];
+                        for s in &mut st.spots {
+                            s.lpi = l;
+                        }
+                    }
+                }
+            });
+            crate::theme::combo("print-dot-all").width(96.0).selected_text("Punto…").show_ui(ui, |ui| {
+                for (i, d) in DOTS.iter().enumerate() {
+                    if ui.selectable_label(false, *d).clicked() {
+                        st.dot = i as u8;
+                        st.dots = [i as u8; 4];
+                        for s in &mut st.spots {
+                            s.dot = i as u8;
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(2.0);
+        // One row per ink: plate, colour, name, lineature, angle, dot.
+        let spots_shown = st.color == 3;
+        let rows = 4 + if spots_shown { st.spots.len() } else { 0 };
+        egui::Grid::new("print-inks").num_columns(6).spacing([6.0, 5.0]).show(ui, |ui| {
+            for i in 0..rows {
+                let (name, rgb) = if i < 4 { (INKS[i].0.to_string(), INKS[i].1) } else { (st.spots[i - 4].name.clone(), st.spots[i - 4].rgb()) };
+                {
+                    let print = if i < 4 { &mut st.plates[i] } else { &mut st.spots[i - 4].print };
+                    ui.add_enabled(separated, egui::Checkbox::without_text(print)).on_hover_text("Imprimir su plancha");
+                }
                 ui.horizontal(|ui| {
-                    swatch(ui, *rgb);
-                    ui.checkbox(&mut st.plates[i], *name);
-                    if st.halftone {
-                        ui.label(RichText::new(format!("{:.0} lpp · {:.1}°", st.lpi, st.angles[i])).size(11.0).color(pal.muted));
+                    swatch(ui, rgb);
+                    ui.allocate_ui_with_layout(Vec2::new(96.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(96.0);
+                        ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).on_hover_text(&name);
+                    });
+                });
+                let (lpi, angle, dot) = if i < 4 { (&mut st.lpis[i], &mut st.angles[i], &mut st.dots[i]) } else {
+                    let s = &mut st.spots[i - 4];
+                    (&mut s.lpi, &mut s.angle, &mut s.dot)
+                };
+                ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp")).on_hover_text("Lineatura de esta tinta (desde 1 lpp)");
+                ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°")).on_hover_text("Ángulo de su trama");
+                crate::theme::combo(("print-dot", i)).width(84.0).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
+                    for (k, d) in DOTS.iter().enumerate() {
+                        ui.selectable_value(dot, k as u8, *d);
                     }
                 });
+                ui.end_row();
             }
+        });
+        if st.color != 3 && !st.spots.is_empty() {
+            note(ui, pal, &format!("El documento tiene {} tinta(s) plana(s): elige «Tintas planas» para darles su plancha y su trama.", st.spots.len()));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Ángulos habituales (15°, 75°, 0°, 45°)").clicked() {
+                st.angles = STD_ANGLES;
+            }
+        });
+        ui.add_enabled_ui(separated, |ui| {
             ui.checkbox(&mut st.skip_empty, "Omitir las planchas vacías");
             ui.checkbox(&mut st.ink_in_color, "Mostrar cada plancha en su color");
         });
-        if st.color != 2 {
-            note(ui, pal, "Elige «Separaciones» para imprimir cada tinta en su propia hoja.");
-        }
+        note(ui, pal, &format!("Lineaturas de 1 a 300 lpp. A {dpi:.0} ppp caben hasta {:.0} lpp; sin trama simulada, la impresora o la filmadora trama las hojas con su propio lineaje.", dpi / 6.0));
     });
     section(ui, pal, "Resolución", None, |ui| {
         let mut d = st.dpi as u32;
@@ -103,43 +180,6 @@ pub(crate) fn color(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         st.dpi = d as f64;
         note(ui, pal, "La resolución de las hojas que recibe la impresora.");
     });
-}
-
-pub(crate) fn screens(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
-    let dpi = st.dpi;
-    section(ui, pal, "Trama de semitonos", Some(&mut st.halftone), |ui| {
-        grid(ui, "print-screens", |ui| {
-            ui.label("Lineatura");
-            ui.horizontal(|ui| {
-                crate::theme::combo("print-lpi").width(110.0).selected_text(format!("{:.0} lpp", st.lpi)).show_ui(ui, |ui| {
-                    for l in LPIS {
-                        ui.selectable_value(&mut st.lpi, l, format!("{l:.0} lpp"));
-                    }
-                });
-                ui.add(egui::DragValue::new(&mut st.lpi).range(10.0..=300.0).speed(1.0).suffix(" lpp"));
-            });
-            ui.end_row();
-            ui.label("Forma del punto");
-            crate::theme::segmented(ui, pal, &mut st.dot, &[(0, DOTS[0]), (1, DOTS[1]), (2, DOTS[2]), (3, DOTS[3]), (4, DOTS[4])], 300.0);
-            ui.end_row();
-        });
-        ui.add_space(4.0);
-        ui.label(RichText::new("Ángulo de cada tinta").font(crate::theme::semibold(11.5)).color(pal.muted));
-        for (i, (name, rgb)) in INKS.iter().enumerate() {
-            ui.horizontal(|ui| {
-                swatch(ui, *rgb);
-                ui.add_sized(Vec2::new(70.0, 18.0), egui::Label::new(*name));
-                ui.add(egui::DragValue::new(&mut st.angles[i]).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"));
-            });
-        }
-        if ui.button("Ángulos habituales (15°, 75°, 0°, 45°)").clicked() {
-            st.angles = STD_ANGLES;
-        }
-        note(ui, pal, &format!("Las tramas se dibujan en cada hoja; a {dpi:.0} ppp caben hasta {:.0} lpp, y la vista previa las muestra más gruesas para que se vean.", dpi / 6.0));
-    });
-    if !st.halftone {
-        note(ui, pal, "Sin trama simulada, la impresora o la filmadora trama las hojas con su propio lineaje.");
-    }
 }
 
 pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
@@ -291,17 +331,16 @@ impl App {
                     ui.set_width(left_w);
                     let mut t = st.tab;
                     let problems = if list.is_empty() { "Problemas".to_string() } else { format!("Problemas ({})", list.len()) };
-                    crate::theme::segmented(ui, &pal, &mut t, &[(0, "General"), (1, "Color"), (2, "Tramas"), (3, "Imposición"), (4, "Marcas"), (5, problems.as_str())], left_w);
+                    crate::theme::segmented(ui, &pal, &mut t, &[(0, "General"), (1, "Salida"), (2, "Imposición"), (3, "Marcas"), (4, problems.as_str())], left_w);
                     st.tab = t;
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical().id_salt("print-options").max_height(body_h - 34.0).auto_shrink([false, true]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         match st.tab {
                             0 => general(ui, &pal, st),
-                            1 => color(ui, &pal, st),
-                            2 => screens(ui, &pal, st),
-                            3 => imposition(ui, &pal, st),
-                            4 => marks(ui, &pal, st),
+                            1 => output(ui, &pal, st),
+                            2 => imposition(ui, &pal, st),
+                            3 => marks(ui, &pal, st),
                             _ => {
                                 section(ui, &pal, "Problemas", None, |ui| {
                                     if list.is_empty() {

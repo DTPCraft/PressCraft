@@ -302,36 +302,79 @@ impl App {
         let Some(id) = id else { return };
         let Some(Kind::Text(td)) = tab.doc.get(id).map(|n| &n.kind) else { return };
         let Some(tp) = td.opts.path.clone() else { return };
+        let story = td.story;
+        let para_align = tab.doc.story(story).and_then(|s| s.paras.first()).map(|p| p.fmt.align).unwrap_or(Align::Left);
+        let path_len = {
+            let mut b = tp.path.to_bez();
+            if tp.flip {
+                b = b.reverse_subpaths();
+            }
+            crate::compose::PathWarp::new(&b).len()
+        };
         let mut v = tp.clone();
-        ui.label(RichText::new("Las letras").size(11.5).color(pal.muted));
-        crate::theme::combo(("path-fx", id)).width(ui.available_width().min(220.0)).selected_text(v.effect.name()).show_ui(ui, |ui| {
+        let w = ui.available_width();
+        // How the letters stand on the path (CorelDRAW's text orientation, Illustrator's
+        // effects).
+        ui.label(RichText::new("Orientación de las letras").size(11.5).color(pal.muted));
+        crate::theme::combo(("path-fx", id)).width(w.min(240.0)).selected_text(v.effect.name()).show_ui(ui, |ui| {
             for e in PathEffect::ALL {
                 ui.selectable_value(&mut v.effect, e, e.name()).on_hover_text(e.hint());
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Sobre el trazado").size(11.5).color(pal.muted));
-        crate::theme::combo(("path-align", id)).width(ui.available_width().min(220.0)).selected_text(v.align.name()).show_ui(ui, |ui| {
-            for a in PathAlign::ALL {
-                ui.selectable_value(&mut v.align, a, a.name());
-            }
-        });
+        // Where the text goes between the brackets (CorelDRAW's text placement): or stretched
+        // to fill them.
+        ui.label(RichText::new("Colocación a lo largo del trazado").size(11.5).color(pal.muted));
+        let mut place = match para_align {
+            Align::Center | Align::JustifyCenter => 1u8,
+            Align::Right | Align::JustifyRight => 2,
+            Align::JustifyAll => 3,
+            _ => 0,
+        };
+        let place0 = place;
+        crate::theme::segmented(ui, &pal, &mut place, &[(0, "Inicio"), (1, "Centro"), (2, "Final"), (3, "Ajustar")], w);
         ui.add_space(4.0);
-        crate::theme::pslider(ui, "Distancia", &mut v.offset, -200.0..=200.0, " pt", 1, false).on_hover_text("Lo lejos que van las letras del trazado");
-        crate::theme::pslider(ui, "Espaciado", &mut v.spacing, -20.0..=100.0, " pt", 1, false).on_hover_text("Espacio de más entre las letras");
-        let (mut s, mut e) = (v.start * 100.0, v.end * 100.0);
-        crate::theme::pslider(ui, "Inicio", &mut s, 0.0..=100.0, " %", 1, false).on_hover_text("Dónde empieza el texto a lo largo del trazado");
-        crate::theme::pslider(ui, "Final", &mut e, 0.0..=100.0, " %", 1, false).on_hover_text("Dónde termina el espacio para el texto");
-        v.start = (s / 100.0).clamp(0.0, 1.0);
-        v.end = (e / 100.0).clamp(0.0, 1.0);
-        ui.horizontal(|ui| {
-            if crate::theme::toggle(ui, &pal, &mut v.flip).on_hover_text("Las letras van al otro lado del trazado, en la otra dirección").changed() {}
-            ui.label(RichText::new("Invertir").size(11.5));
-        });
+        // Which part of the letters sits on the path (Illustrator's Align to Path, CorelDRAW's
+        // vertical placement).
+        ui.label(RichText::new("Posición vertical").size(11.5).color(pal.muted));
+        crate::theme::segmented(ui, &pal, &mut v.align, &[(PathAlign::Baseline, "Base"), (PathAlign::Ascender, "Arriba"), (PathAlign::Center, "Centro"), (PathAlign::Descender, "Abajo")], w);
+        ui.add_space(4.0);
+        crate::theme::pslider(ui, "Distancia del trazado", &mut v.offset, -200.0..=200.0, " pt", 1, false).on_hover_text("Lo lejos que van las letras del trazado");
+        // CorelDRAW's horizontal offset: where the text starts, in points along the path.
+        let mut start_pt = v.start * path_len;
+        if crate::theme::pslider(ui, "Desplazamiento horizontal", &mut start_pt, 0.0..=path_len.max(1.0), " pt", 1, false).on_hover_text("Dónde empieza el texto a lo largo del trazado").changed() {
+            v.start = (start_pt / path_len.max(1e-6)).clamp(0.0, 1.0);
+        }
+        let mut e = v.end * 100.0;
+        if crate::theme::pslider(ui, "Final del espacio", &mut e, 0.0..=100.0, " %", 1, false).on_hover_text("Hasta dónde llega el espacio para el texto").changed() {
+            v.end = (e / 100.0).clamp(0.0, 1.0);
+        }
+        crate::theme::pslider(ui, "Espaciado", &mut v.spacing, -20.0..=100.0, " pt", 1, false).on_hover_text("Espacio de más entre las letras (en curvas cerradas)");
+        ui.add_space(2.0);
+        for (on, label, tip) in [
+            (&mut v.flip, "Al otro lado del trazado", "Las letras van al otro lado del trazado, en la otra dirección"),
+            (&mut v.mirror_h, "Reflejar horizontalmente", "El texto se lee como en un espejo, de un extremo al otro"),
+            (&mut v.mirror_v, "Reflejar verticalmente", "Las letras quedan cabeza abajo, al otro lado del trazado"),
+        ] {
+            ui.horizontal(|ui| {
+                crate::theme::toggle(ui, &pal, on).on_hover_text(tip);
+                ui.label(RichText::new(label).size(11.5));
+            });
+        }
         ui.add_space(4.0);
         if ui.button("Separar del trazado").on_hover_text("El texto vuelve a una línea recta y el trazado vuelve a ser una forma").clicked() {
             self.text_off_path(0.0);
             return;
+        }
+        if place != place0 {
+            let align = [Align::Left, Align::Center, Align::Right, Align::JustifyAll][place as usize];
+            self.live_edit("Colocación del texto en trazado", |t| {
+                if let Some(s) = t.doc.story_mut(story) {
+                    for p in &mut s.paras {
+                        p.fmt.align = align;
+                    }
+                }
+            });
         }
         if v != tp {
             self.live_edit("Texto en trazado", |t| {

@@ -115,6 +115,10 @@ pub struct Swatch {
     /// Shown and exported as process CMYK (print documents).
     #[serde(default)]
     pub cmyk: bool,
+    /// A spot colour (tinta plana): an ink of its own, printed on its own plate when the
+    /// document is separated, with its own screen.
+    #[serde(default)]
+    pub spot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,14 +127,37 @@ pub struct Gradient {
     /// Start and end in the object's own box, 0..1 (radial: centre and a point on the edge).
     pub start: [f64; 2],
     pub end: [f64; 2],
+    /// Between each colour and the next: where their half-and-half mix falls (0..1 of the way;
+    /// 0.5 halfway) — how far each colour's ink reaches (Illustrator's and Affinity's
+    /// midpoints). Missing ones are 0.5.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mids: Vec<f32>,
 }
 
 impl Gradient {
     pub fn linear(a: Rgba, b: Rgba) -> Gradient {
-        Gradient { stops: vec![(0.0, a), (1.0, b)], start: [0.0, 0.5], end: [1.0, 0.5] }
+        Gradient { mids: vec![], stops: vec![(0.0, a), (1.0, b)], start: [0.0, 0.5], end: [1.0, 0.5] }
     }
     pub fn radial(a: Rgba, b: Rgba) -> Gradient {
-        Gradient { stops: vec![(0.0, a), (1.0, b)], start: [0.5, 0.5], end: [1.0, 0.5] }
+        Gradient { mids: vec![], stops: vec![(0.0, a), (1.0, b)], start: [0.5, 0.5], end: [1.0, 0.5] }
+    }
+    /// The midpoint between colour `i` and the next (0.5 when not set).
+    pub fn mid(&self, i: usize) -> f32 {
+        self.mids.get(i).copied().unwrap_or(0.5).clamp(0.02, 0.98)
+    }
+    /// Sets the midpoint after colour `i`.
+    pub fn set_mid(&mut self, i: usize, m: f32) {
+        while self.mids.len() <= i {
+            self.mids.push(0.5);
+        }
+        self.mids[i] = m.clamp(0.02, 0.98);
+    }
+    /// How far from colour a to colour b at `u` (0..1 of the way) with the midpoint `m`.
+    pub fn ease(u: f32, m: f32) -> f32 {
+        if (m - 0.5).abs() < 1e-4 {
+            return u;
+        }
+        u.clamp(0.0, 1.0).powf(0.5f32.ln() / m.clamp(0.02, 0.98).ln())
     }
     pub fn color_at(&self, t: f32) -> Rgba {
         if self.stops.is_empty() {
@@ -140,14 +167,32 @@ impl Gradient {
         if t <= prev.0 {
             return prev.1;
         }
-        for &s in &self.stops[1..] {
+        for (i, &s) in self.stops[1..].iter().enumerate() {
             if t <= s.0 {
                 let span = (s.0 - prev.0).max(1e-6);
-                return prev.1.lerp(s.1, (t - prev.0) / span);
+                return prev.1.lerp(s.1, Gradient::ease((t - prev.0) / span, self.mid(i)));
             }
             prev = s;
         }
         prev.1
+    }
+    /// The stops a renderer that mixes colours evenly draws: the colours, with more between
+    /// any two whose midpoint isn't halfway (so the mix follows it).
+    pub fn render_stops(&self) -> Vec<(f32, Rgba)> {
+        let mut out: Vec<(f32, Rgba)> = vec![];
+        for (i, &s) in self.stops.iter().enumerate() {
+            if i > 0 {
+                let (p, m) = (self.stops[i - 1], self.mid(i - 1));
+                if (m - 0.5).abs() > 1e-3 {
+                    for k in 1..12 {
+                        let u = k as f32 / 12.0;
+                        out.push((p.0 + (s.0 - p.0) * u, p.1.lerp(s.1, Gradient::ease(u, m))));
+                    }
+                }
+            }
+            out.push(s);
+        }
+        out
     }
 }
 
@@ -462,8 +507,6 @@ pub fn builtin_brushes() -> Vec<BrushPreset> {
     let p = |t: f64, w: f64| WidthPoint::new(t, w);
     let plain = BrushPreset::plain;
     let rough = |b: BrushPreset, r: f64| BrushPreset { rough: r, ..b };
-    let motif = |name: &str, m: Motif| BrushPreset { motif: Some(m), ..BrushPreset::plain(name, vec![], None, vec![]) };
-    let marks = |name: &str, kind: ArrowHead| BrushPreset { mid_marker: Some(Marker { size: 0.6, ..Marker::from_arrow(kind) }), ..BrushPreset::plain(name, vec![], None, vec![]) };
     vec![
         plain("Pincel cónico", vec![p(0.0, 0.12), p(0.5, 1.0), p(1.0, 0.12)], None, vec![]),
         plain("Tinta", vec![p(0.0, 0.3), p(0.15, 1.1), p(0.6, 0.7), p(1.0, 0.15)], None, vec![]),
@@ -482,14 +525,19 @@ pub fn builtin_brushes() -> Vec<BrushPreset> {
         rough(plain("Lápiz de grafito", vec![], None, vec![]), 0.35),
         rough(plain("Tiza", vec![p(0.0, 0.7), p(1.0, 0.9)], None, vec![]), 1.0),
         rough(plain("Tinta china mojada", vec![p(0.0, 0.4), p(0.1, 1.2), p(0.8, 0.9), p(1.0, 0.1)], None, vec![]), 0.2),
-        motif("Hojas", Motif { name: "Hoja".into(), shapes: vec![crate::model_ext::leaf_shape()], w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.15, rotate: true, keep_line: true, ..Default::default() }),
-        motif("Estrellas dispersas", Motif { name: "Estrella".into(), shapes: vec![crate::model_ext::star_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 3.0, spacing: 0.6, rotate: true, scatter: 1.2, jitter: 0.6, ..Default::default() }),
-        motif("Cadena", Motif { name: "Eslabón".into(), shapes: vec![crate::model_ext::link_shape()], w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 2.5, spacing: -0.12, rotate: true, ..Default::default() }),
-        motif("Puntos de colores", Motif { name: "Punto".into(), shapes: vec![crate::model_ext::dot_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 2.0, spacing: 0.4, rotate: false, scatter: 0.8, jitter: 0.7, ..Default::default() }),
-        motif("Cinta trenzada", Motif { name: "Trenza".into(), shapes: crate::model_ext::braid_shapes(), w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, ..Default::default() }),
-        motif("Flecha dibujada", Motif { name: "Flecha".into(), shapes: vec![crate::model_ext::arrow_body_shape()], w: 6.0, h: 1.0, mode: MotifMode::Stretch, size: 3.0, ..Default::default() }),
-        marks("Flechas en los nodos", ArrowHead::Triangle),
-        marks("Puntos en los nodos", ArrowHead::Circle),
+    ]
+}
+
+/// The built-in motifs for lines (Trazado ▸ Motivo a lo largo del trazado), kept apart from the
+/// brushes.
+pub fn builtin_motifs() -> Vec<Motif> {
+    vec![
+        Motif { name: "Hojas".into(), shapes: vec![crate::model_ext::leaf_shape()], w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.15, rotate: true, keep_line: true, ..Default::default() },
+        Motif { name: "Estrellas dispersas".into(), shapes: vec![crate::model_ext::star_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 3.0, spacing: 0.6, rotate: true, scatter: 1.2, jitter: 0.6, ..Default::default() },
+        Motif { name: "Cadena".into(), shapes: vec![crate::model_ext::link_shape()], w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 2.5, spacing: -0.12, rotate: true, ..Default::default() },
+        Motif { name: "Puntos de colores".into(), shapes: vec![crate::model_ext::dot_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 2.0, spacing: 0.4, rotate: false, scatter: 0.8, jitter: 0.7, ..Default::default() },
+        Motif { name: "Cinta trenzada".into(), shapes: crate::model_ext::braid_shapes(), w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, ..Default::default() },
+        Motif { name: "Flecha dibujada".into(), shapes: vec![crate::model_ext::arrow_body_shape()], w: 6.0, h: 1.0, mode: MotifMode::Stretch, size: 3.0, keep_ends: Some([0.3, 4.3]), ..Default::default() },
     ]
 }
 
@@ -1157,8 +1205,6 @@ pub enum Geom {
     Path(VPath),
     /// A table of text cells inside (0,0)-(w,h).
     Table(Box<TableData>),
-    /// A connector line (straight, right-angled or curved) that follows the objects it joins.
-    Connector(ConnectorData),
 }
 
 impl Geom {
@@ -1166,7 +1212,7 @@ impl Geom {
         let mut b = self.to_bez_raw();
         // kurbo leaves some closed shapes (ellipses, rounded rectangles) without a close.
         let open = match self {
-            Geom::Path(_) | Geom::Connector(_) => true,
+            Geom::Path(_) => true,
             Geom::Preset { kind, .. } => !kind.closed(),
             _ => false,
         };
@@ -1180,7 +1226,7 @@ impl Geom {
         match self {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Some((w, h)),
             Geom::Table(t) => Some((&mut t.w, &mut t.h)),
-            Geom::Path(_) | Geom::Connector(_) => None,
+            Geom::Path(_) => None,
         }
     }
 
@@ -1233,7 +1279,6 @@ impl Geom {
             }
             Geom::Path(p) => p.to_bez(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1),
-            Geom::Connector(c) => c.path(),
         }
     }
     /// A rectangle's corner radii (top left, top right, bottom right, bottom left), each no more
@@ -1269,7 +1314,6 @@ impl Geom {
             Geom::Preset { kind, .. } => kind.name(),
             Geom::Path(_) => "Curva",
             Geom::Table(_) => "Tabla",
-            Geom::Connector(c) => c.style.name(),
         }
     }
     /// The icon for this shape in the Layers panel: the same one its tool shows.
@@ -1282,7 +1326,6 @@ impl Geom {
             Geom::Preset { kind, .. } => kind.icon(),
             Geom::Path(_) => "spline",
             Geom::Table(_) => "table",
-            Geom::Connector(c) => c.style.icon(),
         }
     }
 }
@@ -1303,7 +1346,6 @@ impl ShapeData {
         match &self.geom {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Rect::new(0.0, 0.0, *w, *h).abs(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).abs(),
-            Geom::Connector(c) => Rect::from_points((c.a[0], c.a[1]), (c.b[0], c.b[1])).inflate(0.5, 0.5),
             Geom::Path(p) => {
                 let b = p.to_bez();
                 if b.elements().is_empty() {
@@ -2035,11 +2077,15 @@ pub struct TextPath {
     pub effect: PathEffect,
     /// Extra room between letters along tight curves (points).
     pub spacing: f64,
+    /// The text read as in a mirror along the path (CorelDRAW's Mirror Text Horizontally).
+    pub mirror_h: bool,
+    /// The letters upside down across the path (CorelDRAW's Mirror Text Vertically).
+    pub mirror_v: bool,
 }
 
 impl Default for TextPath {
     fn default() -> Self {
-        TextPath { path: VPath::default(), start: 0.0, end: 1.0, flip: false, align: PathAlign::Baseline, offset: 0.0, effect: PathEffect::Rainbow, spacing: 0.0 }
+        TextPath { path: VPath::default(), start: 0.0, end: 1.0, flip: false, align: PathAlign::Baseline, offset: 0.0, effect: PathEffect::Rainbow, spacing: 0.0, mirror_h: false, mirror_v: false }
     }
 }
 
@@ -2308,6 +2354,42 @@ pub struct ShadowFx {
     pub dy: f64,
 }
 
+/// Light and shade on an object's edges (Affinity's and Photoshop's Bevel and Emboss).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BevelFx {
+    pub on: bool,
+    /// How far in from the edge it reaches (points).
+    pub size: f64,
+    /// Where the light comes from (degrees; 90 from above, 0 from the right).
+    pub angle: f64,
+    /// How strong the light and the shade are (0..1).
+    pub depth: f32,
+    pub highlight: Rgba,
+    pub shadow: Rgba,
+    /// Emboss: the edge also rises out of what is around it, shaded outside too.
+    pub emboss: bool,
+}
+
+impl Default for BevelFx {
+    fn default() -> Self {
+        BevelFx { on: false, size: 6.0, angle: 120.0, depth: 0.7, highlight: Rgba::WHITE, shadow: Rgba::BLACK, emboss: false }
+    }
+}
+
+/// A gradient laid over an object's own colours (Affinity's Gradient Overlay).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GradientOverlay {
+    pub colors: Gradient,
+    /// Degrees (0 left to right, 90 bottom to top).
+    pub angle: f64,
+    pub opacity: f32,
+}
+
+fn default_inner_glow() -> ShadowFx {
+    ShadowFx { on: false, color: Rgba::WHITE, opacity: 0.75, blur: 8.0, dx: 0.0, dy: 0.0 }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Effects {
     pub drop_shadow: ShadowFx,
@@ -2316,8 +2398,22 @@ pub struct Effects {
     pub outline: Option<(Rgba, f64)>,
     pub color_overlay: Option<Rgba>,
     pub gaussian_blur: f64,
+    /// Light round the inside of the edge.
+    #[serde(default = "default_inner_glow")]
+    pub inner_glow: ShadowFx,
+    #[serde(default)]
+    pub bevel: BevelFx,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_overlay: Option<GradientOverlay>,
+    /// A blur in one direction: (distance in points, degrees).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<(f64, f64)>,
+    /// Film grain over the object (0..1).
+    #[serde(default)]
+    pub grain: f32,
     /// The effects in the order they were turned on, the last first (how the palettes list
     /// them): 0 drop shadow, 1 inner shadow, 2 outer glow, 3 outline, 4 colour overlay, 5 blur,
+    /// 6 inner glow, 7 bevel and emboss, 8 gradient overlay, 9 motion blur, 13 grain,
     /// 10 transparency, 11 extrusion, 12 envelope or perspective.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<u8>,
@@ -2332,6 +2428,11 @@ impl Default for Effects {
             outline: None,
             color_overlay: None,
             gaussian_blur: 0.0,
+            inner_glow: default_inner_glow(),
+            bevel: BevelFx::default(),
+            gradient_overlay: None,
+            motion_blur: None,
+            grain: 0.0,
             order: vec![],
         }
     }
@@ -2347,6 +2448,11 @@ impl Effects {
             3 => self.outline.is_some(),
             4 => self.color_overlay.is_some(),
             5 => self.gaussian_blur > 0.0,
+            6 => self.inner_glow.on,
+            7 => self.bevel.on,
+            8 => self.gradient_overlay.is_some(),
+            9 => self.motion_blur.is_some(),
+            13 => self.grain > 0.0,
             10 => n_opacity < 1.0 || vfx.fade.is_some(),
             11 => vfx.extrude.is_some(),
             12 => vfx.warps(),
@@ -2356,7 +2462,7 @@ impl Effects {
 
     /// Puts the effects turned on since `before` first in `order` and takes out those turned off.
     pub fn note_changes(&mut self, before: (&Effects, f32, &VectorFx), now: (f32, &VectorFx)) {
-        for k in [0u8, 1, 2, 3, 4, 5, 10, 11, 12] {
+        for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 10, 11, 12] {
             let (was, is) = (before.0.is_on(k, before.1, before.2), self.is_on(k, now.0, now.1));
             if is && !was {
                 self.order.retain(|x| *x != k);
@@ -2382,7 +2488,7 @@ impl Effects {
 
 impl Effects {
     pub fn any(&self) -> bool {
-        self.drop_shadow.on || self.inner_shadow.on || self.outer_glow.on || self.outline.is_some() || self.color_overlay.is_some() || self.gaussian_blur > 0.0
+        self.drop_shadow.on || self.inner_shadow.on || self.outer_glow.on || self.outline.is_some() || self.color_overlay.is_some() || self.gaussian_blur > 0.0 || self.inner_glow.on || self.bevel.on || self.gradient_overlay.is_some() || self.motion_blur.is_some() || self.grain > 0.0
     }
 }
 
@@ -2521,6 +2627,164 @@ pub struct Node {
     /// copied here and redone when the symbol changes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<SymbolLink>,
+    /// Advanced repeat: the object drawn again in live copies (round a circle, in a grid,
+    /// mirrored or in a line) that follow it as it changes; «Expandir» makes them objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<Repeat>,
+}
+
+/// How an advanced repeat lays out its copies (Illustrator's Repeat, Affinity's power duplicate,
+/// Inkscape's tiled clones).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RepeatKind {
+    /// Round a centre, like the petals of a flower.
+    #[default]
+    Radial,
+    /// In columns and rows.
+    Grid,
+    /// The object and its reflection across an axis.
+    Mirror,
+    /// In a line, each copy a step on (moved, turned, scaled and faded a little more).
+    Linear,
+}
+
+/// An object's advanced repeat. Every setting is kept when the kind changes, so going back to a
+/// kind finds it as it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Repeat {
+    pub kind: RepeatKind,
+    /// Radial and linear: how many copies (the object included).
+    pub count: u32,
+    /// Radial: the ring's centre from the object's centre (pt), so the radius is its length; the
+    /// angle the copies spread over (360: the whole ring); the copies turned as they go round.
+    pub center: [f64; 2],
+    pub sweep: f64,
+    pub rotate: bool,
+    /// Grid: columns and rows; the gaps between the copies (pt); every other row shifted by this
+    /// share of a copy (brick); every other column or row mirrored.
+    pub cols: u32,
+    pub rows: u32,
+    pub gap: [f64; 2],
+    pub shift: f64,
+    pub flip_cols: bool,
+    pub flip_rows: bool,
+    /// Mirror: the axis' angle (90: upright) and where it crosses, from the object's right edge
+    /// (pt; a gap between the object and its reflection).
+    pub axis_angle: f64,
+    pub axis_offset: f64,
+    /// Linear: each copy's step (pt), turn (degrees) and scale (%), and how much opacity the last
+    /// copy has lost (0..1).
+    pub step: [f64; 2],
+    pub turn: f64,
+    pub scale: f64,
+    pub fade: f64,
+}
+
+impl Default for Repeat {
+    fn default() -> Self {
+        Repeat {
+            kind: RepeatKind::Radial,
+            count: 8,
+            center: [0.0, 120.0],
+            sweep: 360.0,
+            rotate: true,
+            cols: 3,
+            rows: 3,
+            gap: [12.0, 12.0],
+            shift: 0.0,
+            flip_cols: false,
+            flip_rows: false,
+            axis_angle: 90.0,
+            axis_offset: 0.0,
+            step: [40.0, 0.0],
+            turn: 0.0,
+            scale: 100.0,
+            fade: 0.0,
+        }
+    }
+}
+
+impl Repeat {
+    /// A repeat of `kind` sized for an object whose box is `b` (page points).
+    pub fn new(kind: RepeatKind, b: Rect) -> Repeat {
+        let (w, h) = (b.width().max(1.0), b.height().max(1.0));
+        Repeat { kind, center: [0.0, (w.max(h) * 1.4).max(40.0)], gap: [(w * 0.15).round().max(4.0), (h * 0.15).round().max(4.0)], axis_offset: (w * 0.1).round(), step: [(w * 1.2).round().max(8.0), 0.0], ..Repeat::default() }
+    }
+    /// The ring's radius (radial).
+    pub fn radius(&self) -> f64 {
+        self.center[0].hypot(self.center[1])
+    }
+    /// Every copy, the object first (identity): where it goes on the page (a map of page points
+    /// applied over the object's own) and its opacity, for an object whose box is `b`.
+    pub fn instances(&self, b: Rect) -> Vec<(Affine, f32)> {
+        let c0 = b.center();
+        let mut out = vec![];
+        match self.kind {
+            RepeatKind::Radial => {
+                let n = self.count.clamp(1, 360) as usize;
+                let c = c0 + kurbo::Vec2::new(self.center[0], self.center[1]);
+                let full = self.sweep.abs() >= 359.99;
+                let div = if full { n } else { (n - 1).max(1) } as f64;
+                for i in 0..n {
+                    let th = (self.sweep * i as f64 / div).to_radians();
+                    let t = if self.rotate {
+                        Affine::translate(c.to_vec2()) * Affine::rotate(th) * Affine::translate(-c.to_vec2())
+                    } else {
+                        let v = c0 - c;
+                        let r = Affine::rotate(th) * v.to_point();
+                        Affine::translate(r.to_vec2() - v)
+                    };
+                    out.push((t, 1.0));
+                }
+            }
+            RepeatKind::Grid => {
+                let (cols, rows) = (self.cols.clamp(1, 100) as usize, self.rows.clamp(1, 100) as usize);
+                let (cw, ch) = (b.width() + self.gap[0], b.height() + self.gap[1]);
+                let flip = |sx: f64, sy: f64| Affine::translate(c0.to_vec2()) * Affine::scale_non_uniform(sx, sy) * Affine::translate(-c0.to_vec2());
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let dx = c as f64 * cw + if r % 2 == 1 { self.shift * cw } else { 0.0 };
+                        let dy = r as f64 * ch;
+                        let sx = if self.flip_cols && c % 2 == 1 { -1.0 } else { 1.0 };
+                        let sy = if self.flip_rows && r % 2 == 1 { -1.0 } else { 1.0 };
+                        out.push((Affine::translate((dx, dy)) * flip(sx, sy), 1.0));
+                    }
+                }
+            }
+            RepeatKind::Mirror => {
+                out.push((Affine::IDENTITY, 1.0));
+                out.push((self.mirror_map(b), 1.0));
+            }
+            RepeatKind::Linear => {
+                let n = self.count.clamp(1, 500) as usize;
+                let k = (self.scale / 100.0).clamp(0.05, 4.0);
+                for i in 0..n {
+                    let f = i as f64;
+                    let about = Affine::translate(c0.to_vec2()) * Affine::rotate((self.turn * f).to_radians()) * Affine::scale(k.powf(f)) * Affine::translate(-c0.to_vec2());
+                    let op = if n > 1 { 1.0 - self.fade.clamp(0.0, 1.0) * f / (n - 1) as f64 } else { 1.0 };
+                    out.push((Affine::translate((self.step[0] * f, self.step[1] * f)) * about, op as f32));
+                }
+            }
+        }
+        out
+    }
+    /// Mirror: the axis, as a point it goes through and its direction.
+    pub fn mirror_axis(&self, b: Rect) -> (Point, kurbo::Vec2) {
+        let p = Point::new(b.x1 + self.axis_offset, b.center().y);
+        let a = self.axis_angle.to_radians();
+        (p, kurbo::Vec2::new(a.cos(), -a.sin()))
+    }
+    /// Mirror: the reflection across the axis.
+    pub fn mirror_map(&self, b: Rect) -> Affine {
+        let (p, d) = self.mirror_axis(b);
+        let (c, s) = (d.x * d.x - d.y * d.y, 2.0 * d.x * d.y);
+        Affine::translate(p.to_vec2()) * Affine::new([c, s, s, -c, 0.0, 0.0]) * Affine::translate(-p.to_vec2())
+    }
+    /// The page box all the copies cover, for an object whose box is `b`.
+    pub fn extent(&self, b: Rect) -> Rect {
+        self.instances(b).iter().map(|(t, _)| t.transform_rect_bbox(b)).reduce(|a, c| a.union(c)).unwrap_or(b)
+    }
 }
 
 /// One more fill or stroke of a shape or a text (its letters).
@@ -2555,7 +2819,25 @@ impl Node {
             vfx: VectorFx::default(),
             appearance: vec![],
             symbol: None,
+            repeat: None,
         }
+    }
+    /// The box an advanced repeat lays its copies out from: the object's own on the page.
+    pub fn repeat_box(&self) -> Option<Rect> {
+        self.box_page_bounds().or_else(|| self.page_bounds())
+    }
+    /// Its page box with every copy of its advanced repeat (`page_bounds` is the object's own).
+    pub fn full_page_bounds(&self) -> Option<Rect> {
+        let own = self.page_bounds()?;
+        match (&self.repeat, self.repeat_box()) {
+            (Some(r), Some(b)) => Some(r.instances(b).iter().map(|(t, _)| t.transform_rect_bbox(own)).fold(own, |a, c| a.union(c))),
+            _ => Some(own),
+        }
+    }
+    /// Its copies (the object first) when it has an advanced repeat.
+    pub fn repeat_instances(&self) -> Option<Vec<(Affine, f32)>> {
+        let r = self.repeat.as_ref()?;
+        Some(r.instances(self.repeat_box()?))
     }
     pub fn is_group(&self) -> bool {
         matches!(self.kind, Kind::Group)
@@ -3218,9 +3500,9 @@ impl Document {
 
 /// The default swatches every document starts with.
 pub fn default_swatches() -> Vec<Swatch> {
-    let s = |n: &str, h: u32, cmyk: bool| Swatch { name: n.into(), color: Rgba::hex(h), cmyk };
+    let s = |n: &str, h: u32, cmyk: bool| Swatch { name: n.into(), color: Rgba::hex(h), cmyk, spot: false };
     vec![
-        Swatch { name: "[Ninguno]".into(), color: Rgba::CLEAR, cmyk: false },
+        Swatch { name: "[Ninguno]".into(), color: Rgba::CLEAR, cmyk: false, spot: false },
         s("[Papel]", 0xFFFFFF, true),
         s("[Negro]", 0x000000, true),
         s("Registro", 0x1A1A1A, true),

@@ -99,7 +99,7 @@ impl App {
                         ("Guardar y exportar", "PressCraft guarda en PDF: cualquier visor muestra sus páginas y el mismo archivo lleva dentro el documento editable, así que al abrirlo en PressCraft sigues trabajando con capas, textos y estilos. Si otra app vuelve a guardar ese PDF (Vista Previa, por ejemplo), puede quitarle esos datos: anota sobre una copia. Exporta además a PDF, PNG, JPEG y SVG, y Archivo › Empaquetar reúne el documento, sus imágenes y la lista de fuentes en una carpeta."),
                     ] {
                         ui.label(RichText::new(h).font(crate::theme::semibold(13.5)));
-                        ui.label(t);
+                        ui.label(crate::keys::os(t));
                         ui.add_space(8.0);
                     }
                 });

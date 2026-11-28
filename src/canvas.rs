@@ -293,33 +293,77 @@ impl App {
         let draft = !matches!(self.drag, Drag::None);
         let mode = self.view_mode;
         let grid = self.settings.grid;
-        let key = (tab.rev, [tab.zoom.to_bits(), (tab.pan.x as f64).to_bits(), (tab.pan.y as f64).to_bits(), (view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), tab.masters_view as u64 | (mode as u64) << 1 | (grid as u64) << 8 | (tab.exposure.to_bits() as u64) << 16]);
-        let need = tab.canvas.key != Some(key) || tab.canvas.tex.is_none();
-        if need && view.is_positive() {
-            let (w, h) = (((view.width() * ppp).ceil() as u32).max(1), ((view.height() * ppp).ceil() as u32).max(1));
-            if let Some(mut pm) = tiny_skia::Pixmap::new(w, h) {
-                let outline = mode == crate::app::ViewMode::Outline;
-                // The grid goes on the paper, under the page's objects.
-                let look = tab.doc.look;
-                let grid = grid.then_some(crate::render::GridDraw { size: look.grid_size, kind: look.grid_kind, major: look.grid_major, color: look.grid });
-                let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline, draft, page_number: std::cell::Cell::new(None), grid };
-                let base = Affine::scale(ppp as f64) * Affine::translate((tab.pan.x as f64, tab.pan.y as f64)) * Affine::scale(tab.zoom);
-                let origins = tab.origins();
-                // Pixel views show each page as the document's own pixels (twice as many for
-                // Retina), clipped to the page as an export would be.
-                let pixel_view = matches!(mode, crate::app::ViewMode::Pixel | crate::app::ViewMode::Retina);
-                let px_per_pt = tab.doc.dpi / 72.0 * if mode == crate::app::ViewMode::Retina { 2.0 } else { 1.0 };
-                let clip = tab.doc.kind == DocKind::Pixel || pixel_view;
-                // The document's colours as its mode and profile show them (a CMYK document as it
-                // will print, an HDR one with the view's exposure).
-                let cview = crate::colormgmt::view_for(&tab.doc, tab.exposure);
-                let exposure = (cview.hdr && !outline).then_some(tab.exposure);
+        let now = ui.ctx().input(|i| i.time);
+        let flags = tab.masters_view as u64 | (mode as u64) << 1 | (grid as u64) << 8 | (tab.exposure.to_bits() as u64) << 16;
+        let key = (tab.rev, [tab.zoom.to_bits(), (tab.pan.x as f64).to_bits(), (tab.pan.y as f64).to_bits(), (view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), flags]);
+        // The view is drawn on whole device pixels (the scroll rounded to them, a shift no one
+        // can see), so a scroll moves the picture by whole pixels and only the uncovered strips
+        // are drawn.
+        let dev_pan = ((tab.pan.x as f64 * ppp as f64).round() as i64, (tab.pan.y as f64 * ppp as f64).round() as i64);
+        let rest = (tab.rev, [(view.width() as u64) << 32 | view.height() as u64, (ppp as f64).to_bits(), flags, self.docs[ai].doc.pages.len() as u64]);
+        let pixel_view = matches!(mode, crate::app::ViewMode::Pixel | crate::app::ViewMode::Retina);
+        let (w, h) = (((view.width() * ppp).ceil() as u32).max(1), ((view.height() * ppp).ceil() as u32).max(1));
+        #[derive(PartialEq)]
+        enum Plan {
+            Keep,
+            /// A zoom gesture under way: the last picture, scaled, until it rests.
+            Scaled,
+            /// A scroll: the picture moved by (dx, dy) device pixels, the strips it uncovers drawn.
+            Shift(i64, i64),
+            Full,
+        }
+        let plan = {
+            let zoom_now = self.docs[ai].zoom;
+            let c = &mut self.docs[ai].canvas;
+            if c.seen_zoom != zoom_now {
+                c.zoom_changed = now;
+                c.seen_zoom = zoom_now;
+            }
+            let c = &self.docs[ai].canvas;
+            let have = c.pm.as_ref().is_some_and(|p| p.width() == w && p.height() == h) && c.tex.is_some() && c.key.is_some();
+            let same_rest = have && c.rest == Some(rest);
+            let same_zoom = c.zoom == self.docs[ai].zoom;
+            let (dx, dy) = (dev_pan.0 - c.dev_pan.0, dev_pan.1 - c.dev_pan.1);
+            if !view.is_positive() {
+                Plan::Keep
+            } else if same_rest && same_zoom && dx == 0 && dy == 0 {
+                if c.patched && now - c.last_scroll > 0.25 { Plan::Full } else { Plan::Keep }
+            } else if same_rest && same_zoom && !pixel_view && dx.abs() < w as i64 / 2 && dy.abs() < h as i64 / 2 && std::env::var_os("PRESSCRAFT_FULLDRAW").is_none() {
+                Plan::Shift(dx, dy)
+            } else if same_rest && !same_zoom && now - c.zoom_changed < 0.15 && now - c.drawn_at < 0.25 {
+                Plan::Scaled
+            } else {
+                Plan::Full
+            }
+        };
+        let tab = &self.docs[ai];
+        if matches!(plan, Plan::Full | Plan::Shift(..)) {
+            let outline = mode == crate::app::ViewMode::Outline;
+            // The grid goes on the paper, under the page's objects.
+            let look = tab.doc.look;
+            let grid = grid.then_some(crate::render::GridDraw { size: look.grid_size, kind: look.grid_kind, major: look.grid_major, color: look.grid });
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline, draft, page_number: std::cell::Cell::new(None), grid };
+            let base = Affine::translate((dev_pan.0 as f64, dev_pan.1 as f64)) * Affine::scale(ppp as f64 * tab.zoom);
+            let origins = tab.origins();
+            // Pixel views show each page as the document's own pixels (twice as many for
+            // Retina), clipped to the page as an export would be.
+            let px_per_pt = tab.doc.dpi / 72.0 * if mode == crate::app::ViewMode::Retina { 2.0 } else { 1.0 };
+            let clip = tab.doc.kind == DocKind::Pixel || pixel_view;
+            // The document's colours as its mode and profile show them (a CMYK document as it
+            // will print, an HDR one with the view's exposure).
+            let cview = crate::colormgmt::view_for(&tab.doc, tab.exposure);
+            let exposure = (cview.hdr && !outline).then_some(tab.exposure);
+            // Draws the part of the view at device pixel (ox, oy) the size of `pm`.
+            let draw_part = |pm: &mut tiny_skia::Pixmap, ox: i64, oy: i64| {
+                let (pw, ph) = (pm.width(), pm.height());
+                let part = Rect::from_min_size(view.min + Vec2::new(ox as f32, oy as f32) / ppp, Vec2::new(pw as f32, ph as f32) / ppp);
+                let base = Affine::translate((-(ox as f64), -(oy as f64))) * base;
                 let was_exposure = crate::colormgmt::swap_exposure(exposure);
                 for (i, page) in tab.pages().iter().enumerate() {
                     let o = origins[i];
                     let r = page_rect_to_screen(tab, view, i, page.rect());
                     // Objects can stick out of pages on the pasteboard: draw pages near the view.
-                    if !r.expand(400.0).intersects(view) {
+                    if !r.expand(400.0).intersects(part) {
                         continue;
                     }
                     ctx.page_number.set(if tab.masters_view { None } else { Some(tab.doc.page_number(i)) });
@@ -327,38 +371,109 @@ impl App {
                     if pixel_view && tab.zoom * ppp as f64 > px_per_pt * 1.01 {
                         // Zoomed past the document's resolution: draw the visible part of the page
                         // at that resolution and enlarge it without smoothing.
-                        let vis = page_xf.inverse().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, w as f64, h as f64)).intersect(page.rect());
+                        let vis = page_xf.inverse().transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, pw as f64, ph as f64)).intersect(page.rect());
                         if vis.width() <= 0.0 || vis.height() <= 0.0 {
                             continue;
                         }
                         let (px0, py0) = ((vis.x0 * px_per_pt).floor(), (vis.y0 * px_per_pt).floor());
-                        let (pw, ph) = (((vis.x1 * px_per_pt).ceil() - px0).max(1.0) as u32, ((vis.y1 * px_per_pt).ceil() - py0).max(1.0) as u32);
-                        if let Some(mut small) = tiny_skia::Pixmap::new(pw, ph) {
+                        let (sw, sh) = (((vis.x1 * px_per_pt).ceil() - px0).max(1.0) as u32, ((vis.y1 * px_per_pt).ceil() - py0).max(1.0) as u32);
+                        if let Some(mut small) = tiny_skia::Pixmap::new(sw, sh) {
                             crate::render::render_page(&ctx, page, &mut small, Affine::translate((-px0, -py0)) * Affine::scale(px_per_pt), true);
                             let to_screen = page_xf * Affine::scale(1.0 / px_per_pt) * Affine::translate((px0, py0));
                             pm.draw_pixmap(0, 0, small.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Nearest, ..Default::default() }, crate::render::skia_xf(to_screen), None);
                         }
                     } else {
-                        crate::render::render_page(&ctx, page, &mut pm, page_xf, clip);
+                        crate::render::render_page(&ctx, page, pm, page_xf, clip);
                     }
                 }
                 crate::colormgmt::swap_exposure(was_exposure);
                 if !outline {
-                    crate::colormgmt::proof_pixmap(&cview, &mut pm);
+                    crate::colormgmt::proof_pixmap(&cview, pm);
                 }
+            };
+            let picture = match plan {
+                Plan::Shift(dx, dy) => {
+                    // The last picture moved by the scroll; then each uncovered strip, drawn a
+                    // little wider (an effect's spread crosses its edge) and copied in.
+                    let old = self.docs[ai].canvas.pm.as_ref();
+                    tiny_skia::Pixmap::new(w, h).map(|mut pm| {
+                        if let Some(old) = old {
+                            pm.draw_pixmap(dx as i32, dy as i32, old.as_ref(), &tiny_skia::PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() }, tiny_skia::Transform::identity(), None);
+                        }
+                        let (wi, hi) = (w as i64, h as i64);
+                        let mut strips: Vec<(i64, i64, i64, i64)> = vec![];
+                        if dx > 0 {
+                            strips.push((0, 0, dx, hi));
+                        } else if dx < 0 {
+                            strips.push((wi + dx, 0, -dx, hi));
+                        }
+                        if dy > 0 {
+                            strips.push((0, 0, wi, dy));
+                        } else if dy < 0 {
+                            strips.push((0, hi + dy, wi, -dy));
+                        }
+                        const SPREAD: i64 = 48;
+                        for (x, y, sw, sh) in strips {
+                            let (x0, y0) = ((x - SPREAD).max(0), (y - SPREAD).max(0));
+                            let (x1, y1) = ((x + sw + SPREAD).min(wi), (y + sh + SPREAD).min(hi));
+                            let Some(mut part) = tiny_skia::Pixmap::new((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32) else { continue };
+                            draw_part(&mut part, x0, y0);
+                            // Only the strip itself is copied in, row by row.
+                            let (pw, row) = (part.width() as usize, (sw.max(0) as usize) * 4);
+                            let src = part.data();
+                            let dst = pm.data_mut();
+                            for yy in y.max(0)..(y + sh).min(hi) {
+                                let s = (((yy - y0) as usize) * pw + (x - x0) as usize) * 4;
+                                let d = ((yy as usize) * w as usize + x as usize) * 4;
+                                if s + row <= src.len() && d + row <= dst.len() {
+                                    dst[d..d + row].copy_from_slice(&src[s..s + row]);
+                                }
+                            }
+                        }
+                        pm
+                    })
+                }
+                _ => tiny_skia::Pixmap::new(w, h).map(|mut pm| {
+                    draw_part(&mut pm, 0, 0);
+                    pm
+                }),
+            };
+            if let Some(pm) = picture {
                 let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pm.data());
-                let tab = &mut self.docs[ai];
-                match &mut tab.canvas.tex {
+                let zoom = self.docs[ai].zoom;
+                let c = &mut self.docs[ai].canvas;
+                match &mut c.tex {
                     Some(t) => t.set(img, egui::TextureOptions::NEAREST),
-                    None => tab.canvas.tex = Some(ui.ctx().load_texture("canvas", img, egui::TextureOptions::NEAREST)),
+                    None => c.tex = Some(ui.ctx().load_texture("canvas", img, egui::TextureOptions::NEAREST)),
                 }
-                tab.canvas.key = Some(key);
+                c.pm = Some(pm);
+                c.key = Some(key);
+                c.rest = Some(rest);
+                c.dev_pan = dev_pan;
+                c.zoom = zoom;
+                if let Plan::Shift(..) = plan {
+                    // Drawn whole again once the scrolling rests.
+                    c.patched = true;
+                    c.last_scroll = now;
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                } else {
+                    c.patched = false;
+                    c.drawn_at = now;
+                }
             }
+        } else if plan == Plan::Scaled {
+            // Drawn properly as soon as the zoom rests.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         }
         let tab = &self.docs[ai];
         if let Some(t) = &tab.canvas.tex {
-            let size = t.size_vec2() / ppp;
-            painter.image(t.id(), Rect::from_min_size(view.min, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            let c = &tab.canvas;
+            // The picture where the view puts it now: as drawn, or scaled while a zoom gesture
+            // is under way.
+            let k = if c.zoom > 0.0 { (tab.zoom / c.zoom) as f32 } else { 1.0 };
+            let at = Vec2::new(dev_pan.0 as f32 - k * c.dev_pan.0 as f32, dev_pan.1 as f32 - k * c.dev_pan.1 as f32) / ppp;
+            let size = t.size_vec2() / ppp * k;
+            painter.image(t.id(), Rect::from_min_size(view.min + at, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         let painter = ui.painter_at(view);
         self.overlays(ui, &painter, view);
@@ -376,6 +491,10 @@ impl App {
         {
             let hover = ui.ctx().input(|i| i.pointer.hover_pos());
             self.paint_fill_gizmo(&painter, hover);
+            // An advanced repeat: its copies' boxes and its handles.
+            self.paint_repeat_widgets(&painter, hover);
+            // A gradient colour chosen on the Lienzo: its colour card beside it.
+            self.grad_stop_popover(ui.ctx());
         }
         // A colour, fill, stroke, effects or style carried from a panel: the object it would
         // change, and the change when it's let go.
@@ -1120,7 +1239,7 @@ impl App {
             }
         }
         let here = self.docs[self.active].pages().get(page).and_then(|p| p.origin).map(|(x, y)| Point::new(x, y));
-        let rc = rc.on_hover_text("Punto cero de las reglas: arrástralo a cualquier sitio de la página o del Lienzo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todas las páginas.");
+        let rc = rc.on_hover_text(crate::keys::os("Punto cero de las reglas: arrástralo a cualquier sitio de la página o del Lienzo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todas las páginas."));
         rc.context_menu(|ui| {
             if ui.button("Devolver el punto cero a la esquina").clicked() {
                 zero_act = Some((None, false));

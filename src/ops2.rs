@@ -359,7 +359,7 @@ impl App {
         match crate::fileio::export(tab, &self.fonts, &st, &path) {
             Ok(_) => {
                 let _ = std::process::Command::new("open").arg(&path).status();
-                self.notify("El PDF se abrió en Vista Previa: imprímelo desde allí con ⌘P.", now);
+                self.notify(&crate::keys::os("El PDF se abrió en Vista Previa: imprímelo desde allí con ⌘P."), now);
             }
             Err(e) => self.notify(format!("No se pudo preparar la impresión: {e}"), now),
         }
@@ -445,7 +445,7 @@ impl App {
         } else {
             c.to_hex()
         };
-        self.edit("Añadir a las muestras", |t| t.doc.swatches.push(Swatch { name: name.clone(), color: c, cmyk }));
+        self.edit("Añadir a las muestras", |t| t.doc.swatches.push(Swatch { name: name.clone(), color: c, cmyk, spot: false }));
         self.notify(format!("«{name}» se añadió a las muestras."), now);
     }
 
@@ -466,6 +466,13 @@ impl App {
             items.push(sub("Organizar", vec![a("Traer al frente", A::Arrange(2)), a("Hacia delante", A::Arrange(1)), a("Hacia atrás", A::Arrange(-1)), a("Enviar detrás", A::Arrange(-2))]));
             items.push(sub("Alinear", vec![a("Izquierda", A::AlignObjects(AlignTo::Left)), a("Centro horizontal", A::AlignObjects(AlignTo::HCenter)), a("Derecha", A::AlignObjects(AlignTo::Right)), a("Arriba", A::AlignObjects(AlignTo::Top)), a("Centro vertical", A::AlignObjects(AlignTo::VCenter)), a("Abajo", A::AlignObjects(AlignTo::Bottom))]));
             items.extend([a("Agrupar", A::Group), a("Desagrupar", A::Ungroup), a("Bloquear", A::Lock), a("Ocultar", A::Hide), MItem::Sep]);
+            // Live copies made on the Lienzo: radial, grid, mirror or linear.
+            let repeats = self.tab().is_some_and(|t| t.selected().iter().any(|n| n.repeat.is_some()));
+            let mut rep: Vec<MItem> = crate::repeat::KINDS.iter().map(|(k, l)| a(l, A::Repeat(Some(*k)))).collect();
+            if repeats {
+                rep.extend([MItem::Sep, a("Expandir", A::ExpandRepeat), a("Quitar", A::Repeat(None))]);
+            }
+            items.push(sub("Repetición avanzada", rep));
             // Shapes and text become outlines to edit node by node (one command for both).
             if shapes >= 1 || has_text {
                 items.push(a("Crear contornos", A::CreateOutlines));

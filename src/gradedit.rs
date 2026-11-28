@@ -30,6 +30,8 @@ pub enum GradPart {
     Stop(usize),
     /// The whole line, grabbed at `at` (box units) with its ends where they were.
     Line { at: [f64; 2], s0: [f64; 2], e0: [f64; 2] },
+    /// The midpoint between colour `i` and the next: how far each one's ink reaches.
+    Mid(usize),
 }
 
 impl EditedFill {
@@ -66,7 +68,7 @@ pub fn edited_fill(tab: &DocTab, pick: Option<(u64, LookPick)>) -> Option<Edited
     });
     match &n.kind {
         Kind::Shape(s) => {
-            if matches!(s.geom, Geom::Table(_) | Geom::Connector(_)) {
+            if matches!(s.geom, Geom::Table(_)) {
                 return None;
             }
             let lb = s.local_bounds();
@@ -148,7 +150,27 @@ impl App {
         if e.distance(pos) <= 8.0 {
             return Some(GradPart::End);
         }
+        // The diamonds between colours: their midpoints.
+        for (i, p) in self.grad_mid_points().into_iter().enumerate() {
+            if p.distance(pos) <= 6.5 {
+                return Some(GradPart::Mid(i));
+            }
+        }
         None
+    }
+
+    /// Where the midpoint between each colour and the next is, on the screen.
+    fn grad_mid_points(&self) -> Vec<Pos2> {
+        let Some((ef, s, e, stops)) = self.grad_screen() else { return vec![] };
+        let Some(g) = ef.paint.gradient() else { return vec![] };
+        stops
+            .windows(2)
+            .enumerate()
+            .map(|(i, w)| {
+                let t = w[0].0 + (w[1].0 - w[0].0) * g.mid(i) as f64;
+                s + (e - s) * t as f32
+            })
+            .collect()
     }
 
     /// A stop of the gradient under `pos` (the ends count as its first and last stops), or the
@@ -160,7 +182,7 @@ impl App {
             GradPart::Start => Ok(0),
             GradPart::End => Ok(last),
             GradPart::Stop(i) => Ok(i),
-            GradPart::Line { .. } => return None,
+            GradPart::Line { .. } | GradPart::Mid(_) => return None,
         };
         let _ = (s, e);
         Some((ef.id, ef.extra, hit))
@@ -186,7 +208,8 @@ impl App {
             (self.tool() == crate::tools::Tool::Gradient && d <= 5.0).then(|| GradPart::Line { at: ef.from_page(self.to_page(page, pos)), s0: g.start, e0: g.end })
         };
         let Some(part) = self.grad_hit(pos).or_else(line) else { return false };
-        self.docs[self.active].snapshot("Degradado");
+        // The undo step comes with the first move (a click only chooses the colour).
+        self.grad_moved = false;
         self.drag = crate::tools::Drag::GradHandle { page, part, id: ef.id, extra: ef.extra };
         true
     }
@@ -201,6 +224,10 @@ impl App {
             None => return,
         };
         let q = ef.from_page(p);
+        if !self.grad_moved {
+            self.docs[self.active].snapshot("Degradado");
+            self.grad_moved = true;
+        }
         let Some(g) = paint.gradient_mut() else { return };
         match part {
             GradPart::Start => g.start = q,
@@ -217,6 +244,16 @@ impl App {
                     st.0 = t as f32;
                 }
             }
+            GradPart::Mid(i) => {
+                // Along the line between its two colours.
+                let d = e - s;
+                let t = ((p - s).dot(d) / d.hypot2().max(1e-9)) as f32;
+                if let (Some(a), Some(b)) = (g.stops.get(i).map(|x| x.0), g.stops.get(i + 1).map(|x| x.0)) {
+                    if b - a > 1e-4 {
+                        g.set_mid(i, (t - a) / (b - a));
+                    }
+                }
+            }
         }
         let (id, extra) = (ef.id, ef.extra);
         let _ = page;
@@ -226,8 +263,19 @@ impl App {
         tab.touch();
     }
 
-    /// Ends a handle drag: the stops back in order.
-    pub(crate) fn release_grad_handle(&mut self) {
+    /// Ends a handle drag: the stops back in order. A click (no move) on an end or a colour
+    /// chooses that colour: its editor shows beside it.
+    pub(crate) fn release_grad_handle(&mut self, part: GradPart, id: u64, extra: Option<usize>) {
+        if !self.grad_moved {
+            let n = self.docs.get(self.active).and_then(|t| edited_fill(t, self.look_sel)).and_then(|ef| ef.paint.gradient().map(|g| g.stops.len())).unwrap_or(0);
+            self.grad_stop = match part {
+                GradPart::Start => Some((id, extra, 0)),
+                GradPart::End => Some((id, extra, n.saturating_sub(1))),
+                GradPart::Stop(i) => Some((id, extra, i)),
+                _ => self.grad_stop,
+            };
+            return;
+        }
         let Some(tab) = self.docs.get(self.active) else { return };
         let Some(ef) = edited_fill(tab, self.look_sel) else { return };
         let mut paint = ef.paint.clone();
@@ -249,6 +297,7 @@ impl App {
         let Some(g) = paint.gradient_mut() else { return false };
         let c = color.unwrap_or_else(|| g.color_at(t as f32));
         g.stops.push((t as f32, c));
+        g.mids.clear();
         g.stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         self.edit("Añadir color al degradado", |tb| set_paint(&mut tb.doc, id, extra, paint));
         true
@@ -294,6 +343,114 @@ impl App {
             painter.rect_filled(r, 2.0, Color32::WHITE);
             painter.rect_filled(r.shrink(2.0), 1.0, c32(c));
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, dark), egui::StrokeKind::Outside);
+        }
+        // The midpoints between colours: small diamonds on the line.
+        for (i, p) in self.grad_mid_points().into_iter().enumerate() {
+            let on = hot == Some(GradPart::Mid(i));
+            let k = if on { 5.5 } else { 4.5 };
+            let pts = vec![p + egui::vec2(0.0, -k), p + egui::vec2(k, 0.0), p + egui::vec2(0.0, k), p + egui::vec2(-k, 0.0)];
+            painter.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::new(1.0, dark)));
+        }
+        // The colour chosen: a ring round it.
+        if let (Some((cid, cextra, k)), Some(ef)) = (self.grad_stop, self.docs.get(self.active).and_then(|t| edited_fill(t, self.look_sel))) {
+            if ef.id == cid && ef.extra == cextra {
+                let at = if k == 0 { Some(s) } else if k == last { Some(e) } else { stops.get(k).map(|x| x.2) };
+                if let Some(p) = at {
+                    painter.circle_stroke(p, 10.0, Stroke::new(2.0, Color32::from_rgb(0x0A, 0x84, 0xFF)));
+                }
+            }
+        }
+    }
+
+    /// The colour chosen on a gradient (a click on its end or its circle): a card beside it with
+    /// the colour (or none), where it sits, how far its ink reaches, and Quitar.
+    pub(crate) fn grad_stop_popover(&mut self, ctx: &egui::Context) {
+        let Some((cid, cextra, k)) = self.grad_stop else { return };
+        let shows = self.tool() == crate::tools::Tool::Gradient || (self.tool() == crate::tools::Tool::Move && self.docs.get(self.active).is_some_and(|t| t.sel.len() == 1));
+        let Some((ef, s, e, stops)) = self.grad_screen() else {
+            self.grad_stop = None;
+            return;
+        };
+        if ef.id != cid || ef.extra != cextra || k >= stops.len() {
+            self.grad_stop = None;
+            return;
+        }
+        if !shows || !matches!(self.drag, crate::tools::Drag::None) {
+            return;
+        }
+        let Some(g0) = ef.paint.gradient().cloned() else { return };
+        let last = stops.len() - 1;
+        let at = if k == 0 { s } else if k == last { e } else { stops[k].2 };
+        let pal = self.pal;
+        let mut g = g0.clone();
+        let mut remove = false;
+        let mut close = false;
+        let mut model = crate::colorui::current_model(ctx);
+        let pos = at + egui::vec2(16.0, 16.0);
+        egui::Area::new(egui::Id::new("grad-stop-card")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
+            egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.line)).corner_radius(12).inner_margin(12).shadow(ui.style().visuals.popup_shadow).show(ui, |ui| {
+                ui.set_width(250.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Color {} de {}", k + 1, stops.len())).font(crate::theme::semibold(12.5)).color(pal.ink));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::theme::icon_button(ui, &pal, "x", 18.0, false, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                let c = &mut g.stops[k].1;
+                let none = c.a <= 0.0;
+                ui.horizontal(|ui| {
+                    let (nr, nresp) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), egui::Sense::click());
+                    crate::theme::paint_chip(ui.painter(), nr, &Paint::None, 4.0);
+                    if none {
+                        ui.painter().rect_stroke(nr.expand(2.0), 5.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
+                    }
+                    let l = ui.add(egui::Label::new(egui::RichText::new("Ningún color").size(12.0)).sense(egui::Sense::click()));
+                    if (nresp.clicked() || l.clicked()) && !none {
+                        c.a = 0.0;
+                    }
+                });
+                let shown = if none { Rgba { a: 1.0, ..*c } } else { *c };
+                if let Some(mut n) = crate::colorui::editor(ui, &pal, shown, &mut model) {
+                    if n.a <= 0.0 {
+                        n.a = 1.0;
+                    }
+                    *c = n;
+                }
+                ui.add_space(4.0);
+                let mut t = g.stops[k].0 * 100.0;
+                if crate::theme::pslider(ui, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
+                    g.stops[k].0 = t / 100.0;
+                }
+                // How far this colour's ink reaches towards the next one.
+                if k < last {
+                    let mut m = g.mid(k) * 100.0;
+                    if crate::theme::pslider(ui, "Extensión hacia el siguiente", &mut m, 2.0..=98.0, " %", 0, false).changed() {
+                        g.set_mid(k, m / 100.0);
+                    }
+                }
+                if stops.len() > 2 && ui.button("Quitar este color").clicked() {
+                    remove = true;
+                }
+            });
+        });
+        crate::colorui::set_model(ctx, model);
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.grad_stop = None;
+        }
+        if remove {
+            g.stops.remove(k);
+            g.mids.clear();
+            self.grad_stop = None;
+        }
+        if g != g0 {
+            let mut paint = ef.paint.clone();
+            if let Some(pg) = paint.gradient_mut() {
+                *pg = g;
+            }
+            let (id, extra) = (ef.id, ef.extra);
+            self.live_edit("Color del degradado", |t| set_paint(&mut t.doc, id, extra, paint));
         }
     }
 }

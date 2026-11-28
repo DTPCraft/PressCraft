@@ -20,6 +20,10 @@ pub struct ArrowEdit {
     /// The point dragged: node, and 0 its anchor, 1 its incoming handle, 2 its outgoing one.
     pub drag: Option<(usize, usize, u8)>,
     pub name: String,
+    /// How far the view was moved by dragging its empty space (screen points), and whether it is
+    /// being moved now.
+    pub pan: [f32; 2],
+    pub panning: bool,
 }
 
 /// More arrowheads than the line's own: a concave one, a half one, a feather and a slim one
@@ -93,13 +97,13 @@ pub fn marker_preview(ui: &mut egui::Ui, m: &Marker, size: Vec2, ink: Color32) -
 
 /// The first built-in motif (leaves), for the checks.
 fn motif_choices_first() -> Option<Motif> {
-    builtin_brushes().into_iter().find_map(|b| b.motif)
+    builtin_motifs().into_iter().next()
 }
 
 impl ArrowEdit {
     pub fn new(marker: Marker, place: u8) -> ArrowEdit {
         let name = if marker.name.is_empty() { "Mi flecha".into() } else { marker.name.clone() };
-        ArrowEdit { marker, place, sel: None, drag: None, name }
+        ArrowEdit { marker, place, sel: None, drag: None, name, pan: [0.0; 2], panning: false }
     }
 }
 
@@ -124,6 +128,14 @@ impl App {
         if !editor {
             st.motif = motif_choices_first();
         }
+        if !editor {
+            // «Flecha dibujada» bent along a curve with tight turns.
+            let curve = VPath::from_bez(&BezPath::from_svg("M0 80 C60 -10 150 -10 190 70 S300 170 360 30").unwrap_or_default());
+            let mut fs = StrokeStyle::solid(Rgba::hex(0xC2410C), 3.0);
+            fs.motif = builtin_motifs().into_iter().find(|m| m.name == "Flecha dibujada");
+            let fid = tab.doc.new_id();
+            tab.insert(page, Node::new(fid, "Flecha dibujada", Kind::Shape(ShapeData { geom: Geom::Path(curve), fill: Paint::None, stroke: fs, xf: Xf::translate(200.0, 420.0), frame: false })));
+        }
         let id = tab.doc.new_id();
         tab.insert(page, Node::new(id, "Línea", Kind::Shape(ShapeData { geom: Geom::Path(path), fill: Paint::None, stroke: st, xf: Xf::translate(200.0, 160.0), frame: false })));
         tab.sel = vec![id];
@@ -133,6 +145,39 @@ impl App {
         } else {
             self.open_palette(crate::studio::P_STYLE);
         }
+    }
+
+    /// PRESSCRAFT_TEST=dashes: three curves with the built-in dash styles (Guiones, Puntos,
+    /// Guion y punto), the first chosen and Estilo open.
+    pub(crate) fn test_dash_lines(&mut self) {
+        self.set_persona(crate::app::Persona::Vector);
+        self.set_tool(crate::tools::Tool::Move);
+        let Some(tab) = self.tab_mut() else { return };
+        let page = tab.page;
+        if let Some(pg) = tab.pages_mut().get_mut(page) {
+            for l in &mut pg.layers {
+                l.children.clear();
+            }
+        }
+        let dashes = builtin_dashes();
+        let mut first = None;
+        for (k, name) in ["Guiones", "Puntos", "Guion y punto"].iter().enumerate() {
+            let Some(d) = dashes.iter().find(|d| d.name == *name) else { continue };
+            let path = VPath::from_bez(&BezPath::from_svg("M0 60 C80 0 160 0 240 60 S400 120 460 40").unwrap_or_default());
+            let mut st = StrokeStyle::solid(Rgba::hex(0x1C3D6E), 4.0);
+            st.dash = d.dash.clone();
+            if d.dash.iter().step_by(2).any(|x| *x < 0.05) {
+                st.cap = Cap::Round;
+            }
+            let id = tab.doc.new_id();
+            tab.insert(page, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Path(path), fill: Paint::None, stroke: st, xf: Xf::translate(150.0, 120.0 + 150.0 * k as f64), frame: false })));
+            first.get_or_insert(id);
+        }
+        if let Some(id) = first {
+            tab.sel = vec![id];
+        }
+        tab.touch();
+        self.open_palette(crate::studio::P_STYLE);
     }
 
     /// Opens the arrowhead editor on the chosen line's start (0), end (1) or nodes (2).
@@ -194,13 +239,21 @@ impl App {
         let mut close = escape;
         crate::theme::segmented(ui, &pal, &mut ed.place, &[(0, "Inicio de la línea"), (1, "Final de la línea"), (2, "Nodos intermedios")], 420.0);
         ui.add_space(8.0);
+        // The options' height (from the frame before): the view sits in the middle of it.
+        let col_key = egui::Id::new("arrow-editor-options-h");
+        let col_h: f32 = ui.data(|d| d.get_temp(col_key)).unwrap_or(230.0);
         ui.horizontal_top(|ui| {
-            // The end of a line, large, with its arrowhead: nodes and handles are dragged.
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(300.0, 230.0), Sense::click_and_drag());
-            self.arrow_canvas(ui, r, &resp, ed);
+            // The end of a line, large, with its arrowhead: nodes and handles are dragged, its
+            // empty space moves the view.
+            ui.vertical(|ui| {
+                ui.add_space(((col_h - 230.0) / 2.0).max(0.0));
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(300.0, 230.0), Sense::click_and_drag());
+                self.arrow_canvas(ui, r, &resp, ed);
+            });
             ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.set_width(240.0);
+                let top = ui.cursor().top();
                 let m = &mut ed.marker;
                 ui.label(RichText::new("Empezar desde").size(11.5).color(pal.muted));
                 crate::theme::combo("arrow-from").width(220.0).selected_text(if m.name.is_empty() { "Personalizada".to_string() } else { m.name.clone() }).show_ui(ui, |ui| {
@@ -233,6 +286,8 @@ impl App {
                     crate::theme::toggle(ui, &pal, &mut m.outline);
                     ui.label(RichText::new("Solo contorno").size(11.5));
                 });
+                let h = ui.cursor().top() - top;
+                ui.data_mut(|d| d.insert_temp(col_key, h));
             });
         });
         // Nodes: add one after the one chosen, take it away, or start over.
@@ -375,7 +430,27 @@ impl App {
             (s, bb.center())
         });
         ui.data_mut(|d| d.insert_temp(key, (s, c)));
-        let to_screen = Affine::translate((r.center().x as f64, r.center().y as f64)) * Affine::scale(s) * Affine::translate(-c.to_vec2());
+        // Dragging the empty space moves the view, within its bounds: the drawing never leaves it
+        // (or, when larger, never shows empty space beyond its edges).
+        if ed.panning && resp.dragged() {
+            let d = resp.drag_delta();
+            ed.pan[0] += d.x;
+            ed.pan[1] += d.y;
+        }
+        if resp.drag_stopped() {
+            ed.panning = false;
+        }
+        let base = Affine::translate((r.center().x as f64, r.center().y as f64)) * Affine::scale(s) * Affine::translate(-c.to_vec2());
+        let content = base.transform_rect_bbox(bb);
+        let limit = |lo: f64, hi: f64, c0: f64, c1: f64| -> (f64, f64) {
+            let (a, b) = (lo - c0, hi - c1);
+            if a <= b { (a, b) } else { (b, a) }
+        };
+        let (x0, x1) = limit(r.left() as f64 + 4.0, r.right() as f64 - 4.0, content.x0, content.x1);
+        let (y0, y1) = limit(r.top() as f64 + 4.0, r.bottom() as f64 - 4.0, content.y0, content.y1);
+        ed.pan[0] = (ed.pan[0] as f64).clamp(x0, x1) as f32;
+        ed.pan[1] = (ed.pan[1] as f64).clamp(y0, y1) as f32;
+        let to_screen = Affine::translate((ed.pan[0] as f64, ed.pan[1] as f64)) * base;
         let sp = |q: Point| {
             let v = to_screen * q;
             Pos2::new(v.x as f32, v.y as f32)
@@ -435,10 +510,12 @@ impl App {
                 None => {
                     ed.sel = None;
                     ed.drag = None;
+                    // On the empty space, a drag moves the view.
+                    ed.panning = resp.drag_started();
                 }
             }
         }
-        if resp.dragged() {
+        if resp.dragged() && !ed.panning {
             if let (Some((si, ni, k)), Some(at)) = (ed.drag, resp.interact_pointer_pos()) {
                 let inv = (to_screen * place).inverse();
                 let q = inv * Point::new(at.x as f64, at.y as f64);

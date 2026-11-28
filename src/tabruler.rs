@@ -40,7 +40,7 @@ fn leader_name(s: &str) -> String {
 /// A tab stop's mark: a stem with its foot to the side the text goes (both sides when centred),
 /// and a point beside the decimal one's.
 fn tab_mark(p: &egui::Painter, at: Pos2, kind: TabAlign, c: Color32) {
-    let s = Stroke::new(1.6, c);
+    let s = Stroke::new(2.2, c);
     let (top, foot) = (at + Vec2::new(0.0, -6.0), at + Vec2::new(0.0, 3.0));
     p.line_segment([top, foot], s);
     match kind {
@@ -60,11 +60,12 @@ fn tab_mark(p: &egui::Painter, at: Pos2, kind: TabAlign, c: Color32) {
     }
 }
 
-/// An indent's triangle: pointing down from the top edge (first line) or up from the bottom.
-fn indent_mark(p: &egui::Painter, x: f32, edge: f32, down: bool, fill: Color32, line: Color32) {
+/// An indent's triangle, solid (no outline): pointing down from the top edge (first line) or up
+/// from the bottom.
+fn indent_mark(p: &egui::Painter, x: f32, edge: f32, down: bool, fill: Color32) {
     let d = if down { 1.0 } else { -1.0 };
-    let pts = vec![Pos2::new(x - 5.0, edge), Pos2::new(x + 5.0, edge), Pos2::new(x, edge + 7.0 * d)];
-    p.add(egui::Shape::convex_polygon(pts, fill, Stroke::new(1.0, line)));
+    let pts = vec![Pos2::new(x - 5.5, edge), Pos2::new(x + 5.5, edge), Pos2::new(x, edge + 8.0 * d)];
+    p.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
 }
 
 impl App {
@@ -263,7 +264,9 @@ impl App {
                             break;
                         }
                         p.line_segment([Pos2::new(x, r.bottom() - 7.0), Pos2::new(x, r.bottom())], Stroke::new(1.0, pal.faint));
-                        p.text(Pos2::new(x + 2.0, r.top() + 1.0), Align2::LEFT_TOP, format!("{}", (i as f32 * step) as i64), FontId::proportional(8.5), pal.muted);
+                        // The numbers light and easy to read on the ruler.
+                        let numbers = if pal.dark { Color32::from_gray(232) } else { Color32::from_gray(48) };
+                        p.text(Pos2::new(x + 2.0, r.top() + 1.0), Align2::LEFT_TOP, format!("{}", (i as f32 * step) as i64), FontId::proportional(9.0), numbers);
                         for s in 1..10 {
                             let xs = x + s as f32 * step * px_unit / 10.0;
                             if xs > r.right() {
@@ -277,10 +280,11 @@ impl App {
                     let left_x = sx(pf.left_indent);
                     let first_x = sx(pf.left_indent + pf.first_indent);
                     let right_x = sx(col.1 - col.0 - pf.right_indent);
-                    let ink = pal.ink;
-                    indent_mark(p, first_x, r.top(), true, bg, ink);
-                    indent_mark(p, left_x, r.bottom(), false, bg, ink);
-                    indent_mark(p, right_x, r.bottom(), false, bg, ink);
+                    // The marks in the strongest contrast the ruler allows, solid, with no edge.
+                    let ink = if pal.dark { Color32::WHITE } else { Color32::from_gray(20) };
+                    indent_mark(p, first_x, r.top(), true, ink);
+                    indent_mark(p, left_x, r.bottom(), false, ink);
+                    indent_mark(p, right_x, r.bottom(), false, ink);
                     let pointer = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
                     let off_ruler = |y: f32| y < r.top() - 22.0 || y > r.bottom() + 22.0;
                     for (i, tb) in tabs.iter().enumerate() {

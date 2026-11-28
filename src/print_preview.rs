@@ -184,7 +184,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (i, (icon, tip)) in TOOLS.iter().enumerate() {
-                        if crate::theme::icon_button(ui, &pal, icon, 24.0, tool == i as u8, tip).clicked() {
+                        if crate::theme::icon_button(ui, &pal, icon, 24.0, tool == i as u8, &crate::keys::os(tip)).clicked() {
                             st.tool = i as u8;
                         }
                     }
@@ -241,11 +241,10 @@ impl App {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                 picked_page(ui, &pal, st, shown.as_ref(), page_count);
                 crate::print_ui::general(ui, &pal, st);
-                crate::print_ui::color(ui, &pal, st);
-                crate::print_ui::screens(ui, &pal, st);
+                crate::print_ui::output(ui, &pal, st);
                 crate::print_ui::imposition(ui, &pal, st);
                 crate::print_ui::marks(ui, &pal, st);
-                section(ui, &pal, "Salida y zona imprimible", None, |ui| {
+                section(ui, &pal, "Zona imprimible", None, |ui| {
                     egui::Grid::new("print-preview-out").num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| {
                         ui.label("Margen no imprimible");
                         ui.add(egui::DragValue::new(&mut st.unprintable).range(0.0..=25.0).speed(0.1).suffix(" mm"));

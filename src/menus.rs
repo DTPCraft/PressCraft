@@ -97,7 +97,6 @@ pub enum Action {
     CopyMerged,
     Paste,
     PasteInPlace,
-    PasteInside,
     Delete,
     Duplicate,
     StepRepeat,
@@ -175,6 +174,10 @@ pub enum Action {
     FlipV,
     Rotate(i32),
     TransformDialog,
+    /// Advanced repeat of the chosen objects (src/repeat.rs): a kind, or None to take it away.
+    Repeat(Option<crate::model::RepeatKind>),
+    /// The chosen objects' repeats turned into objects.
+    ExpandRepeat,
     /// Keep a colour among the document's swatches (the canvas menu's «Añadir a las muestras»).
     AddColorToSwatches(crate::model::Rgba),
     Boolean(BoolOp),
@@ -352,7 +355,6 @@ impl App {
                     a("Copiar combinado", A::CopyMerged, Some("Shift+Cmd+C")),
                     a("Pegar", A::Paste, Some("Cmd+V")),
                     a("Pegar en el mismo lugar", A::PasteInPlace, Some("Alt+Shift+Cmd+V")),
-                    a("Pegar dentro", A::PasteInside, Some("Alt+Cmd+V")),
                     a("Borrar", A::Delete, None),
                     S(),
                     a("Duplicar", A::Duplicate, Some("Cmd+J")),
@@ -614,6 +616,21 @@ impl App {
                     a("Contornear trazo", A::ExpandStroke, None),
                     sub("Trazados", vec![a("Crear trazado compuesto", A::CompoundPath, Some("Cmd+8")), a("Liberar trazado compuesto", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
                     sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Soltar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
+                    // Live copies (Illustrator's Object ▸ Repeat, Affinity's power duplicate).
+                    sub(
+                        "Repetición avanzada",
+                        vec![
+                            a("Radial", A::Repeat(Some(crate::model::RepeatKind::Radial)), None),
+                            a("Cuadrícula", A::Repeat(Some(crate::model::RepeatKind::Grid)), None),
+                            a("Simetría", A::Repeat(Some(crate::model::RepeatKind::Mirror)), None),
+                            a("Lineal", A::Repeat(Some(crate::model::RepeatKind::Linear)), None),
+                            S(),
+                            a("Expandir", A::ExpandRepeat, None),
+                            a("Quitar", A::Repeat(None), None),
+                            S(),
+                            a("Opciones de repetición…", A::ShowTab(0, crate::studio::P_TRANSFORM), None),
+                        ],
+                    ),
                     S(),
                     // Symbols, patterns and line motifs made from the selection (Illustrator's
                     // Object ▸ Pattern ▸ Make and New Symbol, CorelDRAW's symbols and brushes).
@@ -812,18 +829,43 @@ impl App {
         for shift in std::mem::take(&mut self.tab_keys) {
             self.action(if shift { Action::TogglePanels } else { Action::ToggleHideUi }, ctx);
         }
-        let native = cfg!(target_os = "macos") && self.has_native_menu();
-        if !native {
+        // The menus' shortcuts. With the system's menu bar (macOS) a shortcut it takes never
+        // reaches here; any that does (no menu bar, or one the menu let through) runs the same.
+        let typing = ctx.text_edit_focused() || self.tab().is_some_and(|t| t.text.is_some());
+        if !ctx.text_edit_focused() {
             let model = self.menu_model();
             let mut hits = vec![];
             collect_shortcuts(&model.iter().flat_map(|(_, i)| i.iter()).collect::<Vec<_>>(), &mut hits);
             for (key, act) in hits {
+                // Text on the canvas keeps its own copy, cut, paste and select all.
+                if typing && matches!(act, Action::Copy | Action::Cut | Action::Paste | Action::SelectAll) {
+                    continue;
+                }
                 if let Some(sc) = parse_shortcut(key) {
                     if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
                         self.action(act, ctx);
                         return;
                     }
                 }
+            }
+        }
+        // Copy, cut and paste reach egui as their own events, not as keys (egui turns ⌘C, ⌘X and
+        // ⌘V — Ctrl elsewhere — into them): the document's commands when no text takes them.
+        if !typing {
+            let clip: Vec<Action> = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Copy => Some(Action::Copy),
+                        egui::Event::Cut => Some(Action::Cut),
+                        egui::Event::Paste(_) => Some(Action::Paste),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            if let Some(a) = clip.into_iter().next() {
+                self.action(a, ctx);
+                return;
             }
         }
         // Text being edited takes the keys.
@@ -873,7 +915,12 @@ impl App {
                     } else if matches!(self.drag, crate::tools::Drag::SelShape { tool: crate::tools::Tool::PolyLasso, .. }) {
                         self.close_poly_lasso();
                     } else {
+                        // A finished curve stays chosen with the selection tool.
+                        let drawing = self.tool() == crate::tools::Tool::Pen && self.tab().is_some_and(|t| t.pen.is_some());
                         self.finish_pen();
+                        if drawing && self.tab().is_some_and(|t| !t.sel.is_empty()) {
+                            self.set_tool(crate::tools::Tool::Move);
+                        }
                     }
                 }
                 K::Backspace | K::Delete => {
@@ -973,7 +1020,9 @@ impl App {
     /// select all and undo.
     #[cfg(target_os = "macos")]
     fn menu_action(&mut self, act: Action, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() && self.dialog.is_none() || (self.dialog.is_some() && ctx.egui_wants_keyboard_input()) {
+        // Only a text field being typed in takes them (a slider or button that has the focus
+        // doesn't: the document's copy, cut and paste run).
+        if ctx.text_edit_focused() {
             let m = egui::Modifiers::COMMAND;
             let key_ev = |k: egui::Key, mods: egui::Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: mods };
             let ev = match act {
@@ -1064,63 +1113,13 @@ fn collect_shortcuts(items: &[&MItem], out: &mut Vec<(&'static str, Action)>) {
     }
 }
 
-/// "Alt+Shift+Cmd+S" → ⌥⇧⌘S.
+/// "Alt+Shift+Cmd+S" → ⌥⇧⌘S on Apple systems, Ctrl+Alt+Mayús+S elsewhere (src/keys.rs).
 pub fn pretty_key(k: &str) -> String {
-    let mut s = String::new();
-    let parts: Vec<&str> = k.split('+').collect();
-    let (mods, key) = parts.split_at(parts.len().saturating_sub(1));
-    for m in mods {
-        s.push_str(match *m {
-            "Ctrl" => "⌃",
-            "Alt" => "⌥",
-            "Shift" => "⇧",
-            "Cmd" => "⌘",
-            _ => "",
-        });
-    }
-    let key = key.first().copied().unwrap_or("");
-    s.push_str(match key {
-        "Enter" => "↩",
-        "Backspace" => "⌫",
-        "Tab" => "⇥",
-        _ => key,
-    });
-    s
+    crate::keys::shortcut_label(k)
 }
 
 fn parse_shortcut(k: &str) -> Option<egui::KeyboardShortcut> {
-    let parts: Vec<&str> = k.split('+').collect();
-    let (mods, key) = parts.split_at(parts.len().saturating_sub(1));
-    let mut m = egui::Modifiers::NONE;
-    for x in mods {
-        match *x {
-            "Ctrl" => m.ctrl = true,
-            "Alt" => m.alt = true,
-            "Shift" => m.shift = true,
-            "Cmd" => {
-                m.command = true;
-                if cfg!(target_os = "macos") {
-                    m.mac_cmd = true;
-                } else {
-                    m.ctrl = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    let key = match *key.first()? {
-        "=" => egui::Key::Equals,
-        "-" => egui::Key::Minus,
-        "[" => egui::Key::OpenBracket,
-        "]" => egui::Key::CloseBracket,
-        ";" => egui::Key::Semicolon,
-        "'" => egui::Key::Quote,
-        "," => egui::Key::Comma,
-        "." => egui::Key::Period,
-        "Enter" => egui::Key::Enter,
-        k => egui::Key::from_name(k)?,
-    };
-    Some(egui::KeyboardShortcut::new(m, key))
+    crate::keys::egui_shortcut(k)
 }
 
 fn key_char(k: egui::Key) -> Option<char> {

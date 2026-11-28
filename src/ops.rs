@@ -157,7 +157,7 @@ impl App {
         }
     }
 
-    pub fn paste(&mut self, in_place: bool, inside: bool, now: f64) {
+    pub fn paste(&mut self, in_place: bool, now: f64) {
         if self.clipboard.is_empty() {
             match crate::fileio::clipboard_image() {
                 Some(pm) => {
@@ -176,9 +176,8 @@ impl App {
         }
         let nodes = self.clipboard.clone();
         let stories = self.clip_stories.clone();
-        self.edit(if inside { "Pegar dentro" } else { "Pegar" }, |t| {
+        self.edit("Pegar", |t| {
             let page = t.page;
-            let target = if inside { t.sel.first().copied().filter(|id| matches!(t.doc.get(*id).map(|n| &n.kind), Some(Kind::Shape(_)) | Some(Kind::Pixel(_)))) } else { None };
             let mut new_ids = vec![];
             for n in nodes {
                 let mut c = n.clone();
@@ -210,21 +209,9 @@ impl App {
                     }
                 });
                 new_ids.push(c.id);
-                match target {
-                    Some(tid) => {
-                        if let Some(tn) = t.doc.get_mut(tid) {
-                            tn.children.push(c);
-                        }
-                    }
-                    None => {
-                        t.insert(page, c);
-                    }
-                }
+                t.insert(page, c);
             }
-            t.sel = match target {
-                Some(tid) => vec![tid],
-                None => new_ids,
-            };
+            t.sel = new_ids;
         });
     }
 

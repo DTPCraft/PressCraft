@@ -127,6 +127,9 @@ impl App {
         let Some(tab) = self.docs.get(self.active) else { return };
         let (page, pt) = self.page_point(tab, pos);
         let tol = 4.0 / tab.zoom;
+        // A press on the Lienzo lets a chosen gradient colour go (a click on a colour chooses it
+        // again when it is let go).
+        self.grad_stop = None;
         // A click outside the text being edited ends editing (except with the text tools).
         if !matches!(tool, Tool::ArtText | Tool::FrameText) {
             self.docs[self.active].text = None;
@@ -351,7 +354,7 @@ impl App {
         }
         // The chosen object's gradient shows on it: its ends turn and stretch it, its stops slide
         // along it (drawn over the box's handles, they come first).
-        if self.docs[self.active].sel.len() == 1 && (self.press_grad_handle(pos) || self.press_fill_gizmo(pos)) {
+        if self.docs[self.active].sel.len() == 1 && (self.press_repeat_handle(pos) || self.press_grad_handle(pos) || self.press_fill_gizmo(pos)) {
             return;
         }
         if self.press_handles(page, pt, pos) {
@@ -607,6 +610,8 @@ impl App {
                     }
                     tab.pen = None;
                     tab.touch();
+                    // The closed curve stays chosen with the selection tool.
+                    self.set_tool(Tool::Move);
                     return;
                 }
             }
@@ -1273,6 +1278,10 @@ impl App {
                     if let Some(id) = id {
                         self.begin_text_edit(id, None, false);
                     }
+                } else if id.is_some() {
+                    // What was drawn stays chosen with the selection tool: its box to scale,
+                    // turn or flip it at once.
+                    self.set_tool(Tool::Move);
                 }
             }
             Drag::Free { page, tool: t, pts } => {
@@ -1300,6 +1309,7 @@ impl App {
                         _ => "Curva a mano alzada",
                     };
                     tab.insert(page, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Path(path), fill: Paint::None, stroke, xf: Xf::default(), frame: false })));
+                    self.set_tool(Tool::Move);
                 }
             }
             Drag::PenDrag { .. } | Drag::NodeEdit { .. } => self.docs[ai].touch(),
@@ -1331,7 +1341,7 @@ impl App {
                     self.apply_gradient_drag(page, start, cur, mods.alt);
                 }
             }
-            Drag::GradHandle { .. } => self.release_grad_handle(),
+            Drag::GradHandle { part, id, extra, .. } => self.release_grad_handle(part, id, extra),
             Drag::CropDrag { .. } | Drag::TextSelect { .. } | Drag::Pan { .. } | Drag::None => {}
             _ => {}
         }
@@ -1351,6 +1361,11 @@ impl App {
         }
         let (page, pt) = self.page_point(tab, pos);
         let tol = 4.0 / tab.zoom;
+        // A double click on a width point (selection tool) takes it away.
+        if tool == Tool::Move && self.remove_width_point_at(pos) {
+            return;
+        }
+        let tab = &self.docs[self.active];
         match tool {
             Tool::Move => {
                 let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, true));
@@ -1377,10 +1392,6 @@ impl App {
             // suavizado → cúspide (a connector counts as suavizado); the other nodes chosen with
             // it take the same type.
             Tool::Node => {
-                // A double click on a width point takes it away.
-                if self.remove_width_point_at(pos) {
-                    return;
-                }
                 if let Some((id, si, ni)) = self.node_sel {
                     let now = match self.docs[self.active].doc.get(id).map(|n| &n.kind) {
                         Some(Kind::Shape(ShapeData { geom: Geom::Path(p), .. })) => p.subs.get(si).and_then(|s| s.nodes.get(ni)).copied(),
@@ -1721,7 +1732,7 @@ impl App {
                         (_, _, Paint::Solid(c)) => vec![(0.0, *c), (1.0, Rgba::WHITE)],
                         _ => vec![(0.0, Rgba::BLACK), (1.0, Rgba::WHITE)],
                     };
-                    let g = Gradient { stops, start: u(ls), end: u(le) };
+                    let g = Gradient { mids: vec![], stops, start: u(ls), end: u(le) };
                     // The interactive fill keeps the gradient's type (linear, radial, conical,
                     // square, shaped); ⌥ makes a new one radial.
                     s.fill = match &s.fill {

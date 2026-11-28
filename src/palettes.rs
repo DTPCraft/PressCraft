@@ -1,7 +1,7 @@
 //! The options of the tools sidebar (Pixelmator Pro's way: pick a tool, its settings show below)
 //! and the palettes behind them: Fill (uniform, gradients of five kinds, mesh, pattern,
 //! texture), Outline (colour, width, dashes, corners, ends, position, arrowheads, calligraphy,
-//! variable width), vector effects, node editing, tables, connectors and pages.
+//! variable width), vector effects, node editing, tables and pages.
 
 use crate::app::App;
 use crate::model::*;
@@ -662,8 +662,8 @@ impl App {
                     ui.end_row();
                     ui.label("Colores");
                     ui.horizontal(|ui| {
-                        color_button(ui, &mut pf.fg);
-                        color_button(ui, &mut pf.bg);
+                        crate::colorui::edit_or_none(ui, &mut pf.fg);
+                        crate::colorui::edit_or_none(ui, &mut pf.bg);
                     });
                     ui.end_row();
                     ui.label("Tamaño");
@@ -685,8 +685,8 @@ impl App {
                     ui.end_row();
                     ui.label("Colores");
                     ui.horizontal(|ui| {
-                        color_button(ui, &mut tf.a);
-                        color_button(ui, &mut tf.b);
+                        crate::colorui::edit_or_none(ui, &mut tf.a);
+                        crate::colorui::edit_or_none(ui, &mut tf.b);
                     });
                     ui.end_row();
                     ui.label("Grano");
@@ -708,8 +708,8 @@ impl App {
                     ui.end_row();
                     ui.label("Colores");
                     ui.horizontal(|ui| {
-                        color_button(ui, &mut d.fg);
-                        color_button(ui, &mut d.bg);
+                        crate::colorui::edit_or_none(ui, &mut d.fg);
+                        crate::colorui::edit_or_none(ui, &mut d.bg);
                     });
                     ui.end_row();
                     ui.label("Tamaño");
@@ -765,7 +765,7 @@ impl App {
                 let n = pf.colors.stops.len();
                 for (i, s) in pf.colors.stops.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        color_button(ui, &mut s.1);
+                        crate::colorui::edit_or_none(ui, &mut s.1);
                         let mut t = s.0 * 100.0;
                         let room = (ui.available_width() - 28.0).max(90.0);
                         if crate::theme::pslider_sized(ui, room, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
@@ -778,10 +778,12 @@ impl App {
                 }
                 if let Some(i) = del {
                     pf.colors.stops.remove(i);
+                    pf.colors.mids.clear();
                 }
                 if ui.button("+ Color").clicked() {
                     let c = pf.colors.color_at(0.5);
                     pf.colors.stops.push((0.5, c));
+                    pf.colors.mids.clear();
                 }
                 pf.colors.stops.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
@@ -791,7 +793,7 @@ impl App {
                     let n = g.stops.len();
                     for (i, s) in g.stops.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            color_button(ui, &mut s.1);
+                            crate::colorui::edit_or_none(ui, &mut s.1);
                             let mut t = s.0 * 100.0;
                             let room = (ui.available_width() - 28.0).max(90.0);
                             if crate::theme::pslider_sized(ui, room, "Posición", &mut t, 0.0..=100.0, " %", 0, false).changed() {
@@ -804,11 +806,13 @@ impl App {
                     }
                     if let Some(i) = del {
                         g.stops.remove(i);
+                        g.mids.clear();
                     }
                     ui.horizontal(|ui| {
                         if ui.button("+ Color").clicked() {
                             let c = g.color_at(0.5);
                             g.stops.push((0.5, c));
+                            g.mids.clear();
                         }
                         if ui.button("Invertir").clicked() {
                             for s in &mut g.stops {
@@ -853,7 +857,7 @@ impl App {
         let mut dashes = builtin_dashes();
         let own_dashes = dashes.len();
         dashes.extend(lib.dashes.iter().cloned());
-        egui::Grid::new("outline-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+        egui::Grid::new("outline-grid").num_columns(2).min_col_width(64.0).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Color");
             ui.horizontal(|ui| {
                 let mut on = !st.paint.is_none();
@@ -880,7 +884,7 @@ impl App {
                         let pic = crate::widths::dash_preview(ui, &pal, &d.dash, Vec2::new(56.0, 16.0));
                         if ui.selectable_label(st.dash == d.dash, &d.name).clicked() || pic.clicked() {
                             st.dash = d.dash.clone();
-                            if d.dash.first() == Some(&0.01) {
+                            if d.dash.iter().step_by(2).any(|x| *x < 0.05) {
                                 st.cap = Cap::Round;
                             }
                         }
@@ -891,6 +895,46 @@ impl App {
                 }
             });
             ui.end_row();
+        });
+        // Right under the style: its dashes, edited (CorelDRAW's line style editor, Illustrator's
+        // dashed line) — only for a dashed style.
+        let dashed = st.dash.len() >= 2;
+        ui.add_enabled_ui(dashed, |ui| {
+            // Dashes: up to three dash-and-gap pairs, in line widths, and the pattern added to the
+            // document's styles (CorelDRAW's line style editor, Illustrator's dashed line).
+            if crate::theme::fold_header(ui, &pal, "dash-edit", "Editar los guiones", false) && dashed {
+                let mut pairs = [(0.0f64, 0.0f64); 3];
+                for (i, v) in st.dash.chunks(2).take(3).enumerate() {
+                    pairs[i] = (v[0], v.get(1).copied().unwrap_or(v[0]));
+                }
+                let mut edited = false;
+                egui::Grid::new("dash-pairs").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                    for (i, (d, g)) in pairs.iter_mut().enumerate() {
+                        ui.label(format!("{}", i + 1));
+                        edited |= ui.add(egui::DragValue::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×")).changed();
+                        edited |= ui.add(egui::DragValue::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×")).changed();
+                        ui.end_row();
+                    }
+                });
+                if edited {
+                    // A dash given no gap gets one as long as itself (a dash with no gap is a solid
+                    // line, and looked as if the editor did nothing).
+                    st.dash = pairs.iter().filter(|(d, g)| *d > 0.0 || *g > 0.0).flat_map(|(d, g)| [d.max(0.01), if *g <= 0.0 { d.max(1.0) } else { *g }]).collect();
+                }
+                let w = ui.available_width();
+                crate::widths::dash_preview(ui, &pal, &st.dash, Vec2::new(w, 14.0));
+                ui.label(RichText::new("En grosores de línea: «Guion 0» dibuja un punto redondo.").size(11.0).color(pal.muted));
+                if !st.dash.is_empty() {
+                    if let Some(name) = name_popup(ui, "dash-save", "Añadir a los estilos del documento…", "Mi estilo") {
+                        lib_op = Some(LibOp::AddDash(NamedDash { name, dash: st.dash.clone() }));
+                    }
+                }
+            }
+        });
+        if !dashed {
+            ui.label(RichText::new("Elige un estilo de guiones para editarlo.").size(11.0).color(pal.muted));
+        }
+        egui::Grid::new("outline-grid-2").num_columns(2).min_col_width(64.0).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Esquinas");
             crate::theme::segmented(ui, &pal, &mut st.join, &[(Join::Miter, "Inglete"), (Join::Round, "Redonda"), (Join::Bevel, "Bisel")], 180.0);
             ui.end_row();
@@ -919,36 +963,6 @@ impl App {
                     nb.thin = t / 100.0;
                 }
             });
-        }
-        // Dashes: up to three dash-and-gap pairs, in line widths, and the pattern added to the
-        // document's styles (CorelDRAW's line style editor, Illustrator's dashed line).
-        if crate::theme::fold_header(ui, &pal, "dash-edit", "Editar los guiones", false) {
-            let mut pairs = [(0.0f64, 0.0f64); 3];
-            for (i, v) in st.dash.chunks(2).take(3).enumerate() {
-                pairs[i] = (v[0], v.get(1).copied().unwrap_or(v[0]));
-            }
-            let mut edited = false;
-            egui::Grid::new("dash-pairs").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
-                for (i, (d, g)) in pairs.iter_mut().enumerate() {
-                    ui.label(format!("{}", i + 1));
-                    edited |= ui.add(egui::DragValue::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×")).changed();
-                    edited |= ui.add(egui::DragValue::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×")).changed();
-                    ui.end_row();
-                }
-            });
-            if edited {
-                // A dash given no gap gets one as long as itself (a dash with no gap is a solid
-                // line, and looked as if the editor did nothing).
-                st.dash = pairs.iter().filter(|(d, g)| *d > 0.0 || *g > 0.0).flat_map(|(d, g)| [d.max(0.01), if *g <= 0.0 { d.max(1.0) } else { *g }]).collect();
-            }
-            let w = ui.available_width();
-            crate::widths::dash_preview(ui, &pal, &st.dash, Vec2::new(w, 14.0));
-            ui.label(RichText::new("En grosores de línea: «Guion 0» dibuja un punto redondo.").size(11.0).color(pal.muted));
-            if !st.dash.is_empty() {
-                if let Some(name) = name_popup(ui, "dash-save", "Añadir a los estilos del documento…", "Mi estilo") {
-                    lib_op = Some(LibOp::AddDash(NamedDash { name, dash: st.dash.clone() }));
-                }
-            }
         }
         // Variable width: control points along the line (Illustrator's width tool, CorelDRAW's
         // variable outline), the built-in and the document's profiles.
@@ -1285,7 +1299,7 @@ impl App {
                 } else {
                     pslider(ui, "Radio", r, 0.0..=200.0, " pt", 1, false);
                 }
-                ui.label(RichText::new("Arrastra los rombos naranjas de las esquinas; ⇧ clic elige esquinas para cambiar solo esas, ⌥ arrastra solo una.").size(11.0).color(pal.muted));
+                ui.label(RichText::new(crate::keys::os("Arrastra los rombos naranjas de las esquinas; ⇧ clic elige esquinas para cambiar solo esas, ⌥ arrastra solo una.")).size(11.0).color(pal.muted));
             }
             Geom::Polygon { sides, star, inner, round, twist, .. } => {
                 pslider(ui, if *star { "Puntas" } else { "Lados" }, sides, 3..=40, "", 0, false);
@@ -1506,21 +1520,6 @@ impl App {
         }
     }
 
-    fn connector_options(&mut self, ui: &mut egui::Ui, id: u64) {
-        let pal = self.pal;
-        let Some(c0) = self.tab().and_then(|t| t.doc.get(id)).and_then(|n| if let Kind::Shape(ShapeData { geom: Geom::Connector(c), .. }) = &n.kind { Some(c.clone()) } else { None }) else { return };
-        let mut c = c0.clone();
-        crate::theme::segmented(ui, &pal, &mut c.style, &[(ConnStyle::Straight, "Recto"), (ConnStyle::Elbow, "En ángulo"), (ConnStyle::Curved, "Curvo")], ui.available_width().min(240.0));
-        ui.label(RichText::new(format!("Une: {} → {}", if c.from.is_some() { "objeto" } else { "punto libre" }, if c.to.is_some() { "objeto" } else { "punto libre" })).size(11.5).color(pal.muted));
-        if c != c0 {
-            self.live_edit("Conector", |t| {
-                if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Connector(cc), .. }), .. }) = t.doc.get_mut(id) {
-                    *cc = c;
-                }
-            });
-        }
-    }
-
     /// The page options: size, the rulers' zero point, guides, the colours of guides, margins and
     /// columns, and the grid (size, kind, stronger lines, colour), each in its card.
     fn page_options(&mut self, ui: &mut egui::Ui) {
@@ -1684,7 +1683,7 @@ impl App {
         };
         section(ui, &pal, "Guías", None, |ui| {
             color(ui, "Color de las guías", &mut look.guide);
-            ui.checkbox(&mut look.guides_all, "Las guías van a todas las páginas").on_hover_text("Las que crees, muevas o borres en una página lo hacen en todas (también con ⌥)");
+            ui.checkbox(&mut look.guides_all, "Las guías van a todas las páginas").on_hover_text(crate::keys::os("Las que crees, muevas o borres en una página lo hacen en todas (también con ⌥)"));
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!pg.guides.is_empty() && n_pages > 1, egui::Button::new("Copiar a todas las páginas")).clicked() {
                     let guides = pg.guides.clone();
@@ -1787,14 +1786,13 @@ impl App {
             ui.add_space(22.0);
             ui.label(RichText::new(inf.name).font(crate::theme::semibold(13.0)).color(pal.ink));
         });
-        ui.label(RichText::new(crate::tools::tool_hint(tool)).size(11.0).color(pal.muted));
+        ui.label(RichText::new(crate::keys::os(crate::tools::tool_hint(tool))).size(11.0).color(pal.muted));
         ui.add_space(4.0);
         let Some(tab) = self.tab() else { return };
         let sel: Vec<Node> = tab.selected().into_iter().cloned().collect();
         let editing_text = tab.text.is_some();
         let geom_of = |n: &Node| if let Kind::Shape(s) = &n.kind { Some(s.geom.clone()) } else { None };
         let table = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Table(_)))).map(|n| n.id);
-        let connector = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Connector(_)))).map(|n| n.id);
         let text_sel = sel.iter().any(|n| matches!(n.kind, Kind::Text(_)));
         // Every group of options is a card as wide as the sidebar, as Pixelmator Pro's sections
         // (Rellenar, Trazo...) are; the style ones fold.
@@ -1829,10 +1827,6 @@ impl App {
             }
             Tool::Move if table.is_some() => {
                 section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
-            }
-            Tool::Move if connector.is_some() => {
-                section(ui, &pal, "Conector", None, |ui| self.connector_options(ui, connector.unwrap()));
-                fold_section(ui, &pal, "conn-outline", "Trazado y flechas", true, |ui| self.panel_outline(ui));
             }
             Tool::Move if !sel.is_empty() => {
                 // Pixelmator's Arrange, with the style below.
@@ -1872,11 +1866,8 @@ impl App {
             }
             _ => {
                 // The tools whose bar has nothing to show get no empty card.
-                if !matches!(tool, Tool::Calligraphic | Tool::Table | Tool::Connector(_)) {
+                if !matches!(tool, Tool::Calligraphic | Tool::Table) {
                     section(ui, &pal, "Ajustes", None, |ui| self.context_bar(ui));
-                }
-                if let Tool::Connector(_) = tool {
-                    fold_section(ui, &pal, "conn-style", "Trazado y flechas", true, |ui| self.panel_outline(ui));
                 }
                 if tool == Tool::Calligraphic {
                     fold_section(ui, &pal, "cal-style", "Trazado", true, |ui| self.panel_outline(ui));

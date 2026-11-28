@@ -593,7 +593,7 @@ impl App {
                         let bb = kurbo::Shape::bounding_box(&p);
                         let (pa, pb) = (a * *pa, a * *pb);
                         let norm = |q: Point| [(q.x - bb.x0) / bb.width().max(1e-9), (q.y - bb.y0) / bb.height().max(1e-9)];
-                        Paint::Linear(Gradient { stops: vec![(0.0, *c0), (1.0, *c1)], start: norm(pa), end: norm(pb) })
+                        Paint::Linear(Gradient { mids: vec![], stops: vec![(0.0, *c0), (1.0, *c1)], start: norm(pa), end: norm(pb) })
                     }
                 };
                 let stroke = match s.stroke {

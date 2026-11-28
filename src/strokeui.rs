@@ -13,9 +13,9 @@ pub enum StrokeAsk {
     MotifFromSelection,
 }
 
-/// The built-in motifs (from the built-in brushes) and the document's.
+/// The built-in motifs and the document's.
 pub fn motif_choices(lib: &StrokeLibrary) -> Vec<Motif> {
-    let mut out: Vec<Motif> = builtin_brushes().into_iter().filter_map(|b| b.motif).collect();
+    let mut out: Vec<Motif> = builtin_motifs();
     out.extend(lib.motifs.iter().cloned());
     out
 }

@@ -232,7 +232,7 @@ pub fn sample_document() -> Document {
         Geom::Polygon { w: 96.0, h: 96.0, sides: 12, star: true, inner: 0.78, round: 0.0, twist: 0.0 },
         m + inner_w - 120.0,
         m + 24.0,
-        Paint::Radial(Gradient { stops: vec![(0.0, Rgba::hex(0xFFE27A)), (1.0, Rgba::hex(0xF39200))], start: [0.5, 0.45], end: [1.0, 0.5] }),
+        Paint::Radial(Gradient { mids: vec![], stops: vec![(0.0, Rgba::hex(0xFFE27A)), (1.0, Rgba::hex(0xF39200))], start: [0.5, 0.45], end: [1.0, 0.5] }),
         StrokeStyle::solid(Rgba::WHITE, 2.0),
     );
     star.effects.drop_shadow.on = true;
@@ -273,7 +273,7 @@ pub fn sample_document() -> Document {
         Geom::Ellipse { w: 120.0, h: 120.0 },
         m + inner_w - 120.0,
         h - m - 170.0,
-        Paint::Linear(Gradient { stops: vec![(0.0, Rgba::hex(0xB595FF)), (1.0, Rgba::hex(0x5A22B8))], start: [0.0, 0.0], end: [1.0, 1.0] }),
+        Paint::Linear(Gradient { mids: vec![], stops: vec![(0.0, Rgba::hex(0xB595FF)), (1.0, Rgba::hex(0x5A22B8))], start: [0.0, 0.0], end: [1.0, 1.0] }),
         StrokeStyle::default(),
     );
     circle.wrap = WrapMode::Box;
@@ -324,7 +324,7 @@ pub fn sample_document() -> Document {
         Geom::Rect { w: 180.0, h: 180.0, r: 40.0, rc: None },
         m + (inner_w - 180.0) / 2.0,
         m + 430.0,
-        Paint::Linear(Gradient { stops: vec![(0.0, Rgba::hex(0xB595FF)), (1.0, Rgba::hex(0x5A22B8))], start: [1.0, 0.0], end: [0.0, 1.0] }),
+        Paint::Linear(Gradient { mids: vec![], stops: vec![(0.0, Rgba::hex(0xB595FF)), (1.0, Rgba::hex(0x5A22B8))], start: [1.0, 0.0], end: [0.0, 1.0] }),
         StrokeStyle::default(),
     );
     logo_bg.effects.drop_shadow = ShadowFx { on: true, color: Rgba::hex(0x2A0F5C), opacity: 0.35, blur: 14.0, dx: 0.0, dy: 8.0 };

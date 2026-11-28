@@ -27,7 +27,50 @@ pub fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
     let mut f = zip.by_name("document.json").map_err(|e| e.to_string())?;
     let mut s = Vec::new();
     f.read_to_end(&mut s).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&s).map_err(|e| format!("documento dañado: {e}"))
+    let mut v: serde_json::Value = serde_json::from_slice(&s).map_err(|e| format!("documento dañado: {e}"))?;
+    upgrade_legacy(&mut v);
+    serde_json::from_value(v).map_err(|e| format!("documento dañado: {e}"))
+}
+
+/// What older documents hold that PressCraft no longer has: connector lines (from the connector
+/// tool, now gone) become ordinary lines along the same route.
+pub fn upgrade_legacy(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    let replacement = match &*v {
+        Value::Object(map) if map.len() == 1 => map.get("Connector").and_then(|c| {
+            let pt = |k: &str| c.get(k).and_then(|p| Some(kurbo::Point::new(p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)));
+            let (a, b) = (pt("a")?, pt("b")?);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let mut path = kurbo::BezPath::new();
+            path.move_to(a);
+            match c.get("style").and_then(|s| s.as_str()).unwrap_or("Straight") {
+                "Elbow" if dx.abs() >= dy.abs() => {
+                    path.line_to((a.x + dx / 2.0, a.y));
+                    path.line_to((a.x + dx / 2.0, b.y));
+                    path.line_to(b);
+                }
+                "Elbow" => {
+                    path.line_to((a.x, a.y + dy / 2.0));
+                    path.line_to((b.x, a.y + dy / 2.0));
+                    path.line_to(b);
+                }
+                "Curved" if dx.abs() >= dy.abs() => path.curve_to((a.x + dx / 2.0, a.y), (a.x + dx / 2.0, b.y), (b.x, b.y)),
+                "Curved" => path.curve_to((a.x, a.y + dy / 2.0), (b.x, a.y + dy / 2.0), (b.x, b.y)),
+                _ => path.line_to(b),
+            }
+            serde_json::to_value(Geom::Path(VPath::from_bez(&path))).ok()
+        }),
+        _ => None,
+    };
+    if let Some(r) = replacement {
+        *v = r;
+        return;
+    }
+    match v {
+        Value::Object(map) => map.values_mut().for_each(upgrade_legacy),
+        Value::Array(list) => list.iter_mut().for_each(upgrade_legacy),
+        _ => {}
+    }
 }
 
 /// An older PressCraft document (.presscraft, the zip alone).
@@ -182,12 +225,12 @@ fn usvg_color(p: &resvg::usvg::Paint, opacity: f32, bbox: kurbo::Rect, xf: Affin
         P::Color(c) => Paint::Solid(col(*c, opacity)),
         P::LinearGradient(g) => {
             let stops = g.stops().iter().map(|s| (s.offset().get(), col(s.color(), s.opacity().get() * opacity))).collect();
-            Paint::Linear(Gradient { stops, start: unit(g.x1(), g.y1(), g.transform()), end: unit(g.x2(), g.y2(), g.transform()) })
+            Paint::Linear(Gradient { mids: vec![], stops, start: unit(g.x1(), g.y1(), g.transform()), end: unit(g.x2(), g.y2(), g.transform()) })
         }
         P::RadialGradient(g) => {
             let stops = g.stops().iter().map(|s| (s.offset().get(), col(s.color(), s.opacity().get() * opacity))).collect();
             let r = g.r().get();
-            Paint::Radial(Gradient { stops, start: unit(g.cx(), g.cy(), g.transform()), end: unit(g.cx() + r, g.cy(), g.transform()) })
+            Paint::Radial(Gradient { mids: vec![], stops, start: unit(g.cx(), g.cy(), g.transform()), end: unit(g.cx() + r, g.cy(), g.transform()) })
         }
         P::Pattern(_) => Paint::Solid(Rgba::rgb(128, 128, 128).with_a(opacity)),
     }

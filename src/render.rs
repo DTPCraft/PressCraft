@@ -142,6 +142,8 @@ pub fn to_skia_path(b: &BezPath) -> Option<tiny_skia::Path> {
 }
 
 pub fn skia_color(c: Rgba) -> tiny_skia::Color {
+    // A separation's plate being printed (spot inks apart: src/spot.rs).
+    let c = crate::spot::filter(c);
     // An HDR document's colours brighter than white come in with the view's exposure.
     let c = crate::colormgmt::exposed(c);
     tiny_skia::Color::from_rgba(c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0), c.a.clamp(0.0, 1.0)).unwrap_or(tiny_skia::Color::BLACK)
@@ -149,7 +151,7 @@ pub fn skia_color(c: Rgba) -> tiny_skia::Color {
 
 fn gradient_shader(g: &Gradient, radial: bool, bbox: Rect) -> Option<tiny_skia::Shader<'static>> {
     let map = |p: [f64; 2]| tiny_skia::Point::from_xy((bbox.x0 + p[0] * bbox.width()) as f32, (bbox.y0 + p[1] * bbox.height()) as f32);
-    let mut stops: Vec<tiny_skia::GradientStop> = g.stops.iter().map(|(t, c)| tiny_skia::GradientStop::new(*t, skia_color(*c))).collect();
+    let mut stops: Vec<tiny_skia::GradientStop> = g.render_stops().iter().map(|(t, c)| tiny_skia::GradientStop::new(*t, skia_color(*c))).collect();
     if stops.len() == 1 {
         stops.push(stops[0]);
     }
@@ -315,14 +317,171 @@ fn fx_extent(e: &Effects) -> f64 {
     if e.gaussian_blur > 0.0 {
         x = x.max(e.gaussian_blur * 2.5);
     }
+    if let Some((d, _)) = e.motion_blur {
+        x = x.max(d + 2.0);
+    }
+    if e.bevel.on && e.bevel.emboss {
+        x = x.max(e.bevel.size * 1.5 + 2.0);
+    }
     x
 }
 
-/// Draws one node (and what it holds) onto `target`.
+/// A blur along one direction: `dist` pixels long at `angle` degrees.
+fn motion_blur(layer: &mut Pixmap, dist: f32, angle: f64) {
+    let (w, h) = (layer.width() as i32, layer.height() as i32);
+    let taps = (dist.round() as i32).clamp(2, 96);
+    let (dx, dy) = ((angle.to_radians().cos() * dist as f64) as f32, (-angle.to_radians().sin() * dist as f64) as f32);
+    let src: Vec<[f32; 4]> = layer.pixels().iter().map(|p| [p.red() as f32, p.green() as f32, p.blue() as f32, p.alpha() as f32]).collect();
+    let out = layer.pixels_mut();
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 4];
+            for k in 0..taps {
+                let t = k as f32 / (taps - 1) as f32 - 0.5;
+                let (sx, sy) = ((x as f32 + dx * t).round() as i32, (y as f32 + dy * t).round() as i32);
+                if sx >= 0 && sy >= 0 && sx < w && sy < h {
+                    let p = src[(sy * w + sx) as usize];
+                    for c in 0..4 {
+                        acc[c] += p[c];
+                    }
+                }
+            }
+            let n = taps as f32;
+            let a = (acc[3] / n).round().clamp(0.0, 255.0) as u8;
+            let ch = |v: f32| ((v / n).round().clamp(0.0, 255.0) as u8).min(a);
+            out[(y * w + x) as usize] = tiny_skia::PremultipliedColorU8::from_rgba(ch(acc[0]), ch(acc[1]), ch(acc[2]), a).unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+        }
+    }
+}
+
+/// A gradient laid over the object's colours (its alpha kept), across the box of what it covers.
+fn gradient_overlay(layer: &mut Pixmap, g: &crate::model::GradientOverlay) {
+    let (w, h) = (layer.width() as usize, layer.height() as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    for (i, p) in layer.pixels().iter().enumerate() {
+        if p.alpha() > 0 {
+            let (x, y) = (i % w, i / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return;
+    }
+    let (ca, sa) = (g.angle.to_radians().cos(), -g.angle.to_radians().sin());
+    let (cx, cy) = ((x0 + x1) as f64 / 2.0, (y0 + y1) as f64 / 2.0);
+    let half = ((x1 - x0) as f64 * ca.abs() + (y1 - y0) as f64 * sa.abs()).max(1.0) / 2.0;
+    for (i, p) in layer.pixels_mut().iter_mut().enumerate() {
+        let a = p.alpha();
+        if a == 0 {
+            continue;
+        }
+        let (x, y) = ((i % w) as f64, (i / w) as f64);
+        let t = (((x - cx) * ca + (y - cy) * sa) / half * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
+        let c = g.colors.color_at(t);
+        let k = (g.opacity * c.a).clamp(0.0, 1.0);
+        let af = a as f32 / 255.0;
+        let un = |v: u8| v as f32 / 255.0 / af;
+        let (r, gg, b) = (un(p.red()), un(p.green()), un(p.blue()));
+        let mix = |o: f32, n: f32| o + (n - o) * k;
+        *p = crate::raster::premul([mix(r, c.r), mix(gg, c.g), mix(b, c.b), af]);
+    }
+}
+
+/// Light and shade where the object's edge slopes (bevel), and outside it too (emboss).
+fn bevel(layer: &mut Pixmap, under: &mut Pixmap, b: &crate::model::BevelFx, scale: f64) -> bool {
+    let (w, h) = (layer.width() as i32, layer.height() as i32);
+    let size = (b.size * scale).max(1.0) as f32;
+    // A height map: the object's coverage, softened by the bevel's size.
+    let mut hm = Pixmap::new(w as u32, h as u32).unwrap();
+    for (o, p) in hm.pixels_mut().iter_mut().zip(layer.pixels()) {
+        let a = p.alpha();
+        *o = tiny_skia::PremultipliedColorU8::from_rgba(a, a, a, 255).unwrap();
+    }
+    crate::filters::gaussian_blur(&mut hm, size * 0.5);
+    let ht: Vec<f32> = hm.pixels().iter().map(|p| p.red() as f32 / 255.0).collect();
+    let at = |x: i32, y: i32| ht[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let (lx, ly) = (b.angle.to_radians().cos() as f32, -b.angle.to_radians().sin() as f32);
+    let gain = size * 1.6;
+    let mut outside = false;
+    let src: Vec<u8> = layer.pixels().iter().map(|p| p.alpha()).collect();
+    for y in 0..h {
+        for x in 0..w {
+            let gx = (at(x + 1, y) - at(x - 1, y)) * 0.5;
+            let gy = (at(x, y + 1) - at(x, y - 1)) * 0.5;
+            // Facing the light: the slope falls away from the middle towards the light.
+            let shade = (-(gx * lx + gy * ly) * gain).clamp(-1.0, 1.0) * b.depth;
+            if shade.abs() < 0.004 {
+                continue;
+            }
+            let i = (y * w + x) as usize;
+            let a = src[i] as f32 / 255.0;
+            let (c, k) = if shade > 0.0 { (b.highlight, shade) } else { (b.shadow, -shade) };
+            if a > 0.0 {
+                let p = layer.pixels()[i];
+                let un = |v: u8| v as f32 / 255.0 / a;
+                let (r, g, bl) = (un(p.red()), un(p.green()), un(p.blue()));
+                let mix = |o: f32, n: f32| o + (n - o) * k;
+                layer.pixels_mut()[i] = crate::raster::premul([mix(r, c.r), mix(g, c.g), mix(bl, c.b), a]);
+            }
+            if b.emboss && a < 1.0 {
+                // The surround rises too: light and shade outside the edge, under the object.
+                let o = k * (1.0 - a);
+                if o > 0.004 {
+                    under.pixels_mut()[i] = crate::raster::premul([c.r, c.g, c.b, o]);
+                    outside = true;
+                }
+            }
+        }
+    }
+    outside
+}
+
+/// Film grain: small light and dark specks over the object's colours.
+fn grain(layer: &mut Pixmap, amount: f32) {
+    let w = layer.width() as usize;
+    for (i, p) in layer.pixels_mut().iter_mut().enumerate() {
+        let a = p.alpha();
+        if a == 0 {
+            continue;
+        }
+        let (x, y) = ((i % w) as u32, (i / w) as u32);
+        let mut hsh = x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841);
+        hsh ^= hsh >> 13;
+        hsh = hsh.wrapping_mul(0x85eb_ca6b);
+        hsh ^= hsh >> 16;
+        let n = ((hsh & 0xFFFF) as f32 / 65535.0 - 0.5) * amount * 0.6;
+        let af = a as f32 / 255.0;
+        let un = |v: u8| (v as f32 / 255.0 / af + n).clamp(0.0, 1.0);
+        *p = crate::raster::premul([un(p.red()), un(p.green()), un(p.blue()), af]);
+    }
+}
+
+/// Draws one node (and what it holds) onto `target`, with every copy of its advanced repeat.
 pub fn render_node(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Option<&Mask>) {
     if !n.visible {
         return;
     }
+    if let Some(copies) = n.repeat_instances() {
+        for (t, op) in copies {
+            if op >= 0.999 {
+                render_node_once(ctx, n, target, xf * t, clip);
+            } else if op > 0.001 {
+                // A faded copy: the object at that opacity (its own kept).
+                let mut c = n.clone();
+                c.opacity = (c.opacity * op).clamp(0.0, 1.0);
+                render_node_once(ctx, &c, target, xf * t, clip);
+            }
+        }
+        return;
+    }
+    render_node_once(ctx, n, target, xf, clip);
+}
+
+/// Draws one node (and what it holds) once, where `xf` puts it.
+fn render_node_once(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Option<&Mask>) {
     if ctx.outline {
         draw_outline(ctx, n, target, xf, clip);
         return;
@@ -349,7 +508,11 @@ pub fn render_node(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: O
     let Some(b) = n.page_bounds() else { return };
     let ext = fx_extent(&n.effects) * avg_scale(xf);
     let dev = xf.transform_rect_bbox(b).inflate(ext + 2.0, ext + 2.0);
-    let dev = dev.intersect(Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64));
+    // Cut to the target, but with the effects' reach past its edges: a blur, a bevel or a
+    // shadow near an edge is worked out on the whole object there, so it looks the same however
+    // the view is scrolled (and a view drawn in strips shows no seams).
+    let reach = if n.effects.any() { ext + 2.0 } else { 0.0 };
+    let dev = dev.intersect(Rect::new(-reach, -reach, target.width() as f64 + reach, target.height() as f64 + reach));
     if dev.width() < 1.0 || dev.height() < 1.0 {
         return;
     }
@@ -486,7 +649,13 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             let a = xf * p.xf.a();
             let scale = avg_scale(a);
             let quality = if ctx.draft || scale >= 2.0 { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear };
-            target.draw_pixmap(0, 0, p.raster.0.as_ref().as_ref(), &PixmapPaint { quality, ..Default::default() }, skia_xf(a), clip);
+            if crate::spot::spot_plate() {
+                // A picture holds no spot ink: on a spot plate it knocks the ink out (white).
+                let white = tinted_alpha(p.raster.0.as_ref(), Rgba::WHITE, 1.0);
+                target.draw_pixmap(0, 0, white.as_ref(), &PixmapPaint { quality, ..Default::default() }, skia_xf(a), clip);
+            } else {
+                target.draw_pixmap(0, 0, p.raster.0.as_ref().as_ref(), &PixmapPaint { quality, ..Default::default() }, skia_xf(a), clip);
+            }
             for c in &n.children {
                 render_node(ctx, c, target, xf, clip);
             }
@@ -624,14 +793,46 @@ fn apply_effects(e: &Effects, layer: &mut Pixmap, scale: f64) {
     if e.gaussian_blur > 0.0 {
         crate::filters::gaussian_blur(layer, (e.gaussian_blur * scale) as f32);
     }
+    if let Some((d, ang)) = e.motion_blur {
+        if d > 0.0 {
+            motion_blur(layer, (d * scale) as f32, ang);
+        }
+    }
     if let Some(c) = e.color_overlay {
         for p in layer.pixels_mut() {
             let a = p.alpha() as f32 / 255.0;
             *p = crate::raster::premul([c.r, c.g, c.b, a]);
         }
     }
+    if let Some(g) = &e.gradient_overlay {
+        gradient_overlay(layer, g);
+    }
     let mut under = Pixmap::new(w, h).unwrap();
     let mut has_under = false;
+    if e.bevel.on {
+        has_under |= bevel(layer, &mut under, &e.bevel, scale);
+    }
+    if e.inner_glow.on {
+        // Light round the inside of the edge: the outside's coverage, softened, kept inside.
+        let s = &e.inner_glow;
+        let mut inv = Pixmap::new(w, h).unwrap();
+        for (o, p) in inv.pixels_mut().iter_mut().zip(layer.pixels()) {
+            *o = crate::raster::premul([s.color.r, s.color.g, s.color.b, 1.0 - p.alpha() as f32 / 255.0]);
+        }
+        crate::filters::gaussian_blur(&mut inv, (s.blur * scale) as f32);
+        for p in inv.pixels_mut() {
+            let a = (p.alpha() as f32 / 255.0 * 1.6).min(1.0);
+            *p = crate::raster::premul([s.color.r, s.color.g, s.color.b, a]);
+        }
+        let mask_data: Vec<u8> = layer.pixels().iter().map(|p| p.alpha()).collect();
+        if let Some(m) = Mask::from_vec(mask_data, tiny_skia::IntSize::from_wh(w, h).unwrap()) {
+            inv.apply_mask(&m);
+            layer.draw_pixmap(0, 0, inv.as_ref(), &PixmapPaint { opacity: s.opacity, ..Default::default() }, Transform::identity(), None);
+        }
+    }
+    if e.grain > 0.0 {
+        grain(layer, e.grain);
+    }
     if e.drop_shadow.on {
         let s = &e.drop_shadow;
         let mut sh = tinted_alpha(layer, s.color, s.opacity);

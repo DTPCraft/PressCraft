@@ -50,6 +50,12 @@ pub fn stroke_area(local: &BezPath, st: &StrokeStyle, scale: f32, closed: bool) 
     if closed && st.align != StrokeAlign::Center {
         stroke.width *= 2.0;
     }
+    // tiny-skia's stroker leaves the dash pattern out (only its painter applies it): the path is
+    // cut into its dashes first.
+    let sp = match stroke.dash.take() {
+        Some(d) => sp.dash(&d, scale)?,
+        None => sp,
+    };
     sp.stroke(&stroke, scale).map(|p| skia_to_bez(&p))
 }
 
@@ -418,17 +424,44 @@ fn draw_motifs(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, m: &Motif
         match m.mode {
             MotifMode::Stretch if m.image.is_none() => {
                 // One copy bent along the whole line: its length to the line's, its height across it.
+                // Long straight stretches of the motif are cut into short ones first, so they bend
+                // with the line instead of cutting across its curves.
+                let step = mw0 / 320.0;
+                // Where along the line each place of the motif goes: all of it stretched, or only
+                // its middle (its ends keep their proportions, at the motif's height).
+                let k = h / mh0;
+                let along = |x: f64| -> f64 {
+                    match m.keep_ends {
+                        Some([g0, g1]) if g1 > g0 && (g0 + (mw0 - g1)) * k < l * 0.9 => {
+                            let (head, tail) = (g0 * k, (mw0 - g1) * k);
+                            if x <= g0 {
+                                x * k
+                            } else if x >= g1 {
+                                l - (mw0 - x) * k
+                            } else {
+                                head + (x - g0) / (g1 - g0) * (l - head - tail)
+                            }
+                        }
+                        _ => x / mw0 * l,
+                    }
+                };
                 for s in &m.shapes {
                     let mut b = BezPath::new();
                     for tr in Track::of(&s.path.to_bez(), mw0 / 600.0) {
-                        for (k, q) in tr.pts.iter().enumerate() {
-                            let (p, d) = t.point(q.x / mw0 * l);
-                            let nrm = Vec2::new(-d.y, d.x);
-                            let r = p + nrm * ((q.y - mh0 / 2.0) * h / mh0);
-                            if k == 0 {
-                                b.move_to(r);
-                            } else {
-                                b.line_to(r);
+                        let mut started = false;
+                        for (k, q1) in tr.pts.iter().enumerate() {
+                            let n = if k == 0 { 1 } else { ((q1.x - tr.pts[k - 1].x).abs().max((q1.y - tr.pts[k - 1].y).abs() * 0.25) / step).ceil().clamp(1.0, 4000.0) as usize };
+                            for j in 1..=n {
+                                let q = if k == 0 { *q1 } else { tr.pts[k - 1].lerp(*q1, j as f64 / n as f64) };
+                                let (p, d) = t.point(along(q.x));
+                                let nrm = Vec2::new(-d.y, d.x);
+                                let r = p + nrm * ((q.y - mh0 / 2.0) * h / mh0);
+                                if started {
+                                    b.line_to(r);
+                                } else {
+                                    b.move_to(r);
+                                    started = true;
+                                }
                             }
                         }
                         b.close_path();

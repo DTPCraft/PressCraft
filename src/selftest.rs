@@ -37,11 +37,20 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
     };
     // PRESSCRAFT_TEST=flyout holds the Shape button down until its flyout opens; =modes opens the
     // modes bar's popover. Any other value runs the drawing session below.
+    // PRESSCRAFT_HOVER=x,y: the pointer rests there from frame 150 (hover previews, tooltips).
+    if let Some((x, y)) = std::env::var("PRESSCRAFT_HOVER").ok().and_then(|s| {
+        let (a, b) = s.split_once(',')?;
+        Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+    }) {
+        if frame >= 150 && frame % 5 == 0 {
+            ev.push(Event::PointerMoved(p(x, y)));
+        }
+    }
     match std::env::var("PRESSCRAFT_TEST").as_deref() {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips") => return,
         // =flyoutall opens it on «Todas» (app.rs sets the filter first).
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
@@ -566,6 +575,54 @@ pub fn run() -> bool {
         let defaults = older.map(|o| o.library.brushes.is_empty() && o.look == GuideLook::default() && o.pages[0].origin.is_none()).unwrap_or(false);
         check("biblioteca de contornos, guías y punto cero del documento (y archivos anteriores)", kept && defaults, &mut r);
     }
+    // Advanced repeat: live copies round a centre, in a grid, mirrored and in a line; drawn,
+    // picked on any copy, saved, and expanded into objects.
+    {
+        let mut d = tab.doc.clone();
+        let page = &mut d.pages[0];
+        page.layers = vec![Node::new(9200, "Capa", Kind::Group)];
+        page.bg = Some(Rgba::WHITE);
+        let mut n = Node::new(9201, "Pétalo", Kind::Shape(ShapeData { geom: Geom::Rect { w: 20.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::BLACK), stroke: StrokeStyle::default(), xf: Xf::translate(190.0, 20.0), frame: false }));
+        let b = n.repeat_box().unwrap_or_default();
+        let c0 = b.center();
+        let mut rep = Repeat::new(RepeatKind::Radial, b);
+        rep.count = 6;
+        rep.center = [0.0, 80.0];
+        n.repeat = Some(rep.clone());
+        let copies = n.repeat_instances().unwrap_or_default();
+        // The copy halfway round sits 160 pt under the object.
+        let opp = copies.get(3).map(|(t, _)| *t * c0).unwrap_or(c0);
+        let radial = copies.len() == 6 && (opp.y - (c0.y + 160.0)).abs() < 1e-6 && (opp.x - c0.x).abs() < 1e-6;
+        let picked = crate::tools::node_hit(&n, opp, 1.0) && !crate::tools::node_hit(&n, c0 + kurbo::Vec2::new(0.0, 80.0), 1.0);
+        let mut g = rep.clone();
+        g.kind = RepeatKind::Grid;
+        g.cols = 3;
+        g.rows = 2;
+        let grid = g.instances(b).len() == 6;
+        let mut m = rep.clone();
+        m.kind = RepeatKind::Mirror;
+        m.axis_angle = 90.0;
+        m.axis_offset = 10.0;
+        let mi = m.instances(b);
+        let mirrored = mi.len() == 2 && ((mi[1].0 * kurbo::Point::new(b.x0, c0.y)).x - (2.0 * (b.x1 + 10.0) - b.x0)).abs() < 1e-6;
+        page.layers[0].children.push(n.clone());
+        let layouts = std::collections::HashMap::new();
+        let ctx = crate::render::Ctx { doc: &d, fonts: &fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+        let pm = crate::render::render_page_image(&ctx, &d.pages[0], 1.0, false);
+        let dark = |p: kurbo::Point| pm.as_ref().and_then(|x| x.pixel(p.x as u32, p.y as u32)).map(|c| c.red() < 60).unwrap_or(false);
+        let drawn = dark(c0) && dark(opp) && !dark(c0 + kurbo::Vec2::new(0.0, 80.0));
+        let saved = serde_json::to_string(&d).ok().and_then(|s| serde_json::from_str::<Document>(&s).ok()).is_some_and(|back| back.pages[0].layers[0].children[0].repeat == Some(rep.clone()));
+        let mut lin = n.clone();
+        lin.repeat = Some(Repeat { kind: RepeatKind::Linear, count: 4, fade: 0.6, ..rep.clone() });
+        let mut next = 50_000;
+        let parts = crate::repeat::expand(&lin, &mut next);
+        let expanded = parts.len() == 4 && parts.iter().all(|p| p.repeat.is_none()) && (parts[3].opacity - 0.4).abs() < 1e-4 && parts[1].id != lin.id && next > 50_000;
+        check(
+            &format!("repetición avanzada: radial, cuadrícula, simetría y lineal; se dibuja, se elige en una copia, se guarda y se expande (radial {radial}, elegir {picked}, cuadrícula {grid}, simetría {mirrored}, dibujo {drawn}, guardar {saved}, expandir {expanded})"),
+            radial && picked && grid && mirrored && drawn && saved && expanded,
+            &mut r,
+        );
+    }
     // Appearance: a fill and a stroke added over a rectangle's own are drawn (the stroke out to
     // its outer edge, the box grows with it) and saved; the palettes list effects newest first.
     {
@@ -632,24 +689,64 @@ pub fn run() -> bool {
         t.delete_col(0);
         t.set_cell(0, 0, "Total");
         check("tabla: filas, columnas y celdas", t.rows == 4 && t.cols == 1 && t.cells.len() == 4 && t.cell(0, 0) == "Total", &mut r);
-        let mut doc = crate::sample::sample_document();
-        let a_id = doc.new_id();
-        let b_id = doc.new_id();
-        let c_id = doc.new_id();
-        let rect = |id: u64, x: f64| Node::new(id, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 40.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(x, 10.0), frame: false }));
-        let conn = Node::new(c_id, "C", Kind::Shape(ShapeData { geom: Geom::Connector(ConnectorData { style: ConnStyle::Elbow, a: [0.0, 0.0], b: [1.0, 1.0], from: Some(a_id), to: Some(b_id) }), fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 1.0), xf: Xf::default(), frame: false }));
-        if let Some(l) = doc.pages[0].layers.first_mut() {
-            l.children.extend([rect(a_id, 10.0), rect(b_id, 200.0), conn]);
-        }
-        doc.update_connectors();
-        let ends = |d: &Document| d.get(c_id).and_then(|n| if let Kind::Shape(ShapeData { geom: Geom::Connector(c), .. }) = &n.kind { Some((c.a, c.b)) } else { None });
-        let e1 = ends(&doc);
-        if let Some(Node { kind: Kind::Shape(s), .. }) = doc.get_mut(b_id) {
-            s.xf = Xf::translate(200.0, 150.0);
-        }
-        doc.update_connectors();
-        let e2 = ends(&doc);
-        check("conector: se pega a los objetos y los sigue", e1.map(|(a, b)| (a[0] - 50.0).abs() < 0.5 && (b[0] - 200.0).abs() < 0.5).unwrap_or(false) && e2.map(|(_, b)| b[1] > 140.0).unwrap_or(false), &mut r);
+        // An older document's connector line (the tool is gone) opens as an ordinary line.
+        let mut v = serde_json::json!({ "geom": { "Connector": { "style": "Elbow", "a": [0.0, 0.0], "b": [100.0, 40.0], "from": null, "to": null } } });
+        crate::fileio::upgrade_legacy(&mut v);
+        let line = v.get("geom").cloned().and_then(|g| serde_json::from_value::<Geom>(g).ok());
+        let ok = matches!(&line, Some(Geom::Path(p)) if p.subs.first().is_some_and(|s| s.nodes.len() == 4));
+        check("documentos antiguos: un conector se abre como línea", ok, &mut r);
+    }
+    // Spot inks: a plate of their own (Salida ▸ Tintas planas) where they print and the process
+    // plates leave them out; lineatures under 30 lpp; an edited spot swatch takes its objects along.
+    {
+        let mut sp = DocTab::new(crate::sample::sample_document(), None);
+        let ink = Rgba::hex(0x00A86B);
+        sp.doc.swatches.push(Swatch { name: "Verde de marca".into(), color: ink, cmyk: true, spot: true });
+        let rect = Node::new(9101, "Tinta", Kind::Shape(ShapeData { geom: Geom::Rect { w: 200.0, h: 120.0, r: 0.0, rc: None }, fill: Paint::Solid(ink), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
+        // A clean first page: a process-blue box under the spot ink's box.
+        let blue = Node::new(9102, "Azul", Kind::Shape(ShapeData { geom: Geom::Rect { w: 400.0, h: 300.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::rgb(0, 90, 200)), stroke: StrokeStyle::default(), xf: Xf::translate(60.0, 60.0), frame: false }));
+        let mut layer = Node::new(9100, "Capa", Kind::Group);
+        layer.children = vec![blue, rect];
+        sp.doc.pages[0].layers = vec![layer];
+        sp.doc.pages[0].bg = Some(Rgba::WHITE);
+        sp.page = 0;
+        sp.touch();
+        let mut ps = crate::print::PrintState::new(&sp);
+        ps.range = 1;
+        ps.color = 3;
+        let sheets = crate::print::compose(&fonts, &sp, &ps, 18.0);
+        let named = |s: &str| sheets.iter().find(|x| x.3.ends_with(s)).map(|x| x.2.clone());
+        // Points of the page on the sheet (18 ppp): the spot ink's box, and the blue box alone.
+        let pl = crate::print::plan(&sp, &ps);
+        let trim = pl.sheets.first().and_then(|s| s.cells.first()).map(|c| c.trim).unwrap_or_default();
+        let px = |x: f64, y: f64| (((trim.x0 + x * pl.s) * 0.25) as u32, ((trim.y0 + y * pl.s) * 0.25) as u32);
+        let at = |pm: &Option<tiny_skia::Pixmap>, (x, y): (u32, u32)| pm.as_ref().and_then(|p| p.pixel(x, y)).map(|c| c.red()).unwrap_or(0);
+        let (spot_plate, cyan) = (named("Verde de marca"), named("Cian"));
+        let (on, off) = (px(200.0, 160.0), px(80.0, 80.0));
+        let (ink_on, ink_off, cyan_on, cyan_off) = (at(&spot_plate, on), at(&spot_plate, off), at(&cyan, on), at(&cyan, off));
+        check(
+            &format!("tintas planas: una plancha más con su nombre ({} hojas) donde solo ella imprime y se reserva en las demás (tinta {ink_on}/{ink_off}, cian {cyan_on}/{cyan_off})", sheets.len()),
+            ps.spots.len() == 1 && sheets.len() == 5 && ink_on < 60 && ink_off > 200 && cyan_on > 200 && cyan_off < 120,
+            &mut r,
+        );
+        ps.color = 2;
+        let process = crate::print::compose(&fonts, &sp, &ps, 18.0);
+        check("tintas planas: con «Proceso» van en CMYK, sin plancha propia", process.len() == 4, &mut r);
+        ps.color = 3;
+        ps.halftone = true;
+        ps.lpis = [12.0, 10.0, 8.0, 6.0];
+        ps.spots[0].lpi = 4.0;
+        let coarse = crate::print::compose(&fonts, &sp, &ps, 72.0);
+        let issues = crate::print::issues(&sp, &ps);
+        check(
+            "tramas: lineaturas por debajo de 30 lpp, una para cada tinta",
+            coarse.len() == 5 && (ps.ink_screen(4).0 - 4.0).abs() < 1e-9 && (ps.ink_screen(0).0 - 12.0).abs() < 1e-9 && issues.iter().all(|i| !i.contains("la trama se simula")),
+            &mut r,
+        );
+        let new_ink = Rgba::hex(0x2B9348);
+        let n = crate::spot::recolor(&mut sp.doc, ink, new_ink);
+        let followed = sp.doc.get(9101).is_some_and(|n| matches!(&n.kind, Kind::Shape(s) if s.fill == Paint::Solid(new_ink)));
+        check("tintas planas: al cambiar su color, los objetos la siguen", n >= 1 && followed, &mut r);
     }
     // Printing: booklet imposition and CMYK separations.
     {
@@ -1185,6 +1282,13 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
         let wide_ok = fl.and_then(|f| f.lines.iter().find(|x| x.para == 2)).map(|x| ((x.carets.last().copied().unwrap_or(0.0) - x.carets[0]) - 2.0 * normal_w).abs() < 0.5).unwrap_or(false);
         let roman = crate::compose::list_number(4, NumStyle::UpperRoman) == "IV" && crate::compose::list_number(28, NumStyle::LowerAlpha) == "ab";
         check(&format!("composición: sílabas en español, párrafo justificado parejo, tabulación a la derecha, escala horizontal, listas romanas ({} líneas; parejo {even}, sílabas {hyphenated}, tab {tab_ok}, ancho {wide_ok}, romanas {roman}; fines {:?})", lines.len(), lines.iter().map(|x| (x.end, x.carets.last().copied().unwrap_or(0.0).round())).collect::<Vec<_>>()), even && hyphenated && tab_ok && wide_ok && roman, r);
+    }
+    // Keys off Apple systems: Control for Command, Alt for Option, the Mac's Control on Alt.
+    {
+        let k = |s: &str| crate::keys::label_for(s, false);
+        let labels = k("Alt+Shift+Cmd+W") == "Ctrl+Alt+Mayús+W" && k("Ctrl+1") == "Alt+1" && k("Ctrl+Cmd+=") == "Ctrl+Alt+Mayús+=" && k("Cmd+C") == "Ctrl+C" && crate::keys::label_for("Alt+Shift+Cmd+W", true) == "⌥⇧⌘W";
+        let texts = crate::keys::os_for("Exportar (⌥⇧⌘W)") == "Exportar (Ctrl+Alt+Mayús+W)" && crate::keys::os_for("Clic acerca, con ⌥ aleja") == "Clic acerca, con Alt aleja" && crate::keys::os_for("⌥ clic para alejar") == "Alt+clic para alejar" && crate::keys::os_for("Modo Draw (⌃1)") == "Modo Draw (Alt+1)" && crate::keys::os_for("Ajustes (⌘,)") == "Ajustes (Ctrl+,)";
+        check(&format!("teclas fuera de Apple: Ctrl por ⌘ y Alt por ⌥ en atajos y ayudas ({} · {})", k("Alt+Shift+Cmd+W"), crate::keys::os_for("⌥ clic para alejar")), labels && texts, r);
     }
     // Text on a path: on a circle the letters stand outside it (each at its radius, turned
     // along it), flipped they run inside; points go onto the path and back; a click on the

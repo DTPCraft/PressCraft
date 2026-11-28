@@ -136,7 +136,7 @@ impl App {
                 let edge = (4.0 / tab.zoom / scale).max(s.stroke.width / 2.0);
                 let near = bez.segments().any(|seg| kurbo::ParamCurveNearest::nearest(&seg, local, 0.01).distance_sq <= edge * edge);
                 let inside = bez.winding(local) != 0;
-                if alt || !inside || near || matches!(s.geom, Geom::Connector(_)) {
+                if alt || !inside || near {
                     Part::Stroke
                 } else {
                     Part::Fill

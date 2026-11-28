@@ -82,7 +82,7 @@ pub fn box_image(p: &Paint, local: &BezPath, bbox: Rect, k: f64) -> Pixmap {
 }
 
 fn premul(c: Rgba) -> PremultipliedColorU8 {
-    let c = crate::colormgmt::exposed(c);
+    let c = crate::colormgmt::exposed(crate::spot::filter(c));
     let a = c.a.clamp(0.0, 1.0);
     let ch = |v: f32| ((v.clamp(0.0, 1.0) * a) * 255.0 + 0.5) as u8;
     PremultipliedColorU8::from_rgba(ch(c.r), ch(c.g), ch(c.b), (a * 255.0 + 0.5) as u8).unwrap_or(PremultipliedColorU8::TRANSPARENT)
@@ -405,6 +405,115 @@ pub fn pattern_tile(pf: &PatternFill, k: f64) -> Pixmap {
             pb.cubic_to(cx + l * 0.2, cy + w * 2.2, cx - l * 0.6, cy + w * 1.4, cx - l, cy + l * 0.5);
             pb.close();
         }
+        PatternKind::Chevron => {
+            // Two bands of «V» across the tile.
+            for y in [0.0, s / 2.0] {
+                let t = s * 0.18;
+                pb.move_to(0.0, y + s * 0.25);
+                pb.line_to(s / 2.0, y);
+                pb.line_to(s, y + s * 0.25);
+                pb.line_to(s, y + s * 0.25 + t);
+                pb.line_to(s / 2.0, y + t);
+                pb.line_to(0.0, y + s * 0.25 + t);
+                pb.close();
+            }
+        }
+        PatternKind::Polka => {
+            pb.push_circle(s * 0.25, s * 0.25, s * 0.14);
+            pb.push_circle(s * 0.75, s * 0.75, s * 0.14);
+        }
+        PatternKind::Cubes => {
+            // Tumbling blocks: each cube's top lit, its two sides in the motif's colour and half of it.
+            let (cx, h) = (s / 2.0, s / 2.0);
+            let mut left = tiny_skia::PathBuilder::new();
+            left.move_to(0.0, h * 0.5);
+            left.line_to(cx, h);
+            left.line_to(cx, s);
+            left.line_to(0.0, s - h * 0.5);
+            left.close();
+            if let Some(p) = left.finish() {
+                pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            let mut half = paint.clone();
+            half.set_color(skia_color(pf.fg.lerp(pf.bg, 0.5)));
+            let mut right = tiny_skia::PathBuilder::new();
+            right.move_to(cx, h);
+            right.line_to(s, h * 0.5);
+            right.line_to(s, s - h * 0.5);
+            right.line_to(cx, s);
+            right.close();
+            if let Some(p) = right.finish() {
+                pm.fill_path(&p, &half, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        PatternKind::GreekKey => {
+            // A meander line through the tile.
+            let mut st = tiny_skia::PathBuilder::new();
+            let q = s / 4.0;
+            st.move_to(0.0, q * 3.0);
+            st.line_to(q * 3.0, q * 3.0);
+            st.line_to(q * 3.0, q);
+            st.line_to(q, q);
+            st.line_to(q, q * 2.0);
+            st.line_to(q * 2.0, q * 2.0);
+            st.move_to(q * 3.0, q * 3.0);
+            st.line_to(s, q * 3.0);
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w * 1.2, line_join: tiny_skia::LineJoin::Miter, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Tiles => {
+            // Roof tiles: rounded bottoms, rows shifted by half.
+            let mut st = tiny_skia::PathBuilder::new();
+            for (cx, cy) in [(s * 0.25, s * 0.5), (s * 0.75, s * 0.5), (0.0, s), (s * 0.5, s), (s, s)] {
+                st.move_to(cx - s * 0.25, cy - s * 0.5);
+                st.line_to(cx - s * 0.25, cy - s * 0.25);
+                st.cubic_to(cx - s * 0.25, cy + s * 0.02, cx + s * 0.25, cy + s * 0.02, cx + s * 0.25, cy - s * 0.25);
+                st.line_to(cx + s * 0.25, cy - s * 0.5);
+            }
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Flowers => {
+            // Five round petals round a heart.
+            let (cx, cy, r) = (s / 2.0, s / 2.0, s * 0.13);
+            for i in 0..5 {
+                let t = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0;
+                pb.push_circle(cx + t.cos() * r * 1.35, cy + t.sin() * r * 1.35, r);
+            }
+            if let Some(p) = pb.finish() {
+                pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            pb = tiny_skia::PathBuilder::new();
+            let mut heart = paint.clone();
+            heart.set_color(skia_color(pf.bg));
+            let mut c = tiny_skia::PathBuilder::new();
+            c.push_circle(cx, cy, r * 0.55);
+            if let Some(p) = c.finish() {
+                pm.fill_path(&p, &heart, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+        PatternKind::Rings => {
+            // Rings linked across the tile's edges.
+            let mut st = tiny_skia::PathBuilder::new();
+            for (cx, cy) in [(0.0, 0.0), (s, 0.0), (0.0, s), (s, s), (s / 2.0, s / 2.0)] {
+                st.push_circle(cx, cy, s * 0.36);
+            }
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Clover => {
+            // Four round leaves round the middle (quatrefoils).
+            let (cx, cy, r) = (s / 2.0, s / 2.0, s * 0.15);
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                pb.push_circle(cx + dx * r, cy + dy * r, r);
+            }
+        }
     }
     if let Some(p) = pb.finish() {
         pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
@@ -524,6 +633,45 @@ pub fn texture_value(t: &TextureFill, x: f64, y: f64) -> f32 {
                 0.85 + noise(u * 30.0, v * 30.0, t.seed) * 0.1
             }
         }
+        TextureKind::Stone => {
+            // Rounded stones with dark joints between them.
+            let (d1, d2) = cells(u * 2.2, v * 2.2, t.seed);
+            let joint = ((d2 - d1) * 5.0).min(1.0) as f32;
+            (joint * (0.55 + fbm(u * 6.0, v * 6.0, t.seed, 4) * 0.45)).clamp(0.0, 1.0)
+        }
+        TextureKind::Denim => {
+            // A diagonal twill with white flecks.
+            let twill = (((u + v) * 40.0).sin() * 0.5 + 0.5) as f32;
+            let fleck = noise(u * 60.0, v * 6.0, t.seed ^ 13);
+            (twill * 0.55 + fleck * 0.35 + fbm(u * 3.0, v * 3.0, t.seed, 3) * 0.1).clamp(0.0, 1.0)
+        }
+        TextureKind::Foam => {
+            // Bubbles: bright rims round dark middles.
+            let (d1, _) = cells(u * 4.0, v * 4.0, t.seed);
+            let rim = 1.0 - ((d1 - 0.42).abs() * 9.0).min(1.0);
+            (rim as f32 * 0.8 + fbm(u * 8.0, v * 8.0, t.seed, 2) * 0.2).clamp(0.0, 1.0)
+        }
+        TextureKind::Smoke => {
+            let warp = fbm(u, v, t.seed ^ 3, 4) as f64 * 2.0;
+            let n = turbulence(u + warp, v * 0.6 + warp, t.seed, 6);
+            (n * n * 1.6).clamp(0.0, 1.0)
+        }
+        TextureKind::Gravel => {
+            let (d1, _) = cells(u * 7.0, v * 7.0, t.seed);
+            let shade = hash((u * 7.0).floor() as i32, (v * 7.0).floor() as i32, t.seed ^ 91);
+            if d1 < 0.4 {
+                shade * 0.7 + 0.3
+            } else {
+                0.12
+            }
+        }
+        TextureKind::Caustics => {
+            // The bright web light makes at the bottom of a pool.
+            let warp = fbm(u * 0.8, v * 0.8, t.seed ^ 7, 3) as f64 * 1.5;
+            let (d1, d2) = cells(u * 2.0 + warp, v * 2.0 + warp, t.seed);
+            let line = 1.0 - ((d2 - d1) * 7.0).min(1.0);
+            (line * line) as f32
+        }
     }
 }
 
@@ -611,6 +759,47 @@ pub fn proc_value(p: &ProcFill, x: f64, y: f64) -> f32 {
         ProcKind::Bark => {
             let n = fbm(u * 6.0, v * 0.6, seed, oct);
             (1.0 - ((n - 0.5).abs() * 4.0).min(1.0)) * 0.8 + fbm(u * 20.0, v * 20.0, seed, 2) * 0.2
+        }
+        ProcKind::Ridged => {
+            // Ridged multifractal: sharp crests where the noise folds.
+            let (mut sum, mut amp, mut freq, mut norm) = (0.0f32, 0.5f32, 1.0f64, 0.0f32);
+            for o in 0..oct {
+                let r = 1.0 - (noise(u * freq, v * freq, seed.wrapping_add(o * 77)) * 2.0 - 1.0).abs();
+                sum += r * r * amp;
+                norm += amp;
+                amp *= 0.5;
+                freq *= 2.0;
+            }
+            sum / norm.max(1e-6)
+        }
+        ProcKind::Swirl => {
+            let (r, a) = ((u * u + v * v).sqrt(), v.atan2(u));
+            let tw = a + r * 2.5;
+            let (su, sv) = (r * tw.cos(), r * tw.sin());
+            fbm(su * 2.0, sv * 2.0, seed, oct)
+        }
+        ProcKind::Interference => {
+            // Two sets of rings crossing (a moiré).
+            let r1 = ((u - 0.6).powi(2) + v * v).sqrt();
+            let r2 = ((u + 0.6).powi(2) + v * v).sqrt();
+            ((((r1 * TAU * 3.0).sin() + (r2 * TAU * 3.0).sin()) / 4.0 + 0.5) as f32 * 0.9 + fbm(u, v, seed, oct.min(3)) * 0.1).clamp(0.0, 1.0)
+        }
+        ProcKind::Lava => {
+            let warp = fbm(u * 0.7, v * 0.7, seed ^ 5, oct) as f64 * 3.0;
+            let (d1, d2) = cells(u * 1.5 + warp, v * 1.5 + warp, seed);
+            let crack = 1.0 - ((d2 - d1) * 6.0).min(1.0);
+            (crack as f32 * 0.85 + fbm(u * 3.0, v * 3.0, seed, 3) * 0.15).clamp(0.0, 1.0)
+        }
+        ProcKind::Flames => {
+            // Tongues rising: noise stretched upwards, fading towards the top.
+            let n = turbulence(u * 1.2, v * 0.45 + fbm(u, v, seed ^ 9, 2) as f64 * 0.6, seed, oct);
+            let rise = (0.5 + v * 0.35).clamp(0.0, 1.0) as f32;
+            (n * 1.5 * rise).clamp(0.0, 1.0)
+        }
+        ProcKind::Veins => {
+            let n = fbm(u * 1.5, v * 1.5, seed, oct) as f64;
+            let w = ((n * 18.0).sin().abs()).powf(0.15);
+            (1.0 - w) as f32
         }
     };
     (((raw - 0.5) as f64 * p.contrast.clamp(0.0, 3.0) + 0.5).clamp(0.0, 1.0)) as f32
@@ -717,6 +906,30 @@ fn dot(pb: &mut tiny_skia::PathBuilder, shape: DotShape, c: kurbo::Point, r: f64
                     let x = 16.0 * t.sin().powi(3);
                     let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
                     (x / 17.0 * s, y / 17.0 * s)
+                })
+                .collect();
+            poly(pb, &pts);
+        }
+        DotShape::Triangle => poly(pb, &[(0.0, -r), (r * 0.87, r * 0.5), (-r * 0.87, r * 0.5)]),
+        DotShape::Hexagon => {
+            let pts: Vec<(f32, f32)> = (0..6).map(|i| (i as f32 * std::f32::consts::TAU / 6.0)).map(|t| (r * t.cos(), r * t.sin())).collect();
+            poly(pb, &pts);
+        }
+        DotShape::Cross => {
+            let w = r * 0.32;
+            poly(pb, &[(-w, -r), (w, -r), (w, -w), (r, -w), (r, w), (w, w), (w, r), (-w, r), (-w, w), (-r, w), (-r, -w), (-w, -w)]);
+        }
+        DotShape::Ellipse => {
+            let pts: Vec<(f32, f32)> = (0..20).map(|i| i as f32 / 20.0 * std::f32::consts::TAU).map(|t| (r * t.cos(), r * 0.55 * t.sin())).collect();
+            poly(pb, &pts);
+        }
+        DotShape::Drop => {
+            // A drop: round below, pointed above.
+            let pts: Vec<(f32, f32)> = (0..20)
+                .map(|i| {
+                    let t = i as f32 / 20.0 * std::f32::consts::TAU;
+                    let k = (1.0 - t.cos()) / 2.0;
+                    (r * 0.75 * t.sin() * k.sqrt(), -r * t.cos())
                 })
                 .collect();
             poly(pb, &pts);

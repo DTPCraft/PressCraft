@@ -265,10 +265,79 @@ impl App {
         let key = ui.id().with(("fx-order", id));
         let down = ui.input(|i| i.pointer.any_down());
         let kept: Option<Vec<u8>> = if down { ui.data(|d| d.get_temp(key)) } else { None };
-        let keys = kept.unwrap_or_else(|| fx.listed(&[0, 1, 2, 3, 4, 5], opacity, &vfx));
+        let keys = kept.unwrap_or_else(|| fx.listed(&[0, 1, 2, 6, 7, 3, 4, 8, 5, 9, 13], opacity, &vfx));
         ui.data_mut(|d| d.insert_temp(key, keys.clone()));
+        let title = |t: &str| RichText::new(t.to_string()).font(crate::theme::semibold(12.5));
         for k in keys {
             match k {
+                6 => {
+                    let s = &mut fx.inner_glow;
+                    ui.checkbox(&mut s.on, title("Resplandor interior"));
+                    if s.on {
+                        ui.horizontal(|ui| {
+                            crate::colorui::edit(ui, &mut s.color);
+                            let mut o = s.opacity * 100.0;
+                            if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                                s.opacity = o / 100.0;
+                            }
+                        });
+                        crate::theme::slider64(ui, "Tamaño", &mut s.blur, 0.5..=100.0, " pt");
+                    }
+                }
+                7 => {
+                    let b = &mut fx.bevel;
+                    ui.checkbox(&mut b.on, title("Bisel y relieve"));
+                    if b.on {
+                        crate::theme::segmented(ui, &pal, &mut b.emboss, &[(false, "Bisel interior"), (true, "Relieve")], ui.available_width());
+                        crate::theme::slider64(ui, "Tamaño", &mut b.size, 0.5..=60.0, " pt");
+                        crate::theme::slider64(ui, "Ángulo de la luz", &mut b.angle, -180.0..=180.0, "°");
+                        let mut d = b.depth * 100.0;
+                        if crate::theme::pslider(ui, "Intensidad", &mut d, 0.0..=100.0, " %", 0, false).changed() {
+                            b.depth = d / 100.0;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Luz").size(11.5));
+                            crate::colorui::edit(ui, &mut b.highlight);
+                            ui.label(RichText::new("Sombra").size(11.5));
+                            crate::colorui::edit(ui, &mut b.shadow);
+                        });
+                    }
+                }
+                8 => {
+                    let mut on = fx.gradient_overlay.is_some();
+                    if ui.checkbox(&mut on, title("Superposición de degradado")).changed() {
+                        fx.gradient_overlay = on.then(|| GradientOverlay { colors: Gradient::linear(Rgba::hex(0xFF9F0A), Rgba::hex(0x7A3FE0)), angle: 0.0, opacity: 0.8 });
+                    }
+                    if let Some(g) = &mut fx.gradient_overlay {
+                        ui.horizontal(|ui| {
+                            let n = g.colors.stops.len();
+                            for i in 0..n {
+                                crate::colorui::edit_or_none(ui, &mut g.colors.stops[i].1);
+                            }
+                        });
+                        crate::theme::slider64(ui, "Ángulo", &mut g.angle, -180.0..=180.0, "°");
+                        let mut o = g.opacity * 100.0;
+                        if crate::theme::pslider(ui, "Opacidad", &mut o, 0.0..=100.0, " %", 0, false).changed() {
+                            g.opacity = o / 100.0;
+                        }
+                    }
+                }
+                9 => {
+                    let mut on = fx.motion_blur.is_some();
+                    if ui.checkbox(&mut on, title("Desenfoque de movimiento")).changed() {
+                        fx.motion_blur = on.then_some((12.0, 0.0));
+                    }
+                    if let Some((d, a)) = &mut fx.motion_blur {
+                        crate::theme::slider64(ui, "Distancia", d, 0.0..=200.0, " pt");
+                        crate::theme::slider64(ui, "Ángulo", a, -180.0..=180.0, "°");
+                    }
+                }
+                13 => {
+                    let mut g = fx.grain * 100.0;
+                    if crate::theme::pslider(ui, "Grano", &mut g, 0.0..=100.0, " %", 0, false).on_hover_text("Motas claras y oscuras, como el grano de una película").changed() {
+                        fx.grain = g / 100.0;
+                    }
+                }
                 0..=2 => {
                     let (name, s) = match k {
                         0 => ("Sombra paralela", &mut fx.drop_shadow),
@@ -378,6 +447,8 @@ impl App {
                 }
             }
         });
+        // Live copies of the object: radial, grid, mirror or linear.
+        self.repeat_section(ui);
     }
 
     pub(crate) fn panel_align(&mut self, ui: &mut egui::Ui) {
@@ -688,7 +759,7 @@ impl App {
                 2 => cf.underline,
                 _ => cf.strike,
             };
-            if icon_button(ui, &pal, icon, 26.0, on, tip).clicked() {
+            if icon_button(ui, &pal, icon, 26.0, on, &crate::keys::os(tip)).clicked() {
                 let ctx = ui.ctx().clone();
                 self.action([Action::Bold, Action::Italic, Action::Underline, Action::Strike][k].clone(), &ctx);
             }
@@ -795,7 +866,11 @@ impl App {
             if let Some(ch) = chars.get(i) {
                 let cr = Rect::from_min_size(egui::pos2(r.left() + c as f32 * cell, r.top() + rr as f32 * cell), Vec2::splat(cell));
                 ui.painter().rect_stroke(cr, CornerRadius::same(4), egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
-                resp.clone().on_hover_text(format!("U+{:04X}", *ch as u32));
+                // The glyph under the pointer, large, at once (FontCraft's preview): beside the
+                // palette, with the font's lines.
+                if !resp.is_pointer_button_down_on() {
+                    self.glyph_hover_preview(ui, *ch, cr);
+                }
                 if resp.clicked() {
                     if self.tab().map(|t| t.text.is_some()).unwrap_or(false) {
                         self.type_text(&ch.to_string());
@@ -810,6 +885,80 @@ impl App {
             }
         }
         let _ = Color32::WHITE;
+    }
+
+    /// The glyph `ch` of the palette's font at 150 points with its lines (ascender, cap height,
+    /// x-height, baseline, descender) and its code, in a card beside the palette (left of it),
+    /// level with the cell `cell`. Drawn in its own layer, on top, not taking the pointer.
+    fn glyph_hover_preview(&mut self, ui: &egui::Ui, ch: char, cell: Rect) {
+        let pal = self.pal;
+        let Some(font) = self.fonts.face(&self.glyph_family, "Regular") else { return };
+        let side = 190.0f32;
+        let ctx = ui.ctx().clone();
+        let ppp = ctx.pixels_per_point();
+        // The picture, made once per glyph (kept while the pointer stays on it).
+        let key = egui::Id::new(("glyph-hover", self.glyph_family.clone(), ch as u32, pal.dark));
+        let tex: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(key));
+        let em = side * 0.58;
+        let base = side * 0.70;
+        let tex = tex.or_else(|| {
+            let px = (side * ppp).ceil() as u32;
+            let mut pm = tiny_skia::Pixmap::new(px, px)?;
+            let gs = font.shape(&ch.to_string());
+            let g = gs.first()?;
+            let path = font.glyph_path(g.gid)?;
+            let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+            paint.set_color(tiny_skia::Color::WHITE);
+            let x = (side - g.adv as f32 * em) / 2.0;
+            let t = tiny_skia::Transform::from_row(em * ppp, 0.0, 0.0, em * ppp, x * ppp, base * ppp);
+            pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
+            let img = egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], pm.data());
+            let tex = ctx.load_texture(format!("glyph-hover-{}", ch as u32), img, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+            Some(tex)
+        });
+        let Some(tex) = tex else { return };
+        let pad = 12.0f32;
+        let outer = Vec2::new(side + 2.0 * pad, side + 2.0 * pad + 38.0);
+        let panel = ui.max_rect();
+        let screen = ctx.content_rect();
+        // Beside the palette on the side with room (over the Lienzo, never over the panels).
+        let right = panel.right() + 18.0 + outer.x <= screen.right() && panel.center().x < screen.center().x;
+        let x = if right { panel.right() + 18.0 } else { panel.left() - outer.x - 18.0 };
+        let pos = egui::pos2(x, (cell.center().y - outer.y / 2.0).clamp(screen.top() + 4.0, screen.bottom() - outer.y - 4.0));
+        let (cap, xh, asc, desc) = (font.cap as f32, font.xheight as f32, font.ascent as f32, font.descent as f32);
+        let family = self.glyph_family.clone();
+        egui::Area::new(egui::Id::new("glyph-hover-preview")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(pal.card)
+                .stroke(egui::Stroke::new(1.0, pal.line))
+                .corner_radius(12)
+                .inner_margin(pad)
+                .shadow(ui.style().visuals.popup_shadow)
+                .show(ui, |ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+                    let p = ui.painter();
+                    // The font's lines, faint, with their names.
+                    for (y_em, name) in [(asc, "Ascendente"), (cap, "Mayúsculas"), (xh, "Altura x"), (0.0, "Línea base"), (-desc, "Descendente")] {
+                        let y = r.top() + base - y_em * em;
+                        if y < r.top() || y > r.bottom() {
+                            continue;
+                        }
+                        let strong = y_em == 0.0;
+                        p.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], egui::Stroke::new(1.0, if strong { pal.accent.gamma_multiply(0.8) } else { pal.line }));
+                        p.text(egui::pos2(r.right() - 2.0, y - 1.0), egui::Align2::RIGHT_BOTTOM, name, egui::FontId::proportional(8.5), pal.muted);
+                    }
+                    p.image(tex.id(), r, Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), pal.ink);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(ch.to_string()).size(18.0).color(pal.ink));
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("U+{:04X}", ch as u32)).font(crate::theme::semibold(12.0)).color(pal.ink));
+                            ui.label(egui::RichText::new(family).size(10.5).color(pal.muted));
+                        });
+                    });
+                });
+        });
     }
 
     pub(crate) fn panel_wrap(&mut self, ui: &mut egui::Ui) {

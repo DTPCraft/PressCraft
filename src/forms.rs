@@ -124,7 +124,7 @@ pub fn forms_list(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16
                                 ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(8), pal.hover);
                             }
                             crate::icons::paint(ui, inf.icon, Rect::from_center_size(r.center(), Vec2::splat(22.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
-                            let resp = resp.on_hover_text(format!("{} — {}", inf.name, crate::toolstrip::about(*t)));
+                            let resp = resp.on_hover_text(format!("{} — {}", inf.name, crate::keys::os(crate::toolstrip::about(*t))));
                             if resp.clicked() {
                                 pick = Some(FormPick::Tool(*t));
                             }
@@ -172,7 +172,7 @@ pub fn forms_list(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16
                 }
                 crate::icons::paint(ui, inf.icon, Rect::from_center_size(egui::pos2(r.left() + 20.0, r.center().y), Vec2::splat(22.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
                 ui.painter().text(egui::pos2(r.left() + 42.0, r.top() + 12.0), Align2::LEFT_CENTER, inf.name, crate::theme::semibold(12.5), pal.ink);
-                ui.painter().text(egui::pos2(r.left() + 42.0, r.top() + 27.0), Align2::LEFT_CENTER, crate::toolstrip::about(*t), FontId::proportional(11.0), pal.muted);
+                ui.painter().text(egui::pos2(r.left() + 42.0, r.top() + 27.0), Align2::LEFT_CENTER, crate::keys::os(crate::toolstrip::about(*t)), FontId::proportional(11.0), pal.muted);
                 if resp.clicked() {
                     pick = Some(FormPick::Tool(*t));
                 }
@@ -357,6 +357,6 @@ impl App {
                 }
             });
         }
-        ui.label(RichText::new("Mayús guarda las proporciones; ⌥ dibuja desde el centro.").size(11.0).color(pal.muted));
+        ui.label(RichText::new(crate::keys::os("Mayús guarda las proporciones; ⌥ dibuja desde el centro.")).size(11.0).color(pal.muted));
     }
 }

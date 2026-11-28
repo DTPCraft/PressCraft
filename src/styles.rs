@@ -17,32 +17,88 @@ use kurbo::Affine;
 use std::hash::{Hash, Hasher};
 
 /// The shapes of some objects (and what is inside their groups) as motif shapes: their outlines
-/// on the page, fills and strokes, and the box round them.
+/// on the page, fills and strokes, and the box round them. A clipping mask counts as its own
+/// outline: what it holds is cut to it, and its outline is the box (the masked objects beyond it
+/// don't widen it).
 pub fn shapes_of(nodes: &[Node]) -> (Vec<MotifShape>, kurbo::Rect) {
-    let mut out = vec![];
-    let mut bb: Option<kurbo::Rect> = None;
-    for n in nodes {
-        n.walk(&mut |c| {
-            if !c.visible {
-                return;
+    type Contours = Vec<Vec<[f64; 2]>>;
+    struct Acc {
+        out: Vec<MotifShape>,
+        bb: Option<kurbo::Rect>,
+    }
+    fn clipped(p: &kurbo::BezPath, clip: Option<&Contours>) -> Option<kurbo::BezPath> {
+        match clip {
+            None => Some(p.clone()),
+            Some(c) => {
+                let r = crate::booleans::run(crate::booleans::BoolOp::Intersect, &[crate::booleans::flatten(p), c.clone()]);
+                r.into_iter().find(|b| !b.elements().is_empty())
             }
-            if let Kind::Shape(s) = &c.kind {
-                if matches!(s.geom, Geom::Table(_)) {
-                    return;
-                }
+        }
+    }
+    fn collect(n: &Node, clip: Option<&Contours>, acc: &mut Acc, grow: bool) {
+        if !n.visible {
+            return;
+        }
+        match &n.kind {
+            Kind::Shape(s) if !matches!(s.geom, Geom::Table(_)) => {
                 let mut p = s.geom.to_bez();
                 p.apply_affine(s.xf.a());
                 if p.elements().is_empty() {
                     return;
                 }
-                let r = kurbo::Shape::bounding_box(&p).inflate(if s.stroke.visible() { s.stroke.width / 2.0 } else { 0.0 }, if s.stroke.visible() { s.stroke.width / 2.0 } else { 0.0 });
-                bb = Some(bb.map(|b| b.union(r)).unwrap_or(r));
-                let stroke = s.stroke.visible().then(|| (s.stroke.paint.clone(), s.stroke.width));
-                out.push(MotifShape { path: VPath::from_bez(&p), fill: s.fill.clone(), stroke });
+                let mask = s.frame && !n.children.is_empty();
+                let half = if s.stroke.visible() { s.stroke.width / 2.0 } else { 0.0 };
+                if grow {
+                    let r = kurbo::Shape::bounding_box(&p).inflate(half, half);
+                    acc.bb = Some(acc.bb.map(|b| b.union(r)).unwrap_or(r));
+                }
+                // Its fill (cut to the masks it is inside).
+                if !s.fill.is_none() {
+                    if let Some(c) = clipped(&p, clip) {
+                        acc.out.push(MotifShape { path: VPath::from_bez(&c), fill: s.fill.clone(), stroke: None });
+                    }
+                }
+                if mask {
+                    // What it holds, cut to its outline; its outline is the box.
+                    let own = crate::booleans::flatten(&p);
+                    let inner = match clip {
+                        Some(c) => crate::booleans::flatten(&crate::booleans::run(crate::booleans::BoolOp::Intersect, &[own.clone(), c.clone()]).into_iter().next().unwrap_or_default()),
+                        None => own,
+                    };
+                    for c in &n.children {
+                        collect(c, Some(&inner), acc, false);
+                    }
+                }
+                // Its stroke over what it holds: as an area of its paint, cut like the fill.
+                if s.stroke.visible() {
+                    let closed = matches!(p.elements().last(), Some(kurbo::PathEl::ClosePath));
+                    match clip {
+                        None => acc.out.push(MotifShape { path: VPath::from_bez(&p), fill: Paint::None, stroke: Some((s.stroke.paint.clone(), s.stroke.width)) }),
+                        Some(_) => {
+                            if let Some(area) = crate::strokes::stroke_area(&p, &s.stroke, 1.0, closed).and_then(|a| clipped(&a, clip)) {
+                                acc.out.push(MotifShape { path: VPath::from_bez(&area), fill: s.stroke.paint.clone(), stroke: None });
+                            }
+                        }
+                    }
+                }
+                if !mask {
+                    for c in &n.children {
+                        collect(c, clip, acc, grow);
+                    }
+                }
             }
-        });
+            _ => {
+                for c in &n.children {
+                    collect(c, clip, acc, grow);
+                }
+            }
+        }
     }
-    (out, bb.unwrap_or(kurbo::Rect::ZERO))
+    let mut acc = Acc { out: vec![], bb: None };
+    for n in nodes {
+        collect(n, None, &mut acc, true);
+    }
+    (acc.out, acc.bb.unwrap_or(kurbo::Rect::ZERO))
 }
 
 /// Shapes moved so their box starts at (0, 0).

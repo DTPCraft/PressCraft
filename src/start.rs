@@ -219,7 +219,7 @@ impl App {
             }
             let foot = Rect::from_min_max(egui::pos2(side.left() + 10.0, side.bottom() - 74.0), egui::pos2(side.right() - 10.0, side.bottom() - 10.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Abrir…")).min_size(Vec2::new(foot.width(), 26.0))).on_hover_text("Abre un PDF de PressCraft, una imagen o un SVG (⌘O)").clicked() {
+                if ui.add(egui::Button::new(RichText::new("Abrir…")).min_size(Vec2::new(foot.width(), 26.0))).on_hover_text(crate::keys::os("Abre un PDF de PressCraft, una imagen o un SVG (⌘O)")).clicked() {
                     open_dialog = true;
                 }
                 ui.add_space(6.0);

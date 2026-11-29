@@ -73,6 +73,10 @@ pub enum Tool {
     Solarize,
     /// Trace: picks the picture to vectorize, its background colour and the preview's divider.
     Trace,
+    /// Graph: makes diagrams and works on their nodes (choose, type, add, move, fold).
+    Diagram,
+    /// Graph: links two nodes of a diagram (flows, networks, cross links).
+    GraphLink,
 }
 
 pub struct ToolInfo {
@@ -142,6 +146,8 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Heal => i("Pincel corrector", "bandage", 'J'),
         Tool::Solarize => i("Solarizar", "sun", 'O'),
         Tool::Trace => i("Vectorizar imagen", "trace-image", 'Y'),
+        Tool::Diagram => i("Diagrama", "graph-diagram", 'D'),
+        Tool::GraphLink => i("Enlace", "graph-link", 'L'),
     }
 }
 
@@ -213,6 +219,9 @@ const HAND: Group = Group { name: "Mano", tools: &[Tool::Hand] };
 const ZOOM: Group = Group { name: "Zoom", tools: &[Tool::Zoom] };
 // 9 — Trace.
 const TRACE: Group = Group { name: "Vectorizar", tools: &[Tool::Trace] };
+// 10 — Graph.
+const DIAGRAM: Group = Group { name: "Diagrama", tools: &[Tool::Diagram] };
+const LINK: Group = Group { name: "Enlace", tools: &[Tool::GraphLink] };
 
 /// A collection of «Formas y figuras», the way Pixelmator Pro groups its shapes and symbols,
 /// with Affinity's range of shapes.
@@ -318,6 +327,9 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
         Persona::Layout => common(true).into_iter().chain(view).collect(),
         Persona::Pixel => common(false).into_iter().chain([None, Some(&MARQUEE), Some(&LASSO), Some(&WAND), Some(&BRUSH), Some(&CLONE), Some(&RETOUCH), Some(&TONE), Some(&FILL_PIXEL)]).chain(view).collect(),
         Persona::Trace => vec![Some(&MOVE), None, Some(&TRACE), None, Some(&HAND), Some(&ZOOM)],
+        // Graph: the selection (whole diagrams, as in Draw), the diagram and link tools, text for
+        // notes beside them, and the view.
+        Persona::Graph => vec![Some(&MOVE), None, Some(&DIAGRAM), Some(&LINK), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
     }
 }
 
@@ -373,6 +385,8 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Heal => "Pinta sobre manchas y defectos: los cubre con lo que los rodea.",
         Tool::Solarize => "Pinta para solarizar: invierte los tonos claros donde pasa el pincel.",
         Tool::Trace => "Haz clic en una imagen para vectorizarla. La vista previa cambia al momento con cada opción; arrastra la línea divisoria para comparar el original con el trazado. «Vectorizar» deja las curvas en el documento, listas para editar.",
+        Tool::Diagram => "Clic en el Lienzo: un diagrama nuevo del tipo elegido. Clic en un nodo lo elige; doble clic (o espacio) escribe en él. Tab añade un hijo, ↩ un hermano, ⌫ lo borra, las flechas recorren el diagrama y ⌥↑ ⌥↓ lo cambian de orden. Arrastra un nodo sobre otro para colgarlo de él; el «+» junto al nodo añade uno y el número de un nodo plegado lo despliega.",
+        Tool::GraphLink => "Arrastra de un nodo a otro para unirlos con una línea (flujos, redes y enlaces entre ramas). Clic en una línea la elige; ⌫ la borra y doble clic escribe su etiqueta."
     }
 }
 
@@ -470,6 +484,11 @@ pub enum Drag {
     PathBracket { node: u64, end: bool },
     /// A handle of a pattern-like fill on the canvas (src/fillgizmo.rs).
     FillGizmo { node: u64, extra: Option<usize>, part: crate::fillgizmo::FillPart, page: usize, start: Point, corner: Point, reach: f64, orig: Paint },
+    /// Graph: a diagram's node dragged (onto another, among its siblings, or anywhere in a
+    /// network); `moved` once it has gone far enough to be a drag.
+    GraphNode { diagram: u64, node: u32, page: usize, start: Point, cur: Point, moved: bool },
+    /// Graph: a link being drawn from a node.
+    GraphLink { diagram: u64, from: u32, page: usize, cur: Point },
     /// A handle of an advanced repeat on the canvas (src/repeat.rs): `b` is the object's box.
     Repeat { node: u64, part: crate::repeat::RepeatPart, page: usize, b: kurbo::Rect, orig: crate::model::Repeat },
     /// A page edge or corner (0..8, as the selection handles).
@@ -766,6 +785,10 @@ fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
             let lp = inv * pt;
             let scale = s.xf.a().determinant().abs().sqrt().max(1e-6);
             let ltol = tol / scale;
+            // A diagram is taken by its nodes and lines (and its background, when it has one).
+            if let Geom::Diagram(d) = &s.geom {
+                return crate::graph::hits(d, lp, ltol) || (!s.fill.is_none() && d.bounds().contains(lp));
+            }
             let bez = s.geom.to_bez();
             let bb = s.local_bounds().inflate(ltol + s.stroke.width, ltol + s.stroke.width);
             if !bb.contains(lp) {
@@ -823,6 +846,8 @@ pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
             t.w = r.width().max(4.0);
             t.h = r.height().max(4.0);
         }
+        // A diagram scales as a whole (its layout keeps its own sizes), as a picture does.
+        Kind::Shape(s) if matches!(s.geom, Geom::Diagram(_)) => s.xf.set(m * s.xf.a()),
         Kind::Shape(s) if !matches!(s.geom, Geom::Path(_)) && own(s.xf.a()).is_some() => {
             let xf = s.xf.a();
             let a = own(xf).unwrap_or(Affine::IDENTITY);

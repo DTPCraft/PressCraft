@@ -265,6 +265,10 @@ impl App {
     }
 
     pub fn press_extra(&mut self, tool: Tool, page: usize, p: Point, mods: egui::Modifiers) -> bool {
+        // Graph: diagrams and their nodes (src/graphui.rs).
+        if matches!(tool, Tool::Diagram | Tool::GraphLink) {
+            return self.graph_press(tool, page, p, mods);
+        }
         let ai = self.active;
         let zoom = self.docs[ai].zoom;
         let tol = 4.0 / zoom;
@@ -464,6 +468,12 @@ impl App {
                 self.drag_repeat(*node, *part, *page, *b, orig, pos, mods.shift);
                 true
             }
+            Drag::GraphNode { .. } | Drag::GraphLink { .. } => {
+                self.drag = std::mem::replace(&mut drag, Drag::None);
+                self.graph_drag(pos);
+                drag = std::mem::replace(&mut self.drag, Drag::None);
+                true
+            }
             Drag::PageResize { page, handle, start, w0, h0 } => {
                 let p = self.to_page(*page, pos);
                 let d = p - *start;
@@ -529,6 +539,11 @@ impl App {
                 true
             }
             Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } | Drag::Repeat { .. } => true,
+            graph @ (Drag::GraphNode { .. } | Drag::GraphLink { .. }) => {
+                self.drag = graph;
+                self.graph_release(pos);
+                true
+            }
             other => {
                 self.drag = other;
                 false

@@ -24,10 +24,14 @@ pub enum Persona {
     /// Pictures turned into curves (VectorAI 2, Vectorize 2). It works on any document; its new
     /// documents are Draw's.
     Trace,
+    /// Diagrams that lay themselves out: mind maps, org charts, flows, trees, radial maps and
+    /// networks (OmniGraffle, Lucidchart, MindNode, XMind). They are objects of any document; its
+    /// new documents are Draw's.
+    Graph,
 }
 
 impl Persona {
-    pub const ALL: [Persona; 4] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace];
+    pub const ALL: [Persona; 5] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Graph];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -36,6 +40,7 @@ impl Persona {
             Persona::Layout => "Form",
             Persona::Pixel => "Pixel",
             Persona::Trace => "Trace",
+            Persona::Graph => "Graph",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -45,6 +50,7 @@ impl Persona {
             Persona::Layout => "studio-layout",
             Persona::Pixel => "studio-pixel",
             Persona::Trace => "mode-trace",
+            Persona::Graph => "mode-graph",
         }
     }
     pub fn idx(self) -> usize {
@@ -53,6 +59,7 @@ impl Persona {
             Persona::Layout => 1,
             Persona::Pixel => 2,
             Persona::Trace => 3,
+            Persona::Graph => 4,
         }
     }
     pub fn description(self) -> &'static str {
@@ -61,6 +68,7 @@ impl Persona {
             Persona::Layout => "Publicaciones de varias páginas: marcos de texto enlazados, páginas maestras, estilos y columnas.",
             Persona::Pixel => "Fotografía y pintura: capas de píxeles, pinceles, selecciones, ajustes y filtros.",
             Persona::Trace => "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables, con vista previa al momento. Referencias: VectorAI 2, Vectorize 2 y PowerTRACE.",
+            Persona::Graph => "Diagramas que se ordenan solos: mapas mentales, organigramas, diagramas de flujo, árboles, mapas radiales y redes, interactivos y reorganizables; desde un esquema de texto. Referencias: OmniGraffle, Lucidchart, MindNode y XMind.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -72,7 +80,7 @@ impl Persona {
     }
     pub fn doc_kind(self) -> DocKind {
         match self {
-            Persona::Vector | Persona::Trace => DocKind::Vector,
+            Persona::Vector | Persona::Trace | Persona::Graph => DocKind::Vector,
             Persona::Layout => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
@@ -81,10 +89,7 @@ impl Persona {
 
 /// The modes being prepared (shown in Modos, after the others): name, icon, what it will do and
 /// the programs it studies.
-pub const UPCOMING_MODES: [(&str, &str, &str); 2] = [
-    ("Graph", "mode-graph", "Gráficos de datos desde una tabla: barras, líneas, áreas, sectores y dispersión. Referencias: Numbers, Excel, LibreOffice y Datawrapper."),
-    ("Chart", "mode-chart", "Mapas mentales, diagramas de flujo y organigramas con conectores que siguen a las formas. Referencias: OmniGraffle y Lucidchart."),
-];
+pub const UPCOMING_MODES: [(&str, &str, &str); 1] = [("Chart", "mode-chart", "Gráficos de datos desde una tabla: barras, líneas, áreas, sectores y dispersión. Referencias: Numbers, Excel, LibreOffice y Datawrapper.")];
 
 /// How the canvas shows the document (Affinity's view modes): vectors drawn at screen resolution,
 /// the document's own pixels (or twice as many, for Retina screens), or outlines only.
@@ -370,6 +375,8 @@ impl DocTab {
     }
     /// Recomposes the text whenever the document changed.
     pub fn relayout(&mut self, fonts: &FontDb) {
+        // Diagrams lay themselves out again when they change (Graph).
+        crate::graph::relayout_doc(&mut self.doc, fonts);
         if self.layout_rev == self.rev {
             return;
         }
@@ -682,9 +689,11 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 4],
+    pub tools: [Tool; 5],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
+    /// Graph: the chosen node or line of a diagram, and the text typed into it.
+    pub graph: crate::graphui::GraphState,
     /// A file window open (Abrir, Colocar) and what its answer is for.
     pub file_ask: Option<(crate::fileio::FileAnswer, FileWhat)>,
     pub fill: Paint,
@@ -822,8 +831,9 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram],
             trace: crate::traceui::TraceState::default(),
+            graph: crate::graphui::GraphState::default(),
             file_ask: None,
             fill: Paint::Solid(Rgba::hex(0x7B5CFF)),
             stroke: StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0),
@@ -925,6 +935,7 @@ impl App {
                     "foto" | "photo" | "pixel" => Persona::Pixel,
                     "draw" | "vector" => Persona::Vector,
                     "trace" | "vectorizar" => Persona::Trace,
+                    "graph" | "diagrama" | "diagramas" => Persona::Graph,
                     _ => Persona::Layout,
                 };
                 app.open_sample(which);
@@ -963,8 +974,14 @@ impl App {
                 self.docs.push(DocTab::new(doc, None));
                 self.active = self.docs.len() - 1;
             }
+            // Graph: a page with an example mind map, ready to grow.
+            Persona::Graph => {
+                let tab = self.graph_sample_tab();
+                self.docs.push(tab);
+                self.active = self.docs.len() - 1;
+            }
             Persona::Layout | Persona::Vector => {
-                self.docs.push(DocTab::new(crate::sample::sample_document(), None));
+                self.docs.push(crate::app::DocTab::new(crate::sample::sample_document(), None));
                 self.active = self.docs.len() - 1;
                 if which == Persona::Vector {
                     let tab = &mut self.docs[self.active];
@@ -1655,6 +1672,7 @@ impl App {
                         Persona::Layout => "Revistas, libros, folletos",
                         Persona::Pixel => "Fotografía y pintura",
                         Persona::Trace => "Fotos y dibujos a curvas",
+                        Persona::Graph => "Organigramas, flujos y mapas",
                     };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
                     if resp.on_hover_text(persona.description()).clicked() {

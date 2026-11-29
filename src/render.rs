@@ -570,6 +570,12 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 crate::tables::draw(ctx, target, tb, a, clip);
                 return;
             }
+            // A diagram (Graph): its background when it has one, then its lines and nodes.
+            if let Geom::Diagram(dg) = &s.geom {
+                crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);
+                crate::graph::draw(ctx, target, dg, a, clip);
+                return;
+            }
             crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);
             if !n.children.is_empty() {
                 // Content placed in the frame, clipped to its shape.

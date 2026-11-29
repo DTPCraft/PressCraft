@@ -231,8 +231,18 @@ impl App {
     /// A fresh test page and the tool to try, with the colours every test starts from.
     fn test_reset(&mut self, persona: Persona, tool: Tool) {
         self.persona = persona;
-        self.docs = vec![if matches!(persona, Persona::Pixel | Persona::Trace) { photo_tab() } else { vector_tab() }];
+        let mut tab = if matches!(persona, Persona::Pixel | Persona::Trace) { photo_tab() } else { vector_tab() };
+        // Graph's page also holds a network diagram, below on the right (its nodes are linked).
+        if persona == Persona::Graph {
+            let d = crate::graph::example(crate::graph::DiagramKind::Network);
+            let id = tab.doc.new_id();
+            let node = self.diagram_node(id, d, Point::new(470.0, 600.0), kurbo::Size::new(220.0, 300.0));
+            tab.insert(0, node);
+            tab.sel.clear();
+        }
+        self.docs = vec![tab];
         self.trace = crate::traceui::TraceState::default();
+        self.graph = crate::graphui::GraphState::default();
         self.active = 0;
         self.drag = Drag::None;
         self.dialog = None;
@@ -350,6 +360,25 @@ impl App {
             Tool::Clone => {
                 click(&mut plan, &mut f, c, Modifiers::ALT);
                 drag(&mut plan, &mut f, a, b);
+            }
+            // Graph's links: from one node of the network to another it isn't linked to.
+            Tool::GraphLink => {
+                let centre = |text: &str| -> Option<Point> {
+                    for l in &page.layers {
+                        for n in &l.children {
+                            if let Kind::Shape(ShapeData { geom: Geom::Diagram(d), xf, .. }) = &n.kind {
+                                let laid = d.laid.as_ref()?;
+                                let id = d.nodes.iter().find(|m| m.text == text)?.id;
+                                return laid.node(id).map(|ln| xf.a() * ln.rect.center());
+                            }
+                        }
+                    }
+                    None
+                };
+                match (centre("Retícula"), centre("Imagen")) {
+                    (Some(p), Some(q)) => drag(&mut plan, &mut f, p, q),
+                    _ => drag(&mut plan, &mut f, a, b),
+                }
             }
             _ => drag(&mut plan, &mut f, a, b),
         }

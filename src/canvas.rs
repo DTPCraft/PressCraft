@@ -493,6 +493,8 @@ impl App {
             self.paint_fill_gizmo(&painter, hover);
             // An advanced repeat: its copies' boxes and its handles.
             self.paint_repeat_widgets(&painter, hover);
+            // Graph: the chosen node and line, their buttons, and what a drag would do.
+            self.paint_graph(&painter, hover);
             // A gradient colour chosen on the Lienzo: its colour card beside it.
             self.grad_stop_popover(ui.ctx());
         }
@@ -501,6 +503,8 @@ impl App {
         self.canvas_drop(ui, &resp, &painter);
         // While typing in a text frame: its tab ruler on the frame's top edge.
         self.tab_ruler(ui.ctx(), view);
+        // Graph: the field over the node being typed in.
+        self.graph_editor(ui.ctx());
         if rulers {
             self.rulers(ui, full, view);
         }

@@ -30,6 +30,8 @@ pub fn palettes(p: Persona) -> Vec<u8> {
         Persona::Layout => vec![P_COLOR, P_SWATCHES, P_STYLE, P_SYMBOLS, P_EFFECTS, P_STYLES, P_WRAP, P_GLYPHS, P_PREFLIGHT, P_HISTORY],
         Persona::Pixel => vec![P_COLOR, P_SWATCHES, P_BRUSHES, P_ADJUST, P_EFFECTS, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_TRANSFORM, P_HISTORY],
         Persona::Trace => vec![P_COLOR, P_SWATCHES, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_HISTORY],
+        // Graph: a diagram is an object too (its colour, style, effects, place and size).
+        Persona::Graph => vec![P_COLOR, P_SWATCHES, P_STYLE, P_EFFECTS, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
     }
 }
 

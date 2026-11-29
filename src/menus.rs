@@ -718,7 +718,7 @@ impl App {
                     S(),
                     sub("Modo", {
                         let shown = st.visible_modes();
-                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"][i.min(3)]), self.persona == *p)).collect();
+                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5"][i.min(4)]), self.persona == *p)).collect();
                         v.push(S());
                         v.push(sub("Mostrar en la barra", Persona::ALL.iter().map(|p| ck(p.name(), A::ToggleMode(*p), None, shown.contains(p))).collect()));
                         v.push(a("Modos…", A::ManageModes, None));
@@ -823,6 +823,11 @@ impl App {
     pub fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some() {
             self.tab_keys.clear();
+            return;
+        }
+        // Graph: a chosen node takes the keyboard (Tab adds a child, ↩ a sibling, ⌫ deletes,
+        // the arrows walk the diagram, typing replaces its text).
+        if self.graph_keys(ctx) {
             return;
         }
         // Tab and Shift+Tab, taken from the input in raw_input_hook.

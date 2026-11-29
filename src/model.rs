@@ -1205,6 +1205,9 @@ pub enum Geom {
     Path(VPath),
     /// A table of text cells inside (0,0)-(w,h).
     Table(Box<TableData>),
+    /// A diagram that lays itself out (Graph: mind maps, org charts, flows...), in its own
+    /// units round its root.
+    Diagram(Box<crate::graph::Diagram>),
 }
 
 impl Geom {
@@ -1226,7 +1229,7 @@ impl Geom {
         match self {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Some((w, h)),
             Geom::Table(t) => Some((&mut t.w, &mut t.h)),
-            Geom::Path(_) => None,
+            Geom::Path(_) | Geom::Diagram(_) => None,
         }
     }
 
@@ -1279,6 +1282,7 @@ impl Geom {
             }
             Geom::Path(p) => p.to_bez(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1),
+            Geom::Diagram(d) => d.bounds().to_path(0.1),
         }
     }
     /// A rectangle's corner radii (top left, top right, bottom right, bottom left), each no more
@@ -1314,6 +1318,7 @@ impl Geom {
             Geom::Preset { kind, .. } => kind.name(),
             Geom::Path(_) => "Curva",
             Geom::Table(_) => "Tabla",
+            Geom::Diagram(_) => "Diagrama",
         }
     }
     /// The icon for this shape in the Layers panel: the same one its tool shows.
@@ -1326,6 +1331,7 @@ impl Geom {
             Geom::Preset { kind, .. } => kind.icon(),
             Geom::Path(_) => "spline",
             Geom::Table(_) => "table",
+            Geom::Diagram(_) => "mode-graph",
         }
     }
 }
@@ -1346,6 +1352,7 @@ impl ShapeData {
         match &self.geom {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Rect::new(0.0, 0.0, *w, *h).abs(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).abs(),
+            Geom::Diagram(d) => d.bounds(),
             Geom::Path(p) => {
                 let b = p.to_bez();
                 if b.elements().is_empty() {

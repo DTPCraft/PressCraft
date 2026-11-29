@@ -50,7 +50,26 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand") || t.starts_with("graphshow:") => return,
+        // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
+        // and drags it to the right, still held for the picture; =tabhover rests on the left
+        // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
+        Ok(v @ ("tabdrag" | "tabhover")) => {
+            let (tab, to) = (p(573.0, 383.0), p(742.0, 386.0));
+            if v == "tabhover" {
+                if frame >= 200 && frame % 4 == 0 {
+                    ev.push(Event::PointerMoved(p(513.0 + (frame % 8) as f32 * 0.1, 390.0)));
+                }
+                return;
+            }
+            match frame {
+                200 => ev.push(Event::PointerMoved(tab)),
+                202 => ev.push(down(tab)),
+                203..=233 => ev.push(Event::PointerMoved(tab + (to - tab) * ((frame - 203) as f32 / 30.0))),
+                _ => {}
+            }
+            return;
+        }
         // =flyoutall opens it on «Todas» (app.rs sets the filter first).
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
@@ -1195,10 +1214,204 @@ fn trace_checks(r: &mut Vec<String>) {
         open >= 1 && long > 60.0 && (t.line_width - 6.0).abs() < 2.5
     });
     check(&format!("vectorizar: la línea central de un trazo de 6 px ({:.1} pt de grosor)", t.as_ref().map(|t| t.line_width).unwrap_or(0.0)), ok, r);
+    // Gradients found in the picture: a sky going from blue to orange over a red square, and a
+    // glow round a spot. The sky is one path with a linear gradient of its colours (not bands),
+    // the glow a radial one, and the square stays flat.
+    {
+        use crate::trace::TFill;
+        let sky = picture(240, 160, &|x, y| {
+            if (150..200).contains(&x) && (60..110).contains(&y) {
+                return [200, 30, 40, 255];
+            }
+            let t = y as f64 / 159.0;
+            let mix = |a: f64, b: f64| (a + (b - a) * t).round() as u8;
+            [mix(40.0, 250.0), mix(90.0, 160.0), mix(200.0, 60.0), 255]
+        });
+        let mut o = opts(Preset::Illustration);
+        o.colors = 24;
+        let found = trace_now(sky.clone(), o.clone());
+        let linear = found.as_ref().is_some_and(|t| t.shapes.iter().any(|s| matches!(&s.fill, Some(TFill::Gradient { radial: false, stops, .. }) if stops.len() >= 2)));
+        let flat = found.as_ref().is_some_and(|t| t.shapes.iter().any(|s| matches!(&s.fill, Some(TFill::Solid(c)) if c.r > 0.7 && c.g < 0.2)));
+        let paths_found = found.as_ref().map(|t| t.shapes.len()).unwrap_or(0);
+        o.detect_gradients = false;
+        let banded = trace_now(sky, o).map(|t| t.shapes.len()).unwrap_or(0);
+        let glow = picture(160, 160, &|x, y| {
+            let d = ((x as f64 - 80.0).powi(2) + (y as f64 - 80.0).powi(2)).sqrt() / 113.0;
+            let v = (255.0 - d * 200.0).clamp(0.0, 255.0) as u8;
+            [v, (v as f64 * 0.8) as u8, 40, 255]
+        });
+        let mut og = opts(Preset::Illustration);
+        og.colors = 16;
+        let radial = trace_now(glow, og).is_some_and(|t| t.shapes.iter().any(|s| matches!(&s.fill, Some(TFill::Gradient { radial: true, .. }))));
+        check(
+            &format!("vectorizar: degradados encontrados en la imagen, lineal ({paths_found} trazados frente a {banded} en franjas) y radial, y los colores planos aparte (lineal {linear}, radial {radial}, plano {flat})"),
+            linear && radial && flat && paths_found < banded,
+            r,
+        );
+    }
+    // Up to 256 colours: a picture of 200 distinct colours keeps far more than the old 64.
+    {
+        let many = picture(200, 40, &|x, _| {
+            let h = x as f64 / 200.0 * 6.0;
+            let f = h.fract();
+            let (r, g, b) = match h as u32 {
+                0 => (1.0, f, 0.0),
+                1 => (1.0 - f, 1.0, 0.0),
+                2 => (0.0, 1.0, f),
+                3 => (0.0, 1.0 - f, 1.0),
+                4 => (f, 0.0, 1.0),
+                _ => (1.0, 0.0, 1.0 - f),
+            };
+            [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255]
+        });
+        let mut o = opts(Preset::Illustration);
+        o.colors = 256;
+        o.detect_gradients = false;
+        o.specks = 0.0;
+        o.detail = 100.0;
+        let n = trace_now(many, o).map(|t| t.palette.iter().filter(|e| e.curves > 0).count()).unwrap_or(0);
+        check(&format!("vectorizar: hasta 256 colores ({n} colores en una banda de 200 tonos)"), n > 64 && n <= 256, r);
+    }
+}
+
+/// Graph: diagrams that lay themselves out, edited node by node.
+fn graph_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    use crate::graph::{self, Diagram, DiagramKind, NodeShape};
+    let overlaps = |l: &graph::Laid| -> usize {
+        let mut n = 0;
+        for (i, a) in l.nodes.iter().enumerate() {
+            for b in &l.nodes[i + 1..] {
+                let x = a.rect.intersect(b.rect);
+                if x.width() > 0.5 && x.height() > 0.5 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    // Every kind lays its example out with every node placed and none on another.
+    let mut report = vec![];
+    let mut all_ok = true;
+    for k in DiagramKind::ALL {
+        let d = graph::example(k);
+        let l = graph::layout(&d, fonts);
+        let o = overlaps(&l);
+        let placed = l.nodes.len() == d.nodes.len();
+        all_ok &= o == 0 && placed;
+        report.push(format!("{} {}/{}{}", k.short(), l.nodes.len(), d.nodes.len(), if o > 0 { format!(", {o} encimados") } else { String::new() }));
+    }
+    check(&format!("diagramas: los seis tipos se ordenan solos sin nodos encimados ({})", report.join(" · ")), all_ok, r);
+    // Org chart: each level under the one above, each parent centred over its children.
+    let org = graph::example(DiagramKind::OrgChart);
+    let l = graph::layout(&org, fonts);
+    let rect = |id: u32| l.node(id).map(|n| n.rect).unwrap_or_default();
+    let mut levels = true;
+    let mut centred = true;
+    for n in &org.nodes {
+        let kids = org.kids(n.id);
+        for k in &kids {
+            levels &= rect(*k).y0 > rect(n.id).y1;
+        }
+        if !kids.is_empty() {
+            let lo = kids.iter().map(|k| rect(*k).center().x).fold(f64::MAX, f64::min);
+            let hi = kids.iter().map(|k| rect(*k).center().x).fold(f64::MIN, f64::max);
+            centred &= (rect(n.id).center().x - (lo + hi) / 2.0).abs() < 0.5;
+        }
+    }
+    check("organigrama: cada nivel debajo del anterior y cada jefe centrado sobre su equipo", levels && centred, r);
+    // Mind map: the central idea in the middle, main branches on both sides; a branch moved by
+    // hand to the other side stays there.
+    let mut mind = graph::example(DiagramKind::MindMap);
+    let l = graph::layout(&mind, fonts);
+    let root = mind.roots()[0];
+    let mains = mind.kids(root);
+    let sides = |l: &graph::Laid| mains.iter().map(|m| l.node(*m).map(|n| n.rect.center().x < 0.0).unwrap_or(false)).collect::<Vec<bool>>();
+    let s0 = sides(&l);
+    let both = s0.iter().any(|x| *x) && s0.iter().any(|x| !*x) && l.node(root).is_some_and(|n| n.rect.center().distance(kurbo::Point::ZERO) < 0.5);
+    let first = mains[0];
+    if let Some(n) = mind.node_mut(first) {
+        n.left = Some(!s0[0]);
+    }
+    let moved = graph::layout(&mind, fonts).node(first).is_some_and(|n| (n.rect.center().x < 0.0) != s0[0]);
+    check("mapa mental: la idea central en medio, ramas a los dos lados y una rama cambiada de lado a mano", both && moved, r);
+    // Flowchart: the loop back goes round the side, the question is a diamond, lines have arrows.
+    let flow = graph::example(DiagramKind::Flow);
+    let l = graph::layout(&flow, fonts);
+    let ask = flow.nodes.iter().find(|n| n.text.ends_with('?')).map(|n| n.id).unwrap_or(0);
+    let diamond = l.node(ask).is_some_and(|n| n.shape == NodeShape::Diamond);
+    let back = l.edges.iter().any(|e| e.link.is_some() && e.to == ask && e.path.elements().len() == 4);
+    let arrows = l.edges.iter().all(|e| e.arrow.is_some());
+    let labelled = l.edges.iter().filter(|e| !e.label.is_empty()).count() >= 2;
+    check(&format!("flujo: la decisión es un rombo, el bucle vuelve por un lado, flechas y etiquetas (rombo {diamond}, bucle {back}, flechas {arrows}, etiquetas {labelled})"), diamond && back && arrows && labelled, r);
+    // Radial: the centre's children on one ring.
+    let rad = graph::example(DiagramKind::Radial);
+    let l = graph::layout(&rad, fonts);
+    let rroot = rad.roots()[0];
+    let dists: Vec<f64> = rad.kids(rroot).iter().filter_map(|k| l.node(*k)).map(|n| n.rect.center().distance(kurbo::Point::ZERO)).collect();
+    let ring = dists.iter().all(|d| (d - dists[0]).abs() < 0.5) && dists[0] > 10.0;
+    check("radial: las ramas del centro en un mismo anillo", ring, r);
+    // Editing: children, siblings, moving among siblings, hanging elsewhere (never from its own
+    // child), deleting a branch, the outline both ways.
+    let mut d = Diagram::new(DiagramKind::MindMap);
+    let root = d.roots()[0];
+    let a = d.add_child(root);
+    let b = d.add_sibling(a);
+    let c = d.add_child(a);
+    let order_ok = d.kids(root) == vec![a, b];
+    let moved = d.move_among_siblings(b, -1) && d.kids(root) == vec![b, a];
+    let no_cycle = !d.reparent(a, Some(c));
+    let rehung = d.reparent(c, Some(b)) && d.node(c).and_then(|n| n.parent) == Some(b);
+    d.remove(b);
+    let gone = d.node(b).is_none() && d.node(c).is_none() && d.node(a).is_some();
+    let outline = graph::to_outline(&graph::example(DiagramKind::Flow));
+    let mut back_again = Diagram::new(DiagramKind::Flow);
+    graph::apply_outline(&mut back_again, &outline);
+    let same = graph::to_outline(&back_again) == outline;
+    check(&format!("diagramas: añadir hijos y hermanos, reordenar, colgar de otro (nunca de un hijo), borrar una rama y el esquema de texto ida y vuelta (orden {order_ok}, mover {moved}, ciclo {no_cycle}, colgar {rehung}, borrar {gone}, texto {same})"), order_ok && moved && no_cycle && rehung && gone && same, r);
+    // A diagram is an object of the document: drawn on the page, saved and read back.
+    let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
+        title: "Diagrama".into(),
+        kind: DocKind::Vector,
+        w: 600.0,
+        h: 400.0,
+        pages: 1,
+        facing: false,
+        margins: 20.0,
+        columns: 1,
+        gutter: 12.0,
+        bleed: 0.0,
+        dpi: 72.0,
+        unit: Unit::Pt,
+        color: ColorMode::Rgb,
+        profile: None,
+        transparent: false,
+    });
+    let mut mind = graph::example(DiagramKind::MindMap);
+    mind.relayout(fonts);
+    let centre = mind.laid.as_ref().and_then(|l| l.node(mind.roots()[0])).map(|n| n.rect.center()).unwrap_or_default();
+    let id = doc.new_id();
+    let xf = Affine::translate((300.0 - centre.x, 200.0 - centre.y));
+    let node = Node::new(id, "Mapa mental", Kind::Shape(ShapeData { geom: Geom::Diagram(Box::new(mind)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::from(xf), frame: false }));
+    if let Some(l) = doc.pages[0].layers.first_mut() {
+        l.children.push(node);
+    }
+    doc.pages[0].bg = Some(Rgba::WHITE);
+    let layouts = std::collections::HashMap::new();
+    let ctx = crate::render::Ctx { doc: &doc, fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+    let pm = crate::render::render_page_image(&ctx, &doc.pages[0], 1.0, false);
+    // Inside the central idea's dark box, beside its white letters.
+    let inside = graph::layout(&graph::example(DiagramKind::MindMap), fonts).nodes.first().map(|n| (300.0 - (n.rect.center().x - n.rect.x0) + 3.0) as u32).unwrap_or(300);
+    let dark = pm.as_ref().and_then(|p| p.pixel(inside, 200)).is_some_and(|c| c.red() < 80 && c.green() < 80);
+    let saved = serde_json::to_string(&doc).ok().and_then(|s| serde_json::from_str::<Document>(&s).ok()).is_some_and(|back| {
+        matches!(back.get(id).map(|n| &n.kind), Some(Kind::Shape(ShapeData { geom: Geom::Diagram(d), .. })) if d.nodes.len() == graph::example(DiagramKind::MindMap).nodes.len() && d.laid.is_none())
+    });
+    let picked = doc.get(id).is_some_and(|n| crate::tools::node_hit(n, kurbo::Point::new(300.0, 200.0), 1.0));
+    check(&format!("diagramas: un objeto más del documento, dibujado, elegido con un clic y guardado (dibujo {dark}, elegir {picked}, guardar {saved})"), dark && picked && saved, r);
 }
 
 fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     trace_checks(r);
+    graph_checks(fonts, r);
     // A rectangle turned 30°: its box turns with it, and scaling along its own sides changes its
     // size (not its turn or its outline).
     {

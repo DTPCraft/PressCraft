@@ -53,6 +53,8 @@ pub fn about(t: Tool) -> &'static str {
     match t {
         Tool::Move => "Selecciona, mueve, escala y gira objetos",
         Tool::Trace => "Convierte fotos, dibujos y logotipos en curvas",
+        Tool::Diagram => "Mapas mentales, organigramas y flujos que se ordenan solos",
+        Tool::GraphLink => "Une dos nodos de un diagrama con una línea",
         Tool::Node => "Edita los nodos y curvas de un trazado",
         Tool::Hand => "Desplaza la vista arrastrando",
         Tool::Zoom => "Clic acerca, con ⌥ aleja; arrastra un área",

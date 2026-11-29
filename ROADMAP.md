@@ -20,13 +20,37 @@ modo en la barra (⌃4), con las herramientas Selección, Vectorizar imagen, Man
   quitan el ruido sin ablandar los bordes.
 - Quitar el fondo alrededor o todo ese color, automático o tomado en la imagen.
 - Superponer trazados (sin rendijas: cada zona pasa un píxel bajo las de encima), fusionar zonas
-  del mismo color, agrupar por color, aproximar degradados y contornos de cómic.
+  del mismo color, agrupar por color y contornos de cómic.
+- Degradados encontrados en la imagen: las zonas donde el color pasa poco a poco de un tono a otro
+  son un solo trazado con su degradado lineal o radial de varios colores (no franjas); hasta 256
+  colores planos aparte.
 - Cada borde entre dos zonas se ajusta una sola vez y lo comparten las dos: nunca quedan huecos.
 - Vista previa al momento: antes y después con divisoria, solo el trazado, o las curvas sobre la
   imagen; trazados, nodos y colores contados; lista de colores para cambiar o fusionar.
 - «Vectorizar» deja las curvas agrupadas sobre la imagen (que se oculta), listas en Draw.
 
-## Graph — gráficos de datos
+## Graph — diagramas (hecho)
+
+Referencias: OmniGraffle, Lucidchart, MindNode y XMind. Motor propio (src/graph.rs) y modo en la
+barra (⌃5), con las herramientas Selección, Diagrama, Enlace, Texto, Mano y Zoom.
+
+- Seis tipos que se ordenan solos: mapa mental (ramas equilibradas a los dos lados), organigrama
+  y árbol (árbol ordenado por niveles, cada jefe centrado sobre su equipo), diagrama de flujo
+  (por capas, con decisiones en rombo, bucles que vuelven por un lado, flechas y etiquetas),
+  radial (anillos, cada rama una cuña) y red (por fuerzas, los nodos movidos a mano se quedan).
+- Interactivos: Tab añade un hijo, ↩ un hermano, ⌫ borra, las flechas recorren el diagrama,
+  ⌥ con flecha cambia el orden, escribir reemplaza el texto; arrastrar un nodo sobre otro lo
+  cuelga de él y entre sus hermanos lo reordena; plegar y desplegar ramas; enlaces entre nodos.
+- Cada nodo crece con su texto y el diagrama se reorganiza al momento.
+- Estilo: temas de color, formas por tipo de nodo, líneas curvas, en ángulo o rectas, flechas,
+  tipo de letra, tamaño y separaciones; la forma y el color de cada nodo.
+- Desde texto: un esquema con sangrías (y «A -> B: etiqueta») se convierte en diagrama, y el
+  diagrama en esquema.
+- Compatibles con los demás modos: cada diagrama es un objeto del documento en Draw, Form y Pixel
+  (se mueve, escala, imprime y exporta, también a SVG con texto real); «Convertir en objetos» lo
+  deja como formas, líneas y marcos de texto editables.
+
+## Chart — gráficos de datos
 
 Referencias: Numbers, Excel, LibreOffice y Datawrapper.
 
@@ -35,18 +59,7 @@ Referencias: Numbers, Excel, LibreOffice y Datawrapper.
 - Estilo de Datawrapper: títulos, notas y fuentes; paletas accesibles; etiquetas directas.
 - Los gráficos siguen siendo objetos de Draw y Form: se colocan en páginas, se exportan en
   vector y se actualizan al cambiar los datos.
-- Base disponible: tablas (Form), texto, formas y degradados.
-
-## Chart — diagramas
-
-Referencias: OmniGraffle y Lucidchart.
-
-- Mapas mentales, diagramas de flujo y organigramas que se ordenan solos (árbol, radial,
-  jerárquico) y se reordenan al añadir nodos.
-- Plantillas de figuras por tema (flujo, BPMN, redes, UML) y estilos de diagrama.
-- Conectores rectos, en ángulo y curvos que siguen a las figuras (ya disponibles en Draw y Form),
-  con flechas, etiquetas y puntos de anclaje.
-- Base disponible: 14 figuras de diagrama de flujo, conectores pegados a los objetos y tablas.
+- Base disponible: tablas (Form), texto, formas, degradados y los diagramas de Graph.
 
 ## Plataformas
 

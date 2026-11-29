@@ -113,6 +113,9 @@ impl App {
             Tool::Eyedropper | Tool::Fill | Tool::Bucket => C::PointingHand,
             // Trace: a hand over the pictures; the cross while picking the background's colour.
             Tool::Trace if !self.trace.picking => C::PointingHand,
+            // Graph: the arrow over diagrams (a click on the Lienzo makes one); the cross links.
+            Tool::Diagram => C::Default,
+            Tool::GraphLink => C::Crosshair,
             _ => C::Crosshair,
         };
         if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -1363,6 +1366,11 @@ impl App {
         let tol = 4.0 / tab.zoom;
         // A double click on a width point (selection tool) takes it away.
         if tool == Tool::Move && self.remove_width_point_at(pos) {
+            return;
+        }
+        // Graph: typing into a node, or a line's label.
+        if matches!(tool, Tool::Diagram | Tool::GraphLink) {
+            self.graph_double_click(pos);
             return;
         }
         let tab = &self.docs[self.active];

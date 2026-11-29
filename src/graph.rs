@@ -1,0 +1,2312 @@
+//! Graph: diagrams that lay themselves out — mind maps, org charts, flowcharts, trees, radial maps
+//! and networks (the work of OmniGraffle, Lucidchart, MindNode and XMind, done by PressCraft's own
+//! engine). A diagram is one object of the document (a shape whose geometry is the diagram), so
+//! Draw, Form and Pixel place, move, scale, style, print and export it like any other, and Graph
+//! edits it node by node. Every change lays it out again:
+//! - trees (mind maps, org charts, trees) by a tidy-tree layout: each subtree packed against its
+//!   neighbours level by level, every parent centred over its children;
+//! - mind maps with their main branches balanced on both sides of the central idea;
+//! - flowcharts by layers (Sugiyama's method: loops turned back, long links taken through every
+//!   layer, crossings reduced by barycentres, positions straightened), links routed at right angles;
+//! - radial maps in rings, each branch a wedge as wide as its leaves;
+//! - networks by forces (Fruchterman and Reingold), starting from where the nodes were, so a change
+//!   moves little.
+
+use crate::model::Rgba;
+use crate::text::{FontData, FontDb};
+use kurbo::{BezPath, ParamCurve, ParamCurveNearest, Point, Rect, Shape as _, Vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// The type new diagrams are set in (the system's sans-serif when it isn't installed).
+pub const DEFAULT_FONT: &str = "Avenir Next";
+
+// ---------------------------------------------------------------------------------------------
+// Kinds and options
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum DiagramKind {
+    #[default]
+    MindMap,
+    OrgChart,
+    Flow,
+    Tree,
+    Radial,
+    Network,
+}
+
+impl DiagramKind {
+    pub const ALL: [DiagramKind; 6] = [DiagramKind::MindMap, DiagramKind::OrgChart, DiagramKind::Flow, DiagramKind::Tree, DiagramKind::Radial, DiagramKind::Network];
+    pub fn name(self) -> &'static str {
+        match self {
+            DiagramKind::MindMap => "Mapa mental",
+            DiagramKind::OrgChart => "Organigrama",
+            DiagramKind::Flow => "Diagrama de flujo",
+            DiagramKind::Tree => "Árbol",
+            DiagramKind::Radial => "Radial",
+            DiagramKind::Network => "Red",
+        }
+    }
+    pub fn short(self) -> &'static str {
+        match self {
+            DiagramKind::Flow => "Flujo",
+            other => other.name(),
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            DiagramKind::MindMap => "graph-mindmap",
+            DiagramKind::OrgChart => "graph-org",
+            DiagramKind::Flow => "graph-flow",
+            DiagramKind::Tree => "graph-tree",
+            DiagramKind::Radial => "graph-radial",
+            DiagramKind::Network => "graph-network",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            DiagramKind::MindMap => "Una idea central con sus ramas a los dos lados.",
+            DiagramKind::OrgChart => "Personas y equipos por niveles, con líneas en ángulo.",
+            DiagramKind::Flow => "Pasos, decisiones y bucles por capas, con flechas.",
+            DiagramKind::Tree => "Jerarquías de izquierda a derecha: índices y clasificaciones.",
+            DiagramKind::Radial => "Anillos alrededor de un centro; cada rama, una cuña.",
+            DiagramKind::Network => "Nodos unidos libremente que se ordenan solos por fuerzas.",
+        }
+    }
+    /// Whether every node hangs from one parent (flows and networks link freely too).
+    pub fn tree(self) -> bool {
+        !matches!(self, DiagramKind::Flow | DiagramKind::Network)
+    }
+    /// The text a new node starts with.
+    pub fn new_text(self, root: bool) -> &'static str {
+        match (self, root) {
+            (DiagramKind::MindMap, true) => "Idea central",
+            (DiagramKind::MindMap, false) => "Nueva idea",
+            (DiagramKind::OrgChart, true) => "Nombre\nDirección",
+            (DiagramKind::OrgChart, false) => "Nombre\nCargo",
+            (DiagramKind::Flow, true) => "Inicio",
+            (DiagramKind::Flow, false) => "Paso",
+            (DiagramKind::Tree, true) => "Raíz",
+            (DiagramKind::Tree, false) => "Rama",
+            (DiagramKind::Radial, true) => "Centro",
+            (DiagramKind::Radial, false) => "Tema",
+            (DiagramKind::Network, _) => "Nodo",
+        }
+    }
+    pub fn default_dir(self) -> Dir {
+        match self {
+            DiagramKind::OrgChart | DiagramKind::Flow => Dir::Down,
+            _ => Dir::Right,
+        }
+    }
+}
+
+/// Where a tree or a flow grows from its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Dir {
+    #[default]
+    Down,
+    Right,
+    Up,
+    Left,
+}
+
+impl Dir {
+    pub const ALL: [Dir; 4] = [Dir::Down, Dir::Right, Dir::Up, Dir::Left];
+    pub fn name(self) -> &'static str {
+        match self {
+            Dir::Down => "Hacia abajo",
+            Dir::Right => "Hacia la derecha",
+            Dir::Up => "Hacia arriba",
+            Dir::Left => "Hacia la izquierda",
+        }
+    }
+    pub fn arrow(self) -> &'static str {
+        match self {
+            Dir::Down => "↓",
+            Dir::Right => "→",
+            Dir::Up => "↑",
+            Dir::Left => "←",
+        }
+    }
+    fn horizontal(self) -> bool {
+        matches!(self, Dir::Right | Dir::Left)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum NodeShape {
+    /// Chosen by the kind of diagram and the node's place in it.
+    #[default]
+    Auto,
+    RoundRect,
+    Rect,
+    Pill,
+    Ellipse,
+    Circle,
+    Diamond,
+    Parallelogram,
+    Document,
+    Hexagon,
+    Underline,
+    Plain,
+}
+
+impl NodeShape {
+    pub const ALL: [NodeShape; 12] = [
+        NodeShape::Auto,
+        NodeShape::RoundRect,
+        NodeShape::Rect,
+        NodeShape::Pill,
+        NodeShape::Ellipse,
+        NodeShape::Circle,
+        NodeShape::Diamond,
+        NodeShape::Parallelogram,
+        NodeShape::Document,
+        NodeShape::Hexagon,
+        NodeShape::Underline,
+        NodeShape::Plain,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            NodeShape::Auto => "Automática",
+            NodeShape::RoundRect => "Rectángulo redondeado",
+            NodeShape::Rect => "Rectángulo (proceso)",
+            NodeShape::Pill => "Píldora (inicio y fin)",
+            NodeShape::Ellipse => "Elipse",
+            NodeShape::Circle => "Círculo",
+            NodeShape::Diamond => "Rombo (decisión)",
+            NodeShape::Parallelogram => "Paralelogramo (datos)",
+            NodeShape::Document => "Documento",
+            NodeShape::Hexagon => "Hexágono (preparación)",
+            NodeShape::Underline => "Subrayado",
+            NodeShape::Plain => "Solo texto",
+        }
+    }
+    /// Shapes with no fill of their own (their text sits on the page).
+    pub fn open(self) -> bool {
+        matches!(self, NodeShape::Underline | NodeShape::Plain)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum LinkStyle {
+    /// Curved in mind maps and radial maps, at right angles in trees and flows, straight in
+    /// networks.
+    #[default]
+    Auto,
+    Curved,
+    Elbow,
+    Straight,
+}
+
+impl LinkStyle {
+    pub const ALL: [LinkStyle; 4] = [LinkStyle::Auto, LinkStyle::Curved, LinkStyle::Elbow, LinkStyle::Straight];
+    pub fn name(self) -> &'static str {
+        match self {
+            LinkStyle::Auto => "Automáticos",
+            LinkStyle::Curved => "Curvos",
+            LinkStyle::Elbow => "En ángulo",
+            LinkStyle::Straight => "Rectos",
+        }
+    }
+}
+
+/// A colour theme: the root's colour, the branches' (or levels') and the lines'.
+pub struct Theme {
+    pub name: &'static str,
+    pub root: u32,
+    pub colors: [u32; 6],
+    pub line: u32,
+}
+
+pub const THEMES: [Theme; 8] = [
+    Theme { name: "Sistema", root: 0x1C1C1E, colors: [0x0A84FF, 0x30D158, 0xFF9F0A, 0xFF375F, 0xBF5AF2, 0x40C8E0], line: 0x8E8E93 },
+    Theme { name: "Clásico", root: 0x1D3557, colors: [0x457B9D, 0xE63946, 0x2A9D8F, 0xF4A261, 0x8E7DBE, 0xE9C46A], line: 0x6B7280 },
+    Theme { name: "Pastel", root: 0x4A4E69, colors: [0x9BB8F5, 0xF5A3A3, 0xA8E6A1, 0xF9C784, 0xC3B1E1, 0xF6E58D], line: 0x9CA3AF },
+    Theme { name: "Océano", root: 0x03045E, colors: [0x0077B6, 0x00B4D8, 0x0096C7, 0x48CAE4, 0x023E8A, 0x90E0EF], line: 0x5A7A9A },
+    Theme { name: "Bosque", root: 0x1B4332, colors: [0x2D6A4F, 0x40916C, 0x52B788, 0x74C69D, 0x95D5B2, 0x081C15], line: 0x6B8F71 },
+    Theme { name: "Atardecer", root: 0x370617, colors: [0xD00000, 0xE85D04, 0xFAA307, 0xDC2F02, 0x9D0208, 0xF48C06], line: 0x9A6B5A },
+    Theme { name: "Grafito", root: 0x111111, colors: [0x3A3A3C, 0x48484A, 0x636366, 0x8E8E93, 0x2C2C2E, 0xAEAEB2], line: 0x8E8E93 },
+    Theme { name: "Neón", root: 0x240046, colors: [0xF72585, 0x4361EE, 0x4CC9F0, 0x7209B7, 0x3A0CA3, 0xB5179E], line: 0x7B6F95 },
+];
+
+// ---------------------------------------------------------------------------------------------
+// The diagram
+
+/// One node: its text (lines split with ↩), its parent, and what the person set by hand.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GNode {
+    pub id: u32,
+    pub text: String,
+    pub parent: Option<u32>,
+    pub shape: NodeShape,
+    /// Its colour (None: the theme's).
+    pub fill: Option<Rgba>,
+    /// Its children hidden.
+    pub collapsed: bool,
+    /// Mind maps: the side of the central idea a main branch grows on (None: balanced).
+    pub left: Option<bool>,
+    /// Networks: where it was put by hand (the layout leaves it there).
+    pub pin: Option<[f64; 2]>,
+    /// The label of the line from its parent («Sí», «No»).
+    pub label: String,
+}
+
+impl Default for GNode {
+    fn default() -> Self {
+        GNode { id: 0, text: String::new(), parent: None, shape: NodeShape::Auto, fill: None, collapsed: false, left: None, pin: None, label: String::new() }
+    }
+}
+
+/// A line between two nodes besides a child's to its parent (flows, networks, cross links).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GLink {
+    pub from: u32,
+    pub to: u32,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Diagram {
+    pub kind: DiagramKind,
+    pub dir: Dir,
+    /// The nodes; children keep the order they have here.
+    pub nodes: Vec<GNode>,
+    pub links: Vec<GLink>,
+    /// Index into THEMES.
+    pub theme: usize,
+    /// Every node's shape (Auto: by kind and place).
+    pub shape: NodeShape,
+    pub links_as: LinkStyle,
+    pub link_width: f64,
+    pub arrows: bool,
+    /// Between neighbours, and between levels (points).
+    pub gap: f64,
+    pub level_gap: f64,
+    pub font: String,
+    pub size: f64,
+    /// The widest a node's text gets before it wraps (points).
+    pub max_w: f64,
+    pub next: u32,
+    /// The layout, worked out from all the above (none until laid out; never saved).
+    #[serde(skip)]
+    pub laid: Option<Arc<Laid>>,
+}
+
+impl Default for Diagram {
+    fn default() -> Self {
+        Diagram::new(DiagramKind::MindMap)
+    }
+}
+
+/// A laid-out node: its box, look and text lines (diagram units).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LNode {
+    pub id: u32,
+    pub rect: Rect,
+    pub shape: NodeShape,
+    pub fill: Rgba,
+    pub stroke: Rgba,
+    pub ink: Rgba,
+    /// The line under a «Subrayado» node, and its width.
+    pub accent: Rgba,
+    pub accent_w: f64,
+    pub lines: Vec<TextLine>,
+    pub depth: u32,
+    /// Descendants hidden while it's folded.
+    pub hidden: u32,
+    /// The way its children grow (its fold badge sits on that side).
+    pub out: Vec2,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    pub text: String,
+    pub w: f64,
+    pub size: f64,
+    pub bold: bool,
+}
+
+/// A laid-out line between two nodes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LEdge {
+    pub from: u32,
+    pub to: u32,
+    pub path: BezPath,
+    pub width: f64,
+    pub color: Rgba,
+    /// Its arrowhead: the tip and the way it points.
+    pub arrow: Option<(Point, Vec2)>,
+    pub dashed: bool,
+    pub label: String,
+    pub label_at: Point,
+    /// Which of the diagram's links it is (None: a child's line to its parent).
+    pub link: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Laid {
+    pub key: u64,
+    pub bounds: Rect,
+    pub nodes: Vec<LNode>,
+    pub edges: Vec<LEdge>,
+    /// Networks: every node's centre (the next layout starts from it).
+    pub places: HashMap<u32, Point>,
+}
+
+impl Laid {
+    pub fn node(&self, id: u32) -> Option<&LNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+}
+
+impl Diagram {
+    /// A new diagram of `kind` with its root.
+    pub fn new(kind: DiagramKind) -> Diagram {
+        let (gap, level_gap, size, max_w) = match kind {
+            DiagramKind::MindMap => (10.0, 42.0, 13.0, 170.0),
+            DiagramKind::OrgChart => (16.0, 38.0, 12.0, 150.0),
+            DiagramKind::Flow => (28.0, 34.0, 12.0, 140.0),
+            DiagramKind::Tree => (8.0, 40.0, 12.0, 170.0),
+            DiagramKind::Radial => (12.0, 46.0, 12.0, 120.0),
+            DiagramKind::Network => (24.0, 90.0, 12.0, 130.0),
+        };
+        let mut d = Diagram {
+            kind,
+            dir: kind.default_dir(),
+            nodes: vec![],
+            links: vec![],
+            theme: 0,
+            shape: NodeShape::Auto,
+            links_as: LinkStyle::Auto,
+            link_width: 1.5,
+            arrows: matches!(kind, DiagramKind::Flow),
+            gap,
+            level_gap,
+            font: DEFAULT_FONT.into(),
+            size,
+            max_w,
+            next: 1,
+            laid: None,
+        };
+        d.add_root(kind.new_text(true));
+        d
+    }
+
+    /// Switches to another kind, keeping the nodes and links (its direction and spacing follow).
+    pub fn set_kind(&mut self, kind: DiagramKind) {
+        if kind == self.kind {
+            return;
+        }
+        let fresh = Diagram::new(kind);
+        self.kind = kind;
+        self.dir = fresh.dir;
+        self.gap = fresh.gap;
+        self.level_gap = fresh.level_gap;
+        self.max_w = fresh.max_w;
+        self.arrows = fresh.arrows;
+        // Nodes placed by hand only mean something in a network.
+        if kind != DiagramKind::Network {
+            for n in &mut self.nodes {
+                n.pin = None;
+            }
+        }
+    }
+
+    pub fn node(&self, id: u32) -> Option<&GNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+    pub fn node_mut(&mut self, id: u32) -> Option<&mut GNode> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+    fn exists(&self, id: u32) -> bool {
+        self.nodes.iter().any(|n| n.id == id)
+    }
+    /// A node's children, in order.
+    pub fn kids(&self, id: u32) -> Vec<u32> {
+        self.nodes.iter().filter(|n| n.parent == Some(id)).map(|n| n.id).collect()
+    }
+    /// The nodes with no parent (the first is the diagram's root).
+    pub fn roots(&self) -> Vec<u32> {
+        self.nodes.iter().filter(|n| n.parent.is_none_or(|p| !self.exists(p))).map(|n| n.id).collect()
+    }
+    /// Whether `id` is `top` or hangs from it.
+    pub fn is_under(&self, id: u32, top: u32) -> bool {
+        let mut cur = Some(id);
+        let mut guard = 0;
+        while let Some(c) = cur {
+            if c == top {
+                return true;
+            }
+            cur = self.node(c).and_then(|n| n.parent);
+            guard += 1;
+            if guard > self.nodes.len() + 1 {
+                break;
+            }
+        }
+        false
+    }
+    pub fn depth(&self, id: u32) -> u32 {
+        let mut d = 0;
+        let mut cur = self.node(id).and_then(|n| n.parent);
+        while let Some(c) = cur {
+            d += 1;
+            if d as usize > self.nodes.len() {
+                break;
+            }
+            cur = self.node(c).and_then(|n| n.parent);
+        }
+        d
+    }
+    fn fresh_id(&mut self) -> u32 {
+        let top = self.nodes.iter().map(|n| n.id).max().unwrap_or(0);
+        self.next = self.next.max(top + 1);
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+    pub fn add_root(&mut self, text: &str) -> u32 {
+        let id = self.fresh_id();
+        self.nodes.push(GNode { id, text: text.into(), ..Default::default() });
+        id
+    }
+    /// A new last child of `parent` (unfolded to show it).
+    pub fn add_child(&mut self, parent: u32) -> u32 {
+        let id = self.fresh_id();
+        let text = self.kind.new_text(false).to_string();
+        if let Some(p) = self.node_mut(parent) {
+            p.collapsed = false;
+        }
+        // Placed after the parent's last descendant in the list (children keep their order).
+        let at = self.nodes.iter().rposition(|n| n.id != parent && self.is_under(n.id, parent)).or_else(|| self.nodes.iter().position(|n| n.id == parent)).map(|i| i + 1).unwrap_or(self.nodes.len());
+        self.nodes.insert(at, GNode { id, text, parent: Some(parent), ..Default::default() });
+        id
+    }
+    /// A new node right after `of`, with the same parent (a root gets a child instead).
+    pub fn add_sibling(&mut self, of: u32) -> u32 {
+        let Some(parent) = self.node(of).and_then(|n| n.parent) else { return self.add_child(of) };
+        let id = self.fresh_id();
+        let text = self.kind.new_text(false).to_string();
+        let left = self.node(of).and_then(|n| n.left);
+        let at = self.nodes.iter().position(|n| n.id == of).map(|i| i + 1).unwrap_or(self.nodes.len());
+        self.nodes.insert(at, GNode { id, text, parent: Some(parent), left, ..Default::default() });
+        id
+    }
+    /// Takes a node away: in trees with everything hanging from it; in flows and networks alone,
+    /// its children passing to its parent. Its links go with it.
+    pub fn remove(&mut self, id: u32) {
+        let parent = self.node(id).and_then(|n| n.parent);
+        let gone: HashSet<u32> = if self.kind.tree() { self.nodes.iter().filter(|n| self.is_under(n.id, id)).map(|n| n.id).collect() } else { [id].into_iter().collect() };
+        if !self.kind.tree() {
+            for n in &mut self.nodes {
+                if n.parent == Some(id) {
+                    n.parent = parent;
+                }
+            }
+        }
+        self.nodes.retain(|n| !gone.contains(&n.id));
+        self.links.retain(|l| !gone.contains(&l.from) && !gone.contains(&l.to));
+        if self.nodes.is_empty() {
+            self.add_root(self.kind.new_text(true));
+        }
+    }
+    /// Hangs `id` from `parent` (last of its children); refused when it would hang from itself.
+    pub fn reparent(&mut self, id: u32, parent: Option<u32>) -> bool {
+        if let Some(p) = parent {
+            if self.is_under(p, id) || !self.exists(p) {
+                return false;
+            }
+        }
+        let Some(pos) = self.nodes.iter().position(|n| n.id == id) else { return false };
+        let mut n = self.nodes.remove(pos);
+        n.parent = parent;
+        n.left = None;
+        n.pin = None;
+        if let Some(p) = parent.and_then(|p| self.node_mut(p)) {
+            p.collapsed = false;
+        }
+        let at = match parent {
+            Some(p) => self.nodes.iter().rposition(|m| self.is_under(m.id, p)).map(|i| i + 1).unwrap_or(self.nodes.len()),
+            None => self.nodes.len(),
+        };
+        self.nodes.insert(at.min(self.nodes.len()), n);
+        // A link that now repeats the parent's line goes.
+        if let Some(p) = parent {
+            self.links.retain(|l| !(l.from == p && l.to == id));
+        }
+        true
+    }
+    /// Moves a node `delta` places among its siblings.
+    pub fn move_among_siblings(&mut self, id: u32, delta: i32) -> bool {
+        let Some(parent) = self.node(id).map(|n| n.parent) else { return false };
+        let sibs: Vec<usize> = self.nodes.iter().enumerate().filter(|(_, n)| n.parent == parent).map(|(i, _)| i).collect();
+        let Some(k) = sibs.iter().position(|i| self.nodes[*i].id == id) else { return false };
+        let to = k as i32 + delta;
+        if to < 0 || to as usize >= sibs.len() {
+            return false;
+        }
+        self.nodes.swap(sibs[k], sibs[to as usize]);
+        true
+    }
+    /// A link from one node to another: not to itself, not twice, not repeating a parent's line
+    /// (a line back to the parent is a loop, which flows have). In a network, lines have no way.
+    pub fn add_link(&mut self, from: u32, to: u32) -> bool {
+        if from == to || !self.exists(from) || !self.exists(to) {
+            return false;
+        }
+        let both_ways = self.kind == DiagramKind::Network;
+        let parent_line = self.node(to).and_then(|n| n.parent) == Some(from) || (both_ways && self.node(from).and_then(|n| n.parent) == Some(to));
+        if parent_line || self.links.iter().any(|l| (l.from == from && l.to == to) || (both_ways && l.from == to && l.to == from)) {
+            return false;
+        }
+        self.links.push(GLink { from, to, label: String::new() });
+        true
+    }
+
+    /// A number that changes with anything the layout depends on.
+    pub fn content_key(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.kind, self.dir, self.theme, self.shape, self.links_as, self.arrows, &self.font).hash(&mut h);
+        for v in [self.link_width, self.gap, self.level_gap, self.size, self.max_w] {
+            v.to_bits().hash(&mut h);
+        }
+        for n in &self.nodes {
+            (n.id, &n.text, n.parent, n.shape, n.collapsed, n.left, &n.label).hash(&mut h);
+            n.fill.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).hash(&mut h);
+            n.pin.map(|p| [p[0].to_bits(), p[1].to_bits()]).hash(&mut h);
+        }
+        for l in &self.links {
+            (l.from, l.to, &l.label).hash(&mut h);
+        }
+        h.finish()
+    }
+    /// The layout, when it is up to date.
+    pub fn laid_now(&self) -> Option<&Arc<Laid>> {
+        self.laid.as_ref().filter(|l| l.key == self.content_key())
+    }
+    /// Lays the diagram out again when it changed; true when it did.
+    pub fn relayout(&mut self, fonts: &FontDb) -> bool {
+        if self.laid_now().is_some() {
+            return false;
+        }
+        let prev = self.laid.as_ref().map(|l| l.places.clone()).unwrap_or_default();
+        self.laid = Some(Arc::new(layout_from(self, fonts, &prev)));
+        true
+    }
+    /// Its box (diagram units): the layout's, or a small one before it is laid out.
+    pub fn bounds(&self) -> Rect {
+        self.laid.as_ref().map(|l| l.bounds).filter(|b| b.width() > 0.0).unwrap_or(Rect::new(-60.0, -20.0, 60.0, 20.0))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text, shapes and colours
+
+struct Measure {
+    regular: Option<Arc<FontData>>,
+    bold: Option<Arc<FontData>>,
+}
+
+impl Measure {
+    fn new(fonts: &FontDb, family: &str) -> Measure {
+        Measure { regular: fonts.face(family, "Regular"), bold: fonts.face(family, "Bold") }
+    }
+    fn wrap(&self, text: &str, size: f64, max_w: f64, bold: bool) -> Vec<(String, f64)> {
+        let f = if bold { self.bold.as_ref().or(self.regular.as_ref()) } else { self.regular.as_ref() };
+        match f {
+            Some(f) => crate::tables::wrap(f, text, size, max_w),
+            None => text.split('\n').map(|l| (l.to_string(), l.chars().count() as f64 * size * 0.55)).collect(),
+        }
+    }
+}
+
+/// A node's text in lines: the central idea larger and bold; an org chart's first line (the
+/// name) bold.
+fn text_lines(m: &Measure, d: &Diagram, n: &GNode, depth: u32) -> Vec<TextLine> {
+    let big = depth == 0 && matches!(d.kind, DiagramKind::MindMap | DiagramKind::Radial);
+    let size = if big { d.size * 1.3 } else { d.size };
+    let max_w = if big { d.max_w * 1.25 } else { d.max_w };
+    let text = if n.text.is_empty() { " " } else { n.text.as_str() };
+    let mut out = vec![];
+    let (first, rest) = match text.split_once('\n') {
+        Some((a, b)) => (a, Some(b)),
+        None => (text, None),
+    };
+    let first_bold = big || d.kind == DiagramKind::OrgChart || (depth == 0 && d.kind == DiagramKind::Tree);
+    for (t, w) in m.wrap(first, size, max_w, first_bold) {
+        out.push(TextLine { text: t, w, size, bold: first_bold });
+    }
+    if let Some(rest) = rest {
+        let small = if d.kind == DiagramKind::OrgChart { size * 0.88 } else { size };
+        for (t, w) in m.wrap(rest, small, max_w, false) {
+            out.push(TextLine { text: t, w, size: small, bold: false });
+        }
+    }
+    out
+}
+
+pub fn line_h(l: &TextLine) -> f64 {
+    l.size * 1.25
+}
+
+/// The box a shape needs round a text block `tw` × `th`.
+fn shape_box(shape: NodeShape, tw: f64, th: f64, size: f64) -> (f64, f64) {
+    let (px, py) = (size * 0.9, size * 0.55);
+    let (bw, bh) = (tw + 2.0 * px, th + 2.0 * py);
+    let (w, h) = match shape {
+        NodeShape::Pill => (bw + bh * 0.3, bh),
+        NodeShape::Ellipse => (bw * 1.28, bh * 1.3),
+        NodeShape::Circle => {
+            let r = (bw * 1.05).hypot(bh * 1.05);
+            (r, r)
+        }
+        NodeShape::Diamond => (tw * 2.0 + px, th * 2.0 + py * 1.5),
+        NodeShape::Parallelogram | NodeShape::Hexagon => (bw + bh * 0.7, bh),
+        NodeShape::Document => (bw, bh * 1.2),
+        NodeShape::Underline => (tw + size * 0.5, th + size * 0.5),
+        NodeShape::Plain => (tw + size * 0.4, th + size * 0.3),
+        _ => (bw, bh),
+    };
+    if shape.open() {
+        (w.max(size * 2.0), h)
+    } else {
+        (w.max(size * 3.5), h.max(size * 1.9))
+    }
+}
+
+/// A shape's outline in a box.
+pub fn shape_path(shape: NodeShape, r: Rect) -> BezPath {
+    let (x0, y0, x1, y1) = (r.x0, r.y0, r.x1, r.y1);
+    let (w, h) = (r.width(), r.height());
+    let (cx, cy) = (r.center().x, r.center().y);
+    let poly = |pts: &[(f64, f64)]| {
+        let mut b = BezPath::new();
+        for (i, p) in pts.iter().enumerate() {
+            if i == 0 {
+                b.move_to(*p);
+            } else {
+                b.line_to(*p);
+            }
+        }
+        b.close_path();
+        b
+    };
+    match shape {
+        NodeShape::Rect => kurbo::RoundedRect::from_rect(r, 2.0).to_path(0.1),
+        NodeShape::Pill => kurbo::RoundedRect::from_rect(r, h / 2.0).to_path(0.1),
+        NodeShape::Ellipse | NodeShape::Circle => kurbo::Ellipse::from_rect(r).to_path(0.05),
+        NodeShape::Diamond => poly(&[(cx, y0), (x1, cy), (cx, y1), (x0, cy)]),
+        NodeShape::Parallelogram => {
+            let s = (h * 0.32).min(w * 0.3);
+            poly(&[(x0 + s, y0), (x1, y0), (x1 - s, y1), (x0, y1)])
+        }
+        NodeShape::Hexagon => {
+            let s = (h * 0.35).min(w * 0.3);
+            poly(&[(x0 + s, y0), (x1 - s, y0), (x1, cy), (x1 - s, y1), (x0 + s, y1), (x0, cy)])
+        }
+        NodeShape::Document => {
+            let wave = h * 0.12;
+            let mut b = BezPath::new();
+            b.move_to((x0, y0));
+            b.line_to((x1, y0));
+            b.line_to((x1, y1 - wave));
+            b.curve_to((x1 - w * 0.25, y1 - wave * 2.6), (x0 + w * 0.45, y1 + wave * 1.4), (x0, y1 - wave * 0.6));
+            b.close_path();
+            b
+        }
+        NodeShape::Underline => {
+            let mut b = BezPath::new();
+            b.move_to((x0, y1));
+            b.line_to((x1, y1));
+            b
+        }
+        NodeShape::Plain => BezPath::new(),
+        _ => kurbo::RoundedRect::from_rect(r, (h * 0.28).min(9.0)).to_path(0.1),
+    }
+}
+
+fn hex(c: u32) -> Rgba {
+    Rgba::hex(c)
+}
+
+fn luminance(c: Rgba) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+fn darker(c: Rgba, k: f32) -> Rgba {
+    Rgba { r: c.r * (1.0 - k), g: c.g * (1.0 - k), b: c.b * (1.0 - k), a: c.a }
+}
+
+const INK: u32 = 0x1D1D1F;
+
+// ---------------------------------------------------------------------------------------------
+// Layout
+
+/// What every layout starts from: the visible nodes, their children, sizes, depths and branches.
+struct Work<'a> {
+    d: &'a Diagram,
+    vis: Vec<u32>,
+    kids: HashMap<u32, Vec<u32>>,
+    size: HashMap<u32, (f64, f64)>,
+    depth: HashMap<u32, u32>,
+    branch: HashMap<u32, usize>,
+    hidden: HashMap<u32, u32>,
+    lines: HashMap<u32, Vec<TextLine>>,
+    shape: HashMap<u32, NodeShape>,
+    roots: Vec<u32>,
+}
+
+impl<'a> Work<'a> {
+    fn new(d: &'a Diagram, m: &Measure) -> Work<'a> {
+        let roots = d.roots();
+        let mut vis = vec![];
+        let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut depth = HashMap::new();
+        let mut branch = HashMap::new();
+        let mut hidden = HashMap::new();
+        let all_kids: HashMap<u32, Vec<u32>> = {
+            let mut m: HashMap<u32, Vec<u32>> = HashMap::new();
+            for n in &d.nodes {
+                if let Some(p) = n.parent.filter(|p| d.exists(*p)) {
+                    m.entry(p).or_default().push(n.id);
+                }
+            }
+            m
+        };
+        fn count(id: u32, all: &HashMap<u32, Vec<u32>>, guard: usize) -> u32 {
+            if guard == 0 {
+                return 0;
+            }
+            all.get(&id).map(|k| k.iter().map(|c| 1 + count(*c, all, guard - 1)).sum()).unwrap_or(0)
+        }
+        // Depth first from the roots: a folded node's children stay out.
+        let mut stack: Vec<(u32, u32, usize)> = roots.iter().enumerate().rev().map(|(i, r)| (*r, 0, i)).collect();
+        let mut seen = HashSet::new();
+        while let Some((id, dp, br)) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            vis.push(id);
+            depth.insert(id, dp);
+            branch.insert(id, br);
+            let Some(n) = d.node(id) else { continue };
+            let ks = all_kids.get(&id).cloned().unwrap_or_default();
+            if n.collapsed && !ks.is_empty() {
+                hidden.insert(id, count(id, &all_kids, d.nodes.len()));
+                kids.insert(id, vec![]);
+                continue;
+            }
+            kids.insert(id, ks.clone());
+            for (i, c) in ks.iter().enumerate().rev() {
+                let b = if dp == 0 { i } else { br };
+                stack.push((*c, dp + 1, b));
+            }
+        }
+        let mut w = Work { d, vis, kids, size: HashMap::new(), depth, branch, hidden, lines: HashMap::new(), shape: HashMap::new(), roots };
+        // Flows: a node nothing leads to starts it; one that leads nowhere ends it.
+        let has_out: HashSet<u32> = d.nodes.iter().filter_map(|n| n.parent).chain(d.links.iter().map(|l| l.from)).collect();
+        let led_to: HashSet<u32> = d.nodes.iter().filter(|n| n.parent.is_some()).map(|n| n.id).chain(d.links.iter().map(|l| l.to)).collect();
+        for id in w.vis.clone() {
+            let Some(n) = d.node(id) else { continue };
+            let dp = w.depth[&id];
+            let shape = resolve_shape(d, n, dp, has_out.contains(&id), !led_to.contains(&id));
+            let lines = text_lines(m, d, n, dp);
+            let tw = lines.iter().map(|l| l.w).fold(0.0, f64::max);
+            let th: f64 = lines.iter().map(line_h).sum();
+            let s = lines.first().map(|l| l.size).unwrap_or(d.size);
+            w.size.insert(id, shape_box(shape, tw, th, s));
+            w.lines.insert(id, lines);
+            w.shape.insert(id, shape);
+        }
+        w
+    }
+    fn kids_of(&self, id: u32) -> &[u32] {
+        self.kids.get(&id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+}
+
+fn resolve_shape(d: &Diagram, n: &GNode, depth: u32, has_out: bool, source: bool) -> NodeShape {
+    if n.shape != NodeShape::Auto {
+        return n.shape;
+    }
+    if d.shape != NodeShape::Auto {
+        return d.shape;
+    }
+    match d.kind {
+        DiagramKind::MindMap => match depth {
+            0 => NodeShape::RoundRect,
+            1 => NodeShape::Pill,
+            _ => NodeShape::Underline,
+        },
+        DiagramKind::OrgChart | DiagramKind::Tree => NodeShape::RoundRect,
+        DiagramKind::Flow => {
+            if n.text.trim_end().ends_with('?') {
+                NodeShape::Diamond
+            } else if source || !has_out {
+                NodeShape::Pill
+            } else {
+                NodeShape::Rect
+            }
+        }
+        DiagramKind::Radial => {
+            if depth == 0 {
+                NodeShape::Circle
+            } else {
+                NodeShape::Pill
+            }
+        }
+        DiagramKind::Network => NodeShape::Pill,
+    }
+}
+
+fn links_style(d: &Diagram) -> LinkStyle {
+    match d.links_as {
+        LinkStyle::Auto => match d.kind {
+            DiagramKind::MindMap | DiagramKind::Radial => LinkStyle::Curved,
+            DiagramKind::OrgChart | DiagramKind::Flow | DiagramKind::Tree => LinkStyle::Elbow,
+            DiagramKind::Network => LinkStyle::Straight,
+        },
+        s => s,
+    }
+}
+
+/// A point in a tree's own frame (across, along) on the page.
+fn map_pt(dir: Dir, c: f64, m: f64) -> Point {
+    match dir {
+        Dir::Down => Point::new(c, m),
+        Dir::Up => Point::new(c, -m),
+        Dir::Right => Point::new(m, c),
+        Dir::Left => Point::new(-m, c),
+    }
+}
+
+/// The box (c0..c1 across, m0..m1 along) on the page.
+fn map_rect(dir: Dir, c0: f64, m0: f64, c1: f64, m1: f64) -> Rect {
+    let (a, b) = (map_pt(dir, c0, m0), map_pt(dir, c1, m1));
+    Rect::from_points(a, b)
+}
+
+/// The tidy layout of the subtree under `v`: each child's place across, relative to its parent
+/// (in `rel`), and the subtree's outline level by level (from `v`'s own level).
+fn tidy(v: u32, w: &Work, across: &dyn Fn(u32) -> f64, gap: f64, rel: &mut HashMap<u32, f64>) -> Vec<(f64, f64)> {
+    let half = across(v) / 2.0;
+    let kids = w.kids_of(v).to_vec();
+    if kids.is_empty() {
+        return vec![(-half, half)];
+    }
+    let mut acc: Vec<(f64, f64)> = vec![];
+    let mut offs: Vec<(u32, f64)> = vec![];
+    for c in kids {
+        let sub = tidy(c, w, across, gap, rel);
+        let s = if offs.is_empty() {
+            0.0
+        } else {
+            let mut s = f64::MIN;
+            for (i, (lo, _)) in sub.iter().enumerate() {
+                if let Some((_, hi)) = acc.get(i) {
+                    s = s.max(hi + gap - lo);
+                }
+            }
+            if s == f64::MIN {
+                0.0
+            } else {
+                s
+            }
+        };
+        for (i, (lo, hi)) in sub.iter().enumerate() {
+            let (lo, hi) = (lo + s, hi + s);
+            match acc.get_mut(i) {
+                Some(a) => {
+                    a.0 = a.0.min(lo);
+                    a.1 = a.1.max(hi);
+                }
+                None => acc.push((lo, hi)),
+            }
+        }
+        offs.push((c, s));
+    }
+    let mid = (offs.first().map(|o| o.1).unwrap_or(0.0) + offs.last().map(|o| o.1).unwrap_or(0.0)) / 2.0;
+    for (c, s) in &offs {
+        rel.insert(*c, s - mid);
+    }
+    let mut contour = vec![(-half, half)];
+    contour.extend(acc.into_iter().map(|(lo, hi)| (lo - mid, hi - mid)));
+    contour
+}
+
+/// Places a forest side by side across, every subtree tidy; returns each node's place across.
+fn forest(roots: &[u32], w: &Work, across: &dyn Fn(u32) -> f64, gap: f64, spread: f64) -> HashMap<u32, f64> {
+    let mut rel = HashMap::new();
+    let mut acc: Vec<(f64, f64)> = vec![];
+    let mut tops: Vec<(u32, f64)> = vec![];
+    for r in roots {
+        let sub = tidy(*r, w, across, gap, &mut rel);
+        let s = if tops.is_empty() {
+            0.0
+        } else {
+            let mut s = f64::MIN;
+            for (i, (lo, _)) in sub.iter().enumerate() {
+                if let Some((_, hi)) = acc.get(i) {
+                    s = s.max(hi + spread - lo);
+                }
+            }
+            if s == f64::MIN {
+                0.0
+            } else {
+                s
+            }
+        };
+        for (i, (lo, hi)) in sub.iter().enumerate() {
+            match acc.get_mut(i) {
+                Some(a) => {
+                    a.0 = a.0.min(lo + s);
+                    a.1 = a.1.max(hi + s);
+                }
+                None => acc.push((lo + s, hi + s)),
+            }
+        }
+        tops.push((*r, s));
+    }
+    let mut pos = HashMap::new();
+    let mut stack: Vec<(u32, f64)> = tops;
+    while let Some((id, at)) = stack.pop() {
+        pos.insert(id, at);
+        for c in w.kids_of(id) {
+            stack.push((*c, at + rel.get(c).copied().unwrap_or(0.0)));
+        }
+    }
+    pos
+}
+
+/// An edge between two points: right angles, a curve or a straight line, leaving and arriving
+/// along `axis` (the way the tree grows).
+fn route(style: LinkStyle, a: Point, b: Point, axis: Vec2, mid: Option<f64>) -> BezPath {
+    let mut p = BezPath::new();
+    p.move_to(a);
+    match style {
+        LinkStyle::Elbow => {
+            if axis.y.abs() > axis.x.abs() {
+                let m = mid.unwrap_or((a.y + b.y) / 2.0);
+                p.line_to((a.x, m));
+                p.line_to((b.x, m));
+            } else {
+                let m = mid.unwrap_or((a.x + b.x) / 2.0);
+                p.line_to((m, a.y));
+                p.line_to((m, b.y));
+            }
+            p.line_to(b);
+        }
+        LinkStyle::Curved | LinkStyle::Auto => {
+            let along = (b - a).dot(axis).abs() * 0.5;
+            p.curve_to(a + axis * along, b - axis * along, b);
+        }
+        LinkStyle::Straight => p.line_to(b),
+    }
+    p
+}
+
+/// Where the line from a node's centre towards `to` leaves its outline.
+fn boundary(r: Rect, shape: NodeShape, to: Point) -> Point {
+    let c = r.center();
+    let v = to - c;
+    if v.hypot() < 1e-9 {
+        return c;
+    }
+    let (hw, hh) = (r.width() / 2.0, r.height() / 2.0);
+    match shape {
+        NodeShape::Ellipse | NodeShape::Circle => {
+            let t = 1.0 / ((v.x / hw.max(1e-9)).powi(2) + (v.y / hh.max(1e-9)).powi(2)).sqrt();
+            c + v * t
+        }
+        NodeShape::Diamond => {
+            let t = 1.0 / (v.x.abs() / hw.max(1e-9) + v.y.abs() / hh.max(1e-9));
+            c + v * t
+        }
+        _ => {
+            let t = (hw / v.x.abs().max(1e-9)).min(hh / v.y.abs().max(1e-9));
+            c + v * t
+        }
+    }
+}
+
+/// The point halfway along a path.
+fn halfway(p: &BezPath) -> Point {
+    let segs: Vec<kurbo::PathSeg> = p.segments().collect();
+    let lens: Vec<f64> = segs.iter().map(|s| kurbo::ParamCurveArclen::arclen(s, 0.1)).collect();
+    let total: f64 = lens.iter().sum();
+    let mut left = total / 2.0;
+    for (s, l) in segs.iter().zip(&lens) {
+        if left <= *l {
+            let t = if *l > 0.0 { left / l } else { 0.0 };
+            return s.eval(t);
+        }
+        left -= l;
+    }
+    segs.last().map(|s| s.eval(1.0)).unwrap_or(Point::ZERO)
+}
+
+/// The way a path arrives at its end.
+fn arrival(p: &BezPath) -> Option<(Point, Vec2)> {
+    let last = p.segments().last()?;
+    let end = last.eval(1.0);
+    let before = match last {
+        kurbo::PathSeg::Line(l) => l.p0,
+        kurbo::PathSeg::Quad(q) => q.p1,
+        kurbo::PathSeg::Cubic(c) => {
+            if c.p2.distance(c.p3) > 1e-6 {
+                c.p2
+            } else {
+                c.p1
+            }
+        }
+    };
+    let v = end - before;
+    (v.hypot() > 1e-9).then(|| (end, v / v.hypot()))
+}
+
+/// Lays out a diagram (nothing kept from before but a network's places).
+pub fn layout(d: &Diagram, fonts: &FontDb) -> Laid {
+    layout_from(d, fonts, &HashMap::new())
+}
+
+fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid {
+    let m = Measure::new(fonts, &d.font);
+    let w = Work::new(d, &m);
+    let mut rects: HashMap<u32, Rect> = HashMap::new();
+    let mut edges: Vec<LEdge> = vec![];
+    let mut outs: HashMap<u32, Vec2> = HashMap::new();
+    let mut places: HashMap<u32, Point> = HashMap::new();
+    let style = links_style(d);
+    let theme = &THEMES[d.theme % THEMES.len()];
+    match d.kind {
+        DiagramKind::MindMap => mind_map(&w, &mut rects, &mut outs),
+        DiagramKind::OrgChart | DiagramKind::Tree => tree(&w, d.dir, &mut rects, &mut outs),
+        DiagramKind::Radial => radial(&w, &mut rects, &mut outs),
+        DiagramKind::Flow => flow(&w, d.dir, style, &mut rects, &mut edges, &mut outs),
+        DiagramKind::Network => network(&w, prev, &mut rects, &mut places, &mut outs),
+    }
+    // The nodes' look.
+    let base = |id: u32| -> Rgba {
+        let dp = w.depth.get(&id).copied().unwrap_or(0);
+        let br = w.branch.get(&id).copied().unwrap_or(0);
+        match d.kind {
+            DiagramKind::MindMap | DiagramKind::Radial => {
+                if dp == 0 {
+                    hex(theme.root)
+                } else {
+                    hex(theme.colors[br % 6])
+                }
+            }
+            DiagramKind::OrgChart | DiagramKind::Tree => {
+                if dp == 0 {
+                    hex(theme.root)
+                } else {
+                    hex(theme.colors[(dp as usize - 1) % 6])
+                }
+            }
+            DiagramKind::Flow => hex(match w.shape.get(&id) {
+                Some(NodeShape::Pill) => theme.colors[1],
+                Some(NodeShape::Diamond) => theme.colors[2],
+                Some(NodeShape::Parallelogram) => theme.colors[4],
+                Some(NodeShape::Document) => theme.colors[5],
+                Some(NodeShape::Hexagon) => theme.colors[3],
+                _ => theme.colors[0],
+            }),
+            DiagramKind::Network => hex(theme.colors[(dp as usize) % 6]),
+        }
+    };
+    // A main branch coloured by hand passes its colour to its lines and its underlined ideas.
+    let branch_fill = |id: u32| -> Option<Rgba> {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let n = d.node(c)?;
+            if n.fill.is_some() && w.depth.get(&c).copied().unwrap_or(0) >= 1 {
+                return n.fill;
+            }
+            cur = n.parent;
+        }
+        None
+    };
+    let mut nodes = vec![];
+    for id in &w.vis {
+        let Some(r) = rects.get(id).copied() else { continue };
+        let Some(n) = d.node(*id) else { continue };
+        let shape = w.shape[id];
+        let tree_colour = matches!(d.kind, DiagramKind::MindMap | DiagramKind::Radial).then(|| branch_fill(*id)).flatten();
+        let colour = n.fill.or(tree_colour).unwrap_or_else(|| base(*id));
+        let dp = w.depth[id];
+        let (fill, ink) = if shape.open() { (Rgba::CLEAR, hex(INK)) } else { (colour, if luminance(colour) < 0.62 { Rgba::WHITE } else { hex(INK) }) };
+        let accent_w = d.link_width * match dp {
+            0 | 1 => 2.4,
+            2 => 1.6,
+            _ => 1.2,
+        };
+        nodes.push(LNode {
+            id: *id,
+            rect: r,
+            shape,
+            fill,
+            stroke: darker(colour, 0.22),
+            ink,
+            accent: colour,
+            accent_w,
+            lines: w.lines[id].clone(),
+            depth: dp,
+            hidden: w.hidden.get(id).copied().unwrap_or(0),
+            out: outs.get(id).copied().unwrap_or(Vec2::new(1.0, 0.0)),
+        });
+    }
+    // The lines of trees: each child's to its parent.
+    if d.kind != DiagramKind::Flow {
+        for id in &w.vis {
+            let Some(p) = d.node(*id).and_then(|n| n.parent) else { continue };
+            let (Some(rp), Some(rc)) = (rects.get(&p).copied(), rects.get(id).copied()) else { continue };
+            let (sp, sc) = (w.shape[&p], w.shape[id]);
+            let dp = w.depth[id];
+            let colour = match d.kind {
+                DiagramKind::MindMap | DiagramKind::Radial => branch_fill(*id).unwrap_or_else(|| base(*id)),
+                _ => hex(theme.line),
+            };
+            let width = match d.kind {
+                DiagramKind::MindMap => d.link_width * if dp <= 1 { 2.4 } else if dp == 2 { 1.6 } else { 1.2 },
+                _ => d.link_width,
+            };
+            let path = tree_line(d, &w, p, *id, rp, rc, sp, sc, style);
+            let label = d.node(*id).map(|n| n.label.clone()).unwrap_or_default();
+            let arrow = if d.arrows { arrival(&path) } else { None };
+            let label_at = halfway(&path);
+            edges.push(LEdge { from: p, to: *id, path, width, color: colour, arrow, dashed: false, label, label_at, link: None });
+        }
+        // Links across the tree (dashed in mind maps, radial maps, org charts and trees).
+        for (i, l) in d.links.iter().enumerate() {
+            let (Some(ra), Some(rb)) = (rects.get(&l.from).copied(), rects.get(&l.to).copied()) else { continue };
+            let (sa, sb) = (w.shape[&l.from], w.shape[&l.to]);
+            let (a, b) = (boundary(ra, sa, rb.center()), boundary(rb, sb, ra.center()));
+            let mut path = BezPath::new();
+            path.move_to(a);
+            if d.kind == DiagramKind::Network {
+                path.line_to(b);
+            } else {
+                // A gentle arc beside the straight line.
+                let mid = a.midpoint(b);
+                let n = Vec2::new(-(b - a).y, (b - a).x) * 0.18;
+                path.quad_to(mid + n, b);
+            }
+            let arrow = if d.arrows || d.kind != DiagramKind::Network { arrival(&path) } else { None };
+            let dashed = d.kind != DiagramKind::Network;
+            let label_at = halfway(&path);
+            edges.push(LEdge { from: l.from, to: l.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed, label: l.label.clone(), label_at, link: Some(i) });
+        }
+    }
+    let mut bounds: Option<Rect> = None;
+    let mut grow = |r: Rect| bounds = Some(bounds.map(|b| b.union(r)).unwrap_or(r));
+    for n in &nodes {
+        grow(n.rect);
+        if n.hidden > 0 {
+            grow(Rect::from_center_size(fold_badge(n), (18.0, 18.0)));
+        }
+    }
+    for e in &edges {
+        grow(e.path.bounding_box());
+        if !e.label.is_empty() {
+            grow(Rect::from_center_size(e.label_at, (e.label.chars().count() as f64 * d.size * 0.6 + 12.0, d.size * 1.6)));
+        }
+    }
+    let bounds = bounds.unwrap_or(Rect::new(-60.0, -20.0, 60.0, 20.0)).inflate(6.0, 6.0);
+    Laid { key: d.content_key(), bounds, nodes, edges, places }
+}
+
+/// A child's line to its parent in a tree, mind map or radial map.
+#[allow(clippy::too_many_arguments)]
+fn tree_line(d: &Diagram, w: &Work, p: u32, c: u32, rp: Rect, rc: Rect, sp: NodeShape, sc: NodeShape, style: LinkStyle) -> BezPath {
+    let _ = c;
+    match d.kind {
+        DiagramKind::MindMap => {
+            let right = rc.center().x >= rp.center().x;
+            let s = if right { 1.0 } else { -1.0 };
+            let dp = w.depth.get(&p).copied().unwrap_or(0);
+            // From the parent's side (an underlined idea's line goes on from its underline's end)
+            // to the child's (an underlined one is reached at its underline).
+            let a = if sp == NodeShape::Underline {
+                Point::new(if right { rp.x1 } else { rp.x0 }, rp.y1)
+            } else if dp == 0 {
+                Point::new(if right { rp.x1 - rp.width() * 0.08 } else { rp.x0 + rp.width() * 0.08 }, rp.center().y)
+            } else {
+                Point::new(if right { rp.x1 } else { rp.x0 }, rp.center().y)
+            };
+            let b = if sc == NodeShape::Underline { Point::new(if right { rc.x0 } else { rc.x1 }, rc.y1) } else { Point::new(if right { rc.x0 } else { rc.x1 }, rc.center().y) };
+            route(style, a, b, Vec2::new(s, 0.0), None)
+        }
+        DiagramKind::Radial | DiagramKind::Network => {
+            let (a, b) = (boundary(rp, sp, rc.center()), boundary(rc, sc, rp.center()));
+            let v = b - a;
+            let axis = if v.hypot() > 1e-9 { v / v.hypot() } else { Vec2::new(1.0, 0.0) };
+            let st = if d.kind == DiagramKind::Network && d.links_as == LinkStyle::Auto { LinkStyle::Straight } else if style == LinkStyle::Elbow { LinkStyle::Curved } else { style };
+            route(st, a, b, axis, None)
+        }
+        _ => {
+            let dir = d.dir;
+            let (axis, a, b) = match dir {
+                Dir::Down => (Vec2::new(0.0, 1.0), Point::new(rp.center().x, rp.y1), Point::new(rc.center().x, rc.y0)),
+                Dir::Up => (Vec2::new(0.0, -1.0), Point::new(rp.center().x, rp.y0), Point::new(rc.center().x, rc.y1)),
+                Dir::Right => (Vec2::new(1.0, 0.0), Point::new(rp.x1, rp.center().y), Point::new(rc.x0, rc.center().y)),
+                Dir::Left => (Vec2::new(-1.0, 0.0), Point::new(rp.x0, rp.center().y), Point::new(rc.x1, rc.center().y)),
+            };
+            // Siblings share the bus halfway between the levels.
+            let mid = match dir {
+                Dir::Down => rc.y0 - d.level_gap / 2.0,
+                Dir::Up => rc.y1 + d.level_gap / 2.0,
+                Dir::Right => rc.x0 - d.level_gap / 2.0,
+                Dir::Left => rc.x1 + d.level_gap / 2.0,
+            };
+            route(style, a, b, axis, Some(mid))
+        }
+    }
+}
+
+/// Org charts and trees: tidy trees by levels, growing along `dir`.
+fn tree(w: &Work, dir: Dir, rects: &mut HashMap<u32, Rect>, outs: &mut HashMap<u32, Vec2>) {
+    let d = w.d;
+    let horizontal = dir.horizontal();
+    let across = |id: u32| {
+        let (sw, sh) = w.size[&id];
+        if horizontal {
+            sh
+        } else {
+            sw
+        }
+    };
+    let along = |id: u32| {
+        let (sw, sh) = w.size[&id];
+        if horizontal {
+            sw
+        } else {
+            sh
+        }
+    };
+    let pos = forest(&w.roots, w, &across, d.gap, d.gap * 2.5);
+    // Each level as deep as its deepest node.
+    let mut level: Vec<f64> = vec![];
+    for id in &w.vis {
+        let dp = w.depth[id] as usize;
+        if level.len() <= dp {
+            level.resize(dp + 1, 0.0);
+        }
+        level[dp] = level[dp].max(along(*id));
+    }
+    let mut start = vec![0.0; level.len()];
+    for i in 1..level.len() {
+        start[i] = start[i - 1] + level[i - 1] + d.level_gap;
+    }
+    let out = map_pt(dir, 0.0, 1.0).to_vec2();
+    for id in &w.vis {
+        let c = pos.get(id).copied().unwrap_or(0.0);
+        let m0 = start[w.depth[id] as usize];
+        let (cs, ms) = (across(*id), along(*id));
+        rects.insert(*id, map_rect(dir, c - cs / 2.0, m0, c + cs / 2.0, m0 + ms));
+        outs.insert(*id, out);
+    }
+}
+
+/// Mind maps: the central idea in the middle and its main branches on both sides, each side a
+/// tidy tree growing outwards in columns.
+fn mind_map(w: &Work, rects: &mut HashMap<u32, Rect>, outs: &mut HashMap<u32, Vec2>) {
+    let d = w.d;
+    let Some(&root) = w.roots.first() else { return };
+    let (rw, rh) = w.size[&root];
+    rects.insert(root, Rect::new(-rw / 2.0, -rh / 2.0, rw / 2.0, rh / 2.0));
+    outs.insert(root, Vec2::new(1.0, 0.0));
+    // The main branches split by weight (their leaves), the first ones on the right; a branch
+    // put on a side by hand stays there.
+    fn leaves(id: u32, w: &Work) -> usize {
+        let k = w.kids_of(id);
+        if k.is_empty() {
+            1
+        } else {
+            k.iter().map(|c| leaves(*c, w)).sum()
+        }
+    }
+    let mains = w.kids_of(root).to_vec();
+    let total: usize = mains.iter().map(|c| leaves(*c, w)).sum();
+    let (mut right, mut left): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
+    let mut weight = 0;
+    for c in &mains {
+        let side = d.node(*c).and_then(|n| n.left);
+        let goes_left = match side {
+            Some(l) => l,
+            None => weight * 2 >= total && mains.len() > 1,
+        };
+        if goes_left {
+            left.push(*c);
+        } else {
+            right.push(*c);
+            weight += leaves(*c, w);
+        }
+    }
+    // Clockwise: the left side reads from the bottom up.
+    left.reverse();
+    let across = |id: u32| w.size[&id].1;
+    for (side, list) in [(1.0, right), (-1.0, left)] {
+        if list.is_empty() {
+            continue;
+        }
+        let pos = forest(&list, w, &across, d.gap, d.gap * 1.6);
+        // Centred on the central idea.
+        let mut lo = f64::MAX;
+        let mut hi = f64::MIN;
+        let mut ids = vec![];
+        let mut stack = list.clone();
+        while let Some(id) = stack.pop() {
+            ids.push(id);
+            let c = pos.get(&id).copied().unwrap_or(0.0);
+            lo = lo.min(c - across(id) / 2.0);
+            hi = hi.max(c + across(id) / 2.0);
+            stack.extend(w.kids_of(id).iter().copied());
+        }
+        let shift = -(lo + hi) / 2.0;
+        // Columns: each depth as wide as its widest idea on this side.
+        let mut col: Vec<f64> = vec![0.0];
+        for id in &ids {
+            let dp = w.depth[id] as usize;
+            if col.len() <= dp {
+                col.resize(dp + 1, 0.0);
+            }
+            col[dp] = col[dp].max(w.size[id].0);
+        }
+        let mut start = vec![0.0; col.len()];
+        if start.len() > 1 {
+            start[1] = rw / 2.0 + d.level_gap;
+        }
+        for i in 2..col.len() {
+            start[i] = start[i - 1] + col[i - 1] + d.level_gap * 0.8;
+        }
+        for id in ids {
+            let (sw, sh) = w.size[&id];
+            let y = pos.get(&id).copied().unwrap_or(0.0) + shift;
+            let x0 = start[w.depth[&id] as usize];
+            let r = if side > 0.0 { Rect::new(x0, y - sh / 2.0, x0 + sw, y + sh / 2.0) } else { Rect::new(-x0 - sw, y - sh / 2.0, -x0, y + sh / 2.0) };
+            rects.insert(id, r);
+            outs.insert(id, Vec2::new(side, 0.0));
+        }
+    }
+    // Other roots (ideas floating apart) below the map, each with its own branches.
+    let mut y = rects.values().map(|r| r.y1).fold(0.0, f64::max) + d.level_gap;
+    for r in w.roots.iter().skip(1) {
+        let pos = forest(&[*r], w, &across, d.gap, d.gap);
+        let mut lo = f64::MAX;
+        let mut stack = vec![*r];
+        while let Some(id) = stack.pop() {
+            lo = lo.min(pos[&id] - w.size[&id].1 / 2.0);
+            stack.extend(w.kids_of(id).iter().copied());
+        }
+        let mut bottom = y;
+        let mut stack = vec![(*r, -rw / 2.0)];
+        while let Some((id, x)) = stack.pop() {
+            let (sw, sh) = w.size[&id];
+            let cy = pos[&id] - lo + y;
+            let rr = Rect::new(x, cy - sh / 2.0, x + sw, cy + sh / 2.0);
+            bottom = bottom.max(rr.y1);
+            rects.insert(id, rr);
+            outs.insert(id, Vec2::new(1.0, 0.0));
+            for c in w.kids_of(id) {
+                stack.push((*c, x + sw + d.level_gap * 0.8));
+            }
+        }
+        y = bottom + d.level_gap;
+    }
+}
+
+/// Radial maps: rings round the centre, each branch a wedge as wide as its leaves.
+fn radial(w: &Work, rects: &mut HashMap<u32, Rect>, outs: &mut HashMap<u32, Vec2>) {
+    let d = w.d;
+    let Some(&root) = w.roots.first() else { return };
+    fn leaves(id: u32, w: &Work) -> f64 {
+        let k = w.kids_of(id);
+        if k.is_empty() {
+            1.0
+        } else {
+            k.iter().map(|c| leaves(*c, w)).sum()
+        }
+    }
+    let diag = |id: u32| {
+        let (a, b) = w.size[&id];
+        a.hypot(b)
+    };
+    // Each ring far enough out for its nodes to fit round it.
+    let mut by_depth: Vec<Vec<u32>> = vec![];
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let dp = w.depth[&id] as usize;
+        if by_depth.len() <= dp {
+            by_depth.resize(dp + 1, vec![]);
+        }
+        by_depth[dp].push(id);
+        stack.extend(w.kids_of(id).iter().copied());
+    }
+    let mut radius = vec![0.0f64; by_depth.len()];
+    for dp in 1..by_depth.len() {
+        let biggest = by_depth[dp].iter().map(|i| diag(*i)).fold(0.0, f64::max);
+        let before = by_depth[dp - 1].iter().map(|i| diag(*i)).fold(0.0, f64::max);
+        let round: f64 = by_depth[dp].iter().map(|i| diag(*i) * 0.8 + d.gap).sum();
+        radius[dp] = (radius[dp - 1] + (before + biggest) / 2.0 + d.level_gap * 0.6).max(round / std::f64::consts::TAU);
+    }
+    let mut stack = vec![(root, -std::f64::consts::FRAC_PI_2 - std::f64::consts::PI, std::f64::consts::TAU)];
+    while let Some((id, a0, span)) = stack.pop() {
+        let dp = w.depth[&id] as usize;
+        let mid = a0 + span / 2.0;
+        let r = radius[dp];
+        let c = Point::new(r * mid.cos(), r * mid.sin());
+        let (sw, sh) = w.size[&id];
+        rects.insert(id, Rect::from_center_size(c, (sw, sh)));
+        outs.insert(id, if dp == 0 { Vec2::new(1.0, 0.0) } else { Vec2::new(mid.cos(), mid.sin()) });
+        let kids = w.kids_of(id);
+        let total: f64 = kids.iter().map(|k| leaves(*k, w)).sum();
+        let mut a = a0;
+        for k in kids {
+            let s = span * leaves(*k, w) / total.max(1.0);
+            stack.push((*k, a, s));
+            a += s;
+        }
+    }
+    // Ideas apart from the centre, below the rings.
+    let mut y = rects.values().map(|r| r.y1).fold(0.0, f64::max) + d.level_gap;
+    for r in w.roots.iter().skip(1) {
+        let mut stack = vec![*r];
+        let mut x = rects.values().map(|r| r.x0).fold(0.0, f64::min);
+        while let Some(id) = stack.pop() {
+            let (sw, sh) = w.size[&id];
+            rects.insert(id, Rect::new(x, y, x + sw, y + sh));
+            outs.insert(id, Vec2::new(1.0, 0.0));
+            x += sw + d.gap;
+            stack.extend(w.kids_of(id).iter().copied());
+        }
+        y += d.size * 3.0 + d.gap;
+    }
+}
+
+/// Flowcharts by layers (Sugiyama): loops turned back, long links through every layer, crossings
+/// reduced by barycentres, then positions straightened and links routed.
+fn flow(w: &Work, dir: Dir, style: LinkStyle, rects: &mut HashMap<u32, Rect>, edges: &mut Vec<LEdge>, outs: &mut HashMap<u32, Vec2>) {
+    let d = w.d;
+    let theme = &THEMES[d.theme % THEMES.len()];
+    let vis: HashSet<u32> = w.vis.iter().copied().collect();
+    // Every line: children to parents, then the links.
+    struct E {
+        from: u32,
+        to: u32,
+        label: String,
+        link: Option<usize>,
+        back: bool,
+    }
+    let mut es: Vec<E> = vec![];
+    for id in &w.vis {
+        if let Some(p) = d.node(*id).and_then(|n| n.parent).filter(|p| vis.contains(p)) {
+            es.push(E { from: p, to: *id, label: d.node(*id).map(|n| n.label.clone()).unwrap_or_default(), link: None, back: false });
+        }
+    }
+    for (i, l) in d.links.iter().enumerate() {
+        if vis.contains(&l.from) && vis.contains(&l.to) && l.from != l.to {
+            es.push(E { from: l.from, to: l.to, label: l.label.clone(), link: Some(i), back: false });
+        }
+    }
+    let index: HashMap<u32, usize> = w.vis.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let n = w.vis.len();
+    let mut out_e: Vec<Vec<usize>> = vec![vec![]; n];
+    let mut in_count = vec![0usize; n];
+    for (k, e) in es.iter().enumerate() {
+        out_e[index[&e.from]].push(k);
+        in_count[index[&e.to]] += 1;
+    }
+    // Loops: a depth-first walk from the sources marks the lines that go back.
+    let mut state = vec![0u8; n];
+    let starts: Vec<usize> = (0..n).filter(|i| in_count[*i] == 0).chain(0..n).collect();
+    for s in starts {
+        if state[s] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(usize, usize)> = vec![(s, 0)];
+        state[s] = 1;
+        while let Some(top) = stack.last_mut() {
+            let (v, i) = (top.0, top.1);
+            if i < out_e[v].len() {
+                top.1 += 1;
+                let k = out_e[v][i];
+                let t = index[&es[k].to];
+                match state[t] {
+                    0 => {
+                        state[t] = 1;
+                        stack.push((t, 0));
+                    }
+                    1 => es[k].back = true,
+                    _ => {}
+                }
+            } else {
+                state[v] = 2;
+                stack.pop();
+            }
+        }
+    }
+    // Layers: the longest way from a source (lines that go back counted the other way).
+    let fwd = |e: &E| if e.back { (index[&e.to], index[&e.from]) } else { (index[&e.from], index[&e.to]) };
+    let mut indeg = vec![0usize; n];
+    let mut succ: Vec<Vec<usize>> = vec![vec![]; n];
+    for e in &es {
+        let (a, b) = fwd(e);
+        if a != b {
+            succ[a].push(b);
+            indeg[b] += 1;
+        }
+    }
+    let mut layer = vec![0usize; n];
+    let mut queue: std::collections::VecDeque<usize> = (0..n).filter(|i| indeg[*i] == 0).collect();
+    let mut left = indeg.clone();
+    while let Some(v) = queue.pop_front() {
+        for &t in &succ[v] {
+            layer[t] = layer[t].max(layer[v] + 1);
+            left[t] -= 1;
+            if left[t] == 0 {
+                queue.push_back(t);
+            }
+        }
+    }
+    let layers_n = layer.iter().copied().max().unwrap_or(0) + 1;
+    // Items in each layer: the nodes, and a point for each layer a long line goes through.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Item {
+        Node(usize),
+        Via(usize, usize),
+    }
+    let key = |it: Item| match it {
+        Item::Node(i) => (0u8, i, 0usize),
+        Item::Via(k, l) => (1u8, k, l),
+    };
+    let mut layers: Vec<Vec<Item>> = vec![vec![]; layers_n];
+    for i in 0..n {
+        layers[layer[i]].push(Item::Node(i));
+    }
+    // Each line's chain of items, top to bottom.
+    let mut chains: Vec<Vec<Item>> = vec![];
+    for (k, e) in es.iter().enumerate() {
+        let (a, b) = fwd(e);
+        let mut chain = vec![Item::Node(a)];
+        if layer[b] > layer[a] + 1 {
+            for l in layer[a] + 1..layer[b] {
+                let it = Item::Via(k, l);
+                layers[l].push(it);
+                chain.push(it);
+            }
+        }
+        chain.push(Item::Node(b));
+        chains.push(chain);
+    }
+    // Neighbours up and down.
+    let mut up: HashMap<(u8, usize, usize), Vec<Item>> = HashMap::new();
+    let mut down: HashMap<(u8, usize, usize), Vec<Item>> = HashMap::new();
+    for ch in &chains {
+        for pair in ch.windows(2) {
+            if pair[0] == pair[1] {
+                continue;
+            }
+            down.entry(key(pair[0])).or_default().push(pair[1]);
+            up.entry(key(pair[1])).or_default().push(pair[0]);
+        }
+    }
+    // Crossings: barycentre sweeps down and up.
+    let mut order: HashMap<(u8, usize, usize), f64> = HashMap::new();
+    for l in &layers {
+        for (i, it) in l.iter().enumerate() {
+            order.insert(key(*it), i as f64);
+        }
+    }
+    for round in 0..8 {
+        let downwards = round % 2 == 0;
+        let range: Vec<usize> = if downwards { (1..layers_n).collect() } else { (0..layers_n.saturating_sub(1)).rev().collect() };
+        for li in range {
+            let mut scored: Vec<(f64, f64, Item)> = layers[li]
+                .iter()
+                .map(|it| {
+                    let nb = if downwards { up.get(&key(*it)) } else { down.get(&key(*it)) };
+                    let own = order[&key(*it)];
+                    let bc = nb.filter(|v| !v.is_empty()).map(|v| v.iter().map(|x| order[&key(*x)]).sum::<f64>() / v.len() as f64).unwrap_or(own);
+                    (bc, own, *it)
+                })
+                .collect();
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            layers[li] = scored.iter().map(|s| s.2).collect();
+            for (i, it) in layers[li].iter().enumerate() {
+                order.insert(key(*it), i as f64);
+            }
+        }
+    }
+    // Sizes across and along (a long line's point is narrow).
+    let horizontal = dir.horizontal();
+    let across = |it: Item| match it {
+        Item::Node(i) => {
+            let (sw, sh) = w.size[&w.vis[i]];
+            if horizontal {
+                sh
+            } else {
+                sw
+            }
+        }
+        Item::Via(..) => d.gap * 0.4,
+    };
+    let along = |it: Item| match it {
+        Item::Node(i) => {
+            let (sw, sh) = w.size[&w.vis[i]];
+            if horizontal {
+                sw
+            } else {
+                sh
+            }
+        }
+        Item::Via(..) => 0.0,
+    };
+    // Positions across: packed, then pulled towards their neighbours, keeping the order.
+    let mut x: HashMap<(u8, usize, usize), f64> = HashMap::new();
+    for l in &layers {
+        let total: f64 = l.iter().map(|it| across(*it)).sum::<f64>() + d.gap * (l.len().saturating_sub(1)) as f64;
+        let mut at = -total / 2.0;
+        for it in l {
+            let s = across(*it);
+            x.insert(key(*it), at + s / 2.0);
+            at += s + d.gap;
+        }
+    }
+    let place = |l: &[Item], want: &[f64], x: &mut HashMap<(u8, usize, usize), f64>| {
+        let n = l.len();
+        if n == 0 {
+            return;
+        }
+        let sep = |i: usize| (across(l[i]) + across(l[i + 1])) / 2.0 + d.gap;
+        let mut f = want.to_vec();
+        for i in 1..n {
+            f[i] = f[i].max(f[i - 1] + sep(i - 1));
+        }
+        let mut b = want.to_vec();
+        for i in (0..n - 1).rev() {
+            b[i] = b[i].min(b[i + 1] - sep(i));
+        }
+        for i in 0..n {
+            x.insert(key(l[i]), (f[i] + b[i]) / 2.0);
+        }
+    };
+    for round in 0..10 {
+        let downwards = round % 2 == 0;
+        let range: Vec<usize> = if downwards { (1..layers_n).collect() } else { (0..layers_n.saturating_sub(1)).rev().collect() };
+        for li in range {
+            let l = layers[li].clone();
+            let want: Vec<f64> = l
+                .iter()
+                .map(|it| {
+                    let nb = if downwards { up.get(&key(*it)) } else { down.get(&key(*it)) };
+                    let own = x[&key(*it)];
+                    match nb.filter(|v| !v.is_empty()) {
+                        Some(v) => {
+                            let m = v.iter().map(|o| x[&key(*o)]).sum::<f64>() / v.len() as f64;
+                            own * 0.25 + m * 0.75
+                        }
+                        None => own,
+                    }
+                })
+                .collect();
+            place(&l, &want, &mut x);
+        }
+    }
+    // Layers along: each as deep as its deepest node.
+    let depth_of: Vec<f64> = layers.iter().map(|l| l.iter().map(|it| along(*it)).fold(0.0, f64::max)).collect();
+    let mut start = vec![0.0; layers_n];
+    for i in 1..layers_n {
+        start[i] = start[i - 1] + depth_of[i - 1] + d.level_gap;
+    }
+    let out = map_pt(dir, 0.0, 1.0).to_vec2();
+    for (li, l) in layers.iter().enumerate() {
+        for it in l {
+            if let Item::Node(i) = it {
+                let id = w.vis[*i];
+                let c = x[&key(*it)];
+                let (cs, ms) = (across(*it), along(*it));
+                let m0 = start[li] + (depth_of[li] - ms) / 2.0;
+                rects.insert(id, map_rect(dir, c - cs / 2.0, m0, c + cs / 2.0, m0 + ms));
+                outs.insert(id, out);
+            }
+        }
+    }
+    // The lines: down through their layers at right angles (or straight, or curved); lines
+    // going back round the side.
+    let far = layers.iter().flat_map(|l| l.iter()).map(|it| x[&key(*it)] + across(*it) / 2.0).fold(f64::MIN, f64::max);
+    let mut back_n = 0;
+    for (k, e) in es.iter().enumerate() {
+        let (ra, rb) = (rects[&e.from], rects[&e.to]);
+        let (sa, sb) = (w.shape[&e.from], w.shape[&e.to]);
+        let mut path = BezPath::new();
+        if e.back {
+            // Out of the source's far side, round the outside, into the target's far side.
+            back_n += 1;
+            let lane = far + d.gap * 0.6 + back_n as f64 * 8.0;
+            let (fa, fb) = (rect_across(dir, ra), rect_across(dir, rb));
+            let (ma, mb) = (rect_along_mid(dir, ra), rect_along_mid(dir, rb));
+            let pts = [map_pt(dir, fa.1, ma), map_pt(dir, lane, ma), map_pt(dir, lane, mb), map_pt(dir, fb.1, mb)];
+            path.move_to(pts[0]);
+            for p in &pts[1..] {
+                path.line_to(*p);
+            }
+        } else {
+            let chain = &chains[k];
+            // In the tree's frame: (across, along) of each step.
+            let mut pts: Vec<(f64, f64)> = vec![];
+            let last = *chain.last().expect("chain");
+            let (ca, cb) = (x[&key(chain[0])], x[&key(last)]);
+            let (la, lb) = (layer[index[&e.from]], layer[index[&e.to]]);
+            pts.push((ca, start[la] + (depth_of[la] + along(chain[0])) / 2.0));
+            for (step, pair) in chain.windows(2).enumerate() {
+                let li = la + step + 1;
+                let mid = start[li] - d.level_gap / 2.0;
+                let (c0, c1) = (x[&key(pair[0])], x[&key(pair[1])]);
+                pts.push((c0, mid));
+                pts.push((c1, mid));
+                if let Item::Via(..) = pair[1] {
+                    pts.push((c1, start[li] + depth_of[li]));
+                }
+            }
+            pts.push((cb, start[lb] + (depth_of[lb] - along(last)) / 2.0));
+            pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6);
+            let pts: Vec<Point> = pts.iter().map(|(c, m)| map_pt(dir, *c, *m)).collect();
+            match style {
+                LinkStyle::Straight => {
+                    let (a, b) = (boundary(ra, sa, rb.center()), boundary(rb, sb, ra.center()));
+                    path.move_to(a);
+                    path.line_to(b);
+                }
+                LinkStyle::Curved => {
+                    path.move_to(pts[0]);
+                    let end = *pts.last().expect("points");
+                    let axis = map_pt(dir, 0.0, 1.0).to_vec2();
+                    let along_len = (end - pts[0]).dot(axis).abs() * 0.5;
+                    path.curve_to(pts[0] + axis * along_len, end - axis * along_len, end);
+                }
+                _ => {
+                    path.move_to(pts[0]);
+                    for p in &pts[1..] {
+                        path.line_to(*p);
+                    }
+                }
+            }
+        }
+        let arrow = if d.arrows { arrival(&path) } else { None };
+        // The label on the line's last stretch, into its node (two lines leaving one decision
+        // part there, so their labels never meet).
+        let label_at = match path.segments().last() {
+            Some(s) => s.eval(0.45),
+            None => ra.center(),
+        };
+        let _ = horizontal;
+        edges.push(LEdge { from: e.from, to: e.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed: false, label: e.label.clone(), label_at, link: e.link });
+    }
+}
+
+fn rect_across(dir: Dir, r: Rect) -> (f64, f64) {
+    match dir {
+        Dir::Down | Dir::Up => (r.x0, r.x1),
+        Dir::Right | Dir::Left => (r.y0, r.y1),
+    }
+}
+
+fn rect_along_mid(dir: Dir, r: Rect) -> f64 {
+    match dir {
+        Dir::Down => r.center().y,
+        Dir::Up => -r.center().y,
+        Dir::Right => r.center().x,
+        Dir::Left => -r.center().x,
+    }
+}
+
+/// Networks: forces pull linked nodes together and push every pair apart, from where the nodes
+/// were (a new node starts beside the one it hangs from); nodes put by hand stay.
+fn network(w: &Work, prev: &HashMap<u32, Point>, rects: &mut HashMap<u32, Rect>, places: &mut HashMap<u32, Point>, outs: &mut HashMap<u32, Vec2>) {
+    let d = w.d;
+    let ids = &w.vis;
+    let n = ids.len();
+    if n == 0 {
+        return;
+    }
+    let index: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let mut edges: Vec<(usize, usize)> = vec![];
+    for id in ids {
+        if let Some(p) = d.node(*id).and_then(|m| m.parent).and_then(|p| index.get(&p)) {
+            edges.push((*p, index[id]));
+        }
+    }
+    for l in &d.links {
+        if let (Some(a), Some(b)) = (index.get(&l.from), index.get(&l.to)) {
+            edges.push((*a, *b));
+        }
+    }
+    let k = d.level_gap.max(30.0);
+    let mut pos: Vec<Point> = vec![Point::ZERO; n];
+    let mut known = vec![false; n];
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(p) = d.node(*id).and_then(|m| m.pin) {
+            pos[i] = Point::new(p[0], p[1]);
+            known[i] = true;
+        } else if let Some(p) = prev.get(id) {
+            pos[i] = *p;
+            known[i] = true;
+        }
+    }
+    let fresh = !known.iter().any(|k| *k);
+    for i in 0..n {
+        if known[i] {
+            continue;
+        }
+        // Beside its parent, else on a spiral.
+        let parent = d.node(ids[i]).and_then(|m| m.parent).and_then(|p| index.get(&p)).copied().filter(|p| known[*p]);
+        let a = i as f64 * 2.399_963;
+        pos[i] = match parent {
+            Some(p) => pos[p] + Vec2::new(a.cos(), a.sin()) * k,
+            None => Point::new(a.cos() * k * (i as f64).sqrt(), a.sin() * k * (i as f64).sqrt()),
+        };
+        known[i] = true;
+    }
+    let pinned: Vec<bool> = ids.iter().map(|id| d.node(*id).is_some_and(|m| m.pin.is_some())).collect();
+    let rounds = if fresh { 400 } else { 120 };
+    let mut temp = if fresh { k * 2.0 } else { k * 0.4 };
+    let radius: Vec<f64> = ids
+        .iter()
+        .map(|id| {
+            let (a, b) = w.size[id];
+            a.hypot(b) / 2.0
+        })
+        .collect();
+    for _ in 0..rounds {
+        let mut disp = vec![Vec2::ZERO; n];
+        for i in 0..n {
+            for j in i + 1..n {
+                let mut v = pos[i] - pos[j];
+                let mut dist = v.hypot();
+                if dist < 1e-6 {
+                    v = Vec2::new((i as f64 * 0.7).sin(), (j as f64 * 0.7).cos());
+                    dist = v.hypot().max(1e-6);
+                }
+                let reach = (radius[i] + radius[j] + d.gap).max(1.0);
+                let f = (k * k / dist) * if dist < reach { 3.0 } else { 1.0 };
+                let u = v / dist * f;
+                disp[i] += u;
+                disp[j] -= u;
+            }
+        }
+        for &(a, b) in &edges {
+            let v = pos[a] - pos[b];
+            let dist = v.hypot().max(1e-6);
+            let f = dist * dist / k;
+            let u = v / dist * f;
+            disp[a] -= u;
+            disp[b] += u;
+        }
+        for i in 0..n {
+            if pinned[i] {
+                continue;
+            }
+            let len = disp[i].hypot();
+            if len > 1e-9 {
+                pos[i] += disp[i] / len * len.min(temp);
+            }
+            // A little gravity keeps separate groups near.
+            pos[i] = pos[i] - pos[i].to_vec2() * 0.002;
+        }
+        temp *= 0.985;
+    }
+    // Overlaps cleared.
+    for _ in 0..30 {
+        let mut moved = false;
+        for i in 0..n {
+            for j in i + 1..n {
+                let (a, b) = (w.size[&ids[i]], w.size[&ids[j]]);
+                let dx = (pos[j].x - pos[i].x).abs() - (a.0 + b.0) / 2.0 - d.gap * 0.5;
+                let dy = (pos[j].y - pos[i].y).abs() - (a.1 + b.1) / 2.0 - d.gap * 0.5;
+                if dx < 0.0 && dy < 0.0 {
+                    moved = true;
+                    let push = if dx > dy {
+                        let s = if pos[j].x >= pos[i].x { 1.0 } else { -1.0 };
+                        Vec2::new(s * -dx / 2.0, 0.0)
+                    } else {
+                        let s = if pos[j].y >= pos[i].y { 1.0 } else { -1.0 };
+                        Vec2::new(0.0, s * -dy / 2.0)
+                    };
+                    if !pinned[i] {
+                        pos[i] -= push;
+                    }
+                    if !pinned[j] {
+                        pos[j] += push;
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    for (i, id) in ids.iter().enumerate() {
+        let (sw, sh) = w.size[id];
+        rects.insert(*id, Rect::from_center_size(pos[i], (sw, sh)));
+        places.insert(*id, pos[i]);
+        outs.insert(*id, Vec2::new(1.0, 0.0));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hit testing
+
+/// The node under a point (diagram units), the topmost first.
+pub fn node_at(l: &Laid, p: Point, tol: f64) -> Option<u32> {
+    l.nodes.iter().rev().find(|n| n.rect.inflate(tol, tol).contains(p)).map(|n| n.id)
+}
+
+/// The line near a point (its index in `Laid::edges`).
+pub fn edge_at(l: &Laid, p: Point, tol: f64) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for (i, e) in l.edges.iter().enumerate() {
+        for s in e.path.segments() {
+            let d = s.nearest(p, 0.1).distance_sq.sqrt();
+            if d <= tol + e.width / 2.0 && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, i));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Whether a point is on the diagram: on a node or near a line.
+pub fn hits(d: &Diagram, p: Point, tol: f64) -> bool {
+    match &d.laid {
+        Some(l) => node_at(l, p, tol).is_some() || edge_at(l, p, tol).is_some(),
+        None => d.bounds().contains(p),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+/// Draws a diagram with `a` mapping its units to the target's pixels.
+pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagram, a: kurbo::Affine, clip: Option<&tiny_skia::Mask>) {
+    use crate::render::{skia_color, skia_xf, to_skia_path};
+    let laid = match d.laid_now() {
+        Some(l) => l.clone(),
+        None => Arc::new(layout(d, ctx.fonts)),
+    };
+    let xf = skia_xf(a);
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    let regular = ctx.fonts.face(&d.font, "Regular");
+    let bold = ctx.fonts.face(&d.font, "Bold").or_else(|| regular.clone());
+    let text = |target: &mut tiny_skia::Pixmap, paint: &tiny_skia::Paint, face: &FontData, s: &str, x: f64, base: f64, size: f64| {
+        let mut x = x;
+        for g in face.shape(s).iter() {
+            if let Some(gp) = face.glyph_path(g.gid) {
+                let ga = a * kurbo::Affine::translate((x + g.dx * size, base - g.dy * size)) * kurbo::Affine::scale(size);
+                target.fill_path(&gp, paint, tiny_skia::FillRule::Winding, skia_xf(ga), clip);
+            }
+            x += g.adv * size;
+        }
+    };
+    // The lines first, under the nodes.
+    for e in &laid.edges {
+        let mut path = e.path.clone();
+        if let Some((tip, dir)) = e.arrow {
+            // The line stops at the arrowhead's back.
+            path = trim_end(&path, tip, dir, e.width * 4.2);
+        }
+        if let Some(sp) = to_skia_path(&path) {
+            paint.set_color(skia_color(e.color));
+            let mut st = tiny_skia::Stroke { width: e.width as f32, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+            if e.dashed {
+                st.dash = tiny_skia::StrokeDash::new(vec![(e.width * 4.0) as f32, (e.width * 3.0) as f32], 0.0);
+            }
+            target.stroke_path(&sp, &paint, &st, xf, clip);
+        }
+        if let Some((tip, dir)) = e.arrow {
+            let len = e.width * 4.6 + 3.0;
+            let side = Vec2::new(-dir.y, dir.x) * len * 0.42;
+            let back = tip - dir * len;
+            let mut head = BezPath::new();
+            head.move_to(tip);
+            head.line_to(back + side);
+            head.line_to(back - side);
+            head.close_path();
+            if let Some(sp) = to_skia_path(&head) {
+                paint.set_color(skia_color(e.color));
+                target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
+            }
+        }
+    }
+    // The nodes.
+    for n in &laid.nodes {
+        let outline = shape_path(n.shape, n.rect);
+        if let Some(sp) = to_skia_path(&outline) {
+            match n.shape {
+                NodeShape::Underline => {
+                    paint.set_color(skia_color(n.accent));
+                    let st = tiny_skia::Stroke { width: n.accent_w as f32, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+                    target.stroke_path(&sp, &paint, &st, xf, clip);
+                }
+                NodeShape::Plain => {}
+                _ => {
+                    paint.set_color(skia_color(n.fill));
+                    target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
+                    paint.set_color(skia_color(n.stroke));
+                    let st = tiny_skia::Stroke { width: 1.0, ..Default::default() };
+                    target.stroke_path(&sp, &paint, &st, xf, clip);
+                }
+            }
+        }
+        // Its text, centred.
+        let th: f64 = n.lines.iter().map(line_h).sum();
+        let r = n.rect;
+        let mut y = text_top(n, th);
+        paint.set_color(skia_color(n.ink));
+        for l in &n.lines {
+            let face = if l.bold { bold.as_ref() } else { regular.as_ref() };
+            let Some(face) = face else { break };
+            let base = y + baseline(l, face);
+            text(target, &paint, face, &l.text, r.center().x - l.w / 2.0, base, l.size);
+            y += line_h(l);
+        }
+        // Folded: a badge with how many ideas it hides, on the side its children grow.
+        if n.hidden > 0 {
+            let c = fold_badge(n);
+            let circle = kurbo::Circle::new(c, 7.5).to_path(0.1);
+            if let Some(sp) = to_skia_path(&circle) {
+                paint.set_color(skia_color(Rgba::WHITE));
+                target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
+                paint.set_color(skia_color(n.accent));
+                let st = tiny_skia::Stroke { width: 1.5, ..Default::default() };
+                target.stroke_path(&sp, &paint, &st, xf, clip);
+            }
+            if let Some(face) = regular.as_ref() {
+                let label = if n.hidden > 99 { "99+".to_string() } else { n.hidden.to_string() };
+                let size = 8.5;
+                let w: f64 = face.shape(&label).iter().map(|g| g.adv).sum::<f64>() * size;
+                paint.set_color(skia_color(n.accent));
+                text(target, &paint, face, &label, c.x - w / 2.0, c.y + size * 0.36, size);
+            }
+        }
+    }
+    // The lines' labels, on a white pill.
+    for e in &laid.edges {
+        if e.label.is_empty() {
+            continue;
+        }
+        let Some(face) = regular.as_ref() else { break };
+        let size = d.size * 0.85;
+        let w: f64 = face.shape(&e.label).iter().map(|g| g.adv).sum::<f64>() * size;
+        let pill = kurbo::RoundedRect::from_rect(Rect::from_center_size(e.label_at, (w + 10.0, size * 1.5)), size * 0.75).to_path(0.1);
+        if let Some(sp) = to_skia_path(&pill) {
+            paint.set_color(skia_color(Rgba::WHITE));
+            target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
+            paint.set_color(skia_color(e.color));
+            let st = tiny_skia::Stroke { width: 0.8, ..Default::default() };
+            target.stroke_path(&sp, &paint, &st, xf, clip);
+        }
+        paint.set_color(skia_color(hex(INK)));
+        text(target, &paint, face, &e.label, e.label_at.x - w / 2.0, e.label_at.y + size * 0.35, size);
+    }
+}
+
+/// Where a node's text block starts (its top).
+pub fn text_top(n: &LNode, th: f64) -> f64 {
+    let r = n.rect;
+    if n.shape == NodeShape::Underline {
+        r.y1 - n.accent_w - th - 2.0
+    } else {
+        r.center().y - th / 2.0
+    }
+}
+
+/// A line's baseline below its top.
+fn baseline(l: &TextLine, face: &FontData) -> f64 {
+    let asc = face.ascent.max(0.6);
+    let body = (face.ascent - face.descent).max(0.9);
+    l.size * asc + (line_h(l) - l.size * body) / 2.0
+}
+
+/// Where a folded node's badge sits: on the side its children grow.
+pub fn fold_badge(n: &LNode) -> Point {
+    let r = n.rect;
+    let o = n.out;
+    if o.x.abs() >= o.y.abs() {
+        Point::new(if o.x >= 0.0 { r.x1 + 9.0 } else { r.x0 - 9.0 }, if n.shape == NodeShape::Underline { r.y1 } else { r.center().y })
+    } else {
+        Point::new(r.center().x, if o.y >= 0.0 { r.y1 + 9.0 } else { r.y0 - 9.0 })
+    }
+}
+
+/// A path ending `back` before its tip (where an arrowhead covers it).
+fn trim_end(p: &BezPath, tip: Point, dir: Vec2, back: f64) -> BezPath {
+    let mut out = BezPath::new();
+    let els: Vec<kurbo::PathEl> = p.elements().to_vec();
+    let n = els.len();
+    for (i, el) in els.into_iter().enumerate() {
+        if i + 1 == n {
+            let end = tip - dir * back * 0.8;
+            match el {
+                kurbo::PathEl::LineTo(_) => out.line_to(end),
+                kurbo::PathEl::CurveTo(a, b, _) => out.curve_to(a, b, end),
+                kurbo::PathEl::QuadTo(a, _) => out.quad_to(a, end),
+                other => out.push(other),
+            }
+        } else {
+            out.push(el);
+        }
+    }
+    out
+}
+
+/// Lays out again every diagram of a document that changed (each frame, before it's drawn).
+pub fn relayout_doc(doc: &mut crate::model::Document, fonts: &FontDb) -> bool {
+    let mut changed = false;
+    for master in [false, true] {
+        for page in doc.page_list_mut(master).iter_mut() {
+            for layer in &mut page.layers {
+                layer.walk_mut(&mut |n| {
+                    if let crate::model::Kind::Shape(s) = &mut n.kind {
+                        if let crate::model::Geom::Diagram(dg) = &mut s.geom {
+                            changed |= dg.relayout(fonts);
+                        }
+                    }
+                });
+            }
+        }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text to diagram and back
+
+/// The diagram as an indented outline (two spaces a level; a node's lines joined with « / »;
+/// the label of its line in brackets), then its links as «De -> A: etiqueta».
+pub fn to_outline(d: &Diagram) -> String {
+    let mut out = String::new();
+    fn walk(d: &Diagram, id: u32, level: usize, out: &mut String, seen: &mut HashSet<u32>) {
+        if !seen.insert(id) {
+            return;
+        }
+        let Some(n) = d.node(id) else { return };
+        out.push_str(&"  ".repeat(level));
+        out.push_str(&n.text.replace('\n', " / "));
+        if !n.label.is_empty() {
+            out.push_str(&format!(" [{}]", n.label));
+        }
+        out.push('\n');
+        for k in d.kids(id) {
+            walk(d, k, level + 1, out, seen);
+        }
+    }
+    let mut seen = HashSet::new();
+    for r in d.roots() {
+        walk(d, r, 0, &mut out, &mut seen);
+    }
+    let name = |id: u32| d.node(id).map(|n| n.text.replace('\n', " / ")).unwrap_or_default();
+    for l in &d.links {
+        if l.label.is_empty() {
+            out.push_str(&format!("{} -> {}\n", name(l.from), name(l.to)));
+        } else {
+            out.push_str(&format!("{} -> {}: {}\n", name(l.from), name(l.to), l.label));
+        }
+    }
+    out
+}
+
+/// Builds the nodes and links of `d` from an outline: one node a line, indented under its parent
+/// (spaces or tabs; bullets «-», «*», «•» and numbers are left out; « / » breaks a line), a
+/// «[etiqueta]» at the end labels the line from its parent, and «A -> B: etiqueta» links two nodes
+/// by their text (made when they don't exist yet). Keeps the diagram's options.
+pub fn apply_outline(d: &mut Diagram, src: &str) {
+    d.nodes.clear();
+    d.links.clear();
+    d.next = 1;
+    let mut stack: Vec<(usize, u32)> = vec![];
+    let mut arrows: Vec<(String, String, String)> = vec![];
+    for raw in src.lines() {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let expanded = raw.replace('\t', "    ");
+        let indent = expanded.len() - expanded.trim_start().len();
+        let mut text = expanded.trim().to_string();
+        if let Some((a, rest)) = text.split_once("->") {
+            let (b, label) = match rest.split_once(':') {
+                Some((b, l)) => (b.trim().to_string(), l.trim().to_string()),
+                None => (rest.trim().to_string(), String::new()),
+            };
+            arrows.push((a.trim().to_string(), b, label));
+            continue;
+        }
+        for bullet in ["- ", "* ", "• ", "+ "] {
+            if let Some(t) = text.strip_prefix(bullet) {
+                text = t.trim().to_string();
+            }
+        }
+        if let Some(dot) = text.find(". ") {
+            if dot > 0 && dot <= 3 && text[..dot].chars().all(|c| c.is_ascii_digit()) {
+                text = text[dot + 2..].trim().to_string();
+            }
+        }
+        let mut label = String::new();
+        if text.ends_with(']') {
+            if let Some(open) = text.rfind('[') {
+                label = text[open + 1..text.len() - 1].trim().to_string();
+                text = text[..open].trim().to_string();
+            }
+        }
+        let text = text.replace(" / ", "\n");
+        while stack.last().is_some_and(|(i, _)| *i >= indent) {
+            stack.pop();
+        }
+        let id = d.fresh_id();
+        let parent = stack.last().map(|(_, p)| *p);
+        d.nodes.push(GNode { id, text, parent, label, ..Default::default() });
+        stack.push((indent, id));
+    }
+    let find = |d: &Diagram, t: &str| d.nodes.iter().find(|n| n.text.replace('\n', " / ") == t || n.text == t).map(|n| n.id);
+    for (a, b, label) in arrows {
+        let fa = match find(d, &a) {
+            Some(i) => i,
+            None => d.add_root(&a.replace(" / ", "\n")),
+        };
+        let fb = match find(d, &b) {
+            Some(i) => i,
+            None => d.add_root(&b.replace(" / ", "\n")),
+        };
+        if d.add_link(fa, fb) {
+            if let Some(l) = d.links.last_mut() {
+                l.label = label;
+            }
+        } else if let Some(n) = d.node_mut(fb).filter(|n| n.parent == Some(fa)) {
+            n.label = label;
+        }
+    }
+    if d.nodes.is_empty() {
+        d.add_root(d.kind.new_text(true));
+    }
+}
+
+/// Example diagrams (Graph's «Ejemplo» and the checks).
+pub fn example(kind: DiagramKind) -> Diagram {
+    let mut d = Diagram::new(kind);
+    let src = match kind {
+        DiagramKind::MindMap => "Lanzamiento\n  Producto\n    Funciones\n    Precio\n    Calidad\n  Mercado\n    Clientes\n    Competencia\n  Comunicación\n    Redes sociales\n    Prensa\n    Web\n  Equipo\n    Diseño\n    Desarrollo\n  Calendario\n    Beta\n    Lanzamiento final",
+        DiagramKind::OrgChart => "Ana Ruiz / Dirección general\n  Luis Gómez / Operaciones\n    Marta Díaz / Logística\n    Pablo Sanz / Compras\n  Elena Vidal / Tecnología\n    Raúl Ortiz / Desarrollo\n    Sara Molina / Sistemas\n    Iván Prieto / Datos\n  Carmen León / Finanzas\n    Jorge Castro / Contabilidad",
+        DiagramKind::Flow => "Inicio\n  Recibir el pedido\n    ¿Hay existencias?\n      Preparar el envío [Sí]\n        Enviar\n          Fin\n      Pedir al proveedor [No]\nPedir al proveedor -> ¿Hay existencias?",
+        DiagramKind::Tree => "Biblioteca\n  Ficción\n    Novela\n    Cuento\n    Poesía\n  No ficción\n    Historia\n    Ciencia\n    Arte\n  Infantil\n    Álbumes\n    Primeros lectores",
+        DiagramKind::Radial => "Proyecto\n  Objetivos\n    Calidad\n    Plazos\n  Personas\n    Equipo\n    Clientes\n  Recursos\n    Presupuesto\n    Herramientas\n  Riesgos\n    Técnicos\n    Mercado",
+        DiagramKind::Network => "Diseño\n  Color\n  Tipografía\n  Retícula\nColor -> Tipografía\nRetícula -> Tipografía\nDiseño -> Imagen\nImagen -> Color",
+    };
+    apply_outline(&mut d, src);
+    d
+}

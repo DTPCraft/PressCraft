@@ -595,6 +595,19 @@ impl App {
                         let norm = |q: Point| [(q.x - bb.x0) / bb.width().max(1e-9), (q.y - bb.y0) / bb.height().max(1e-9)];
                         Paint::Linear(Gradient { mids: vec![], stops: vec![(0.0, *c0), (1.0, *c1)], start: norm(pa), end: norm(pb) })
                     }
+                    // A gradient found in the picture: the same in the document, linear or radial,
+                    // with all its colours (its ends in the path's own box).
+                    Some(TFill::Gradient { radial, a: pa, b: pb, stops }) => {
+                        let bb = kurbo::Shape::bounding_box(&p);
+                        let (pa, pb) = (a * *pa, a * *pb);
+                        let norm = |q: Point| [(q.x - bb.x0) / bb.width().max(1e-9), (q.y - bb.y0) / bb.height().max(1e-9)];
+                        let g = Gradient { mids: vec![], stops: stops.clone(), start: norm(pa), end: norm(pb) };
+                        if *radial {
+                            Paint::Radial(g)
+                        } else {
+                            Paint::Linear(g)
+                        }
+                    }
                 };
                 let stroke = match s.stroke {
                     Some((c, w)) => StrokeStyle { paint: Paint::Solid(c), width: w, cap: Cap::Round, join: Join::Round, ..StrokeStyle::default() },
@@ -700,7 +713,10 @@ impl App {
                 }
             } else {
                 let mut k = o.colors as f32;
-                if pslider(ui, if o.mode == TraceColors::Gray { "Niveles de gris" } else { "Colores" }, &mut k, 2.0..=64.0, "", 0, false).changed() {
+                if pslider(ui, if o.mode == TraceColors::Gray { "Niveles de gris" } else { "Colores" }, &mut k, 2.0..=256.0, "", 0, false)
+                    .on_hover_text("Hasta 256 colores (o niveles de gris); los degradados encontrados van aparte")
+                    .changed()
+                {
                     o.colors = k.round() as u32;
                 }
                 if o.mode == TraceColors::Color {
@@ -746,14 +762,27 @@ impl App {
                 ui.checkbox(&mut o.stacked, "Superponer trazados").on_hover_text("Cada zona tapa los huecos que cubren las de encima: no quedan rendijas entre colores. Sin esto, cada zona es exacta, con sus huecos.");
                 ui.checkbox(&mut o.merge, "Fusionar zonas del mismo color").on_hover_text("Todas las zonas de un color forman un solo trazado.");
                 ui.checkbox(&mut o.by_color, "Agrupar por color").on_hover_text("Un grupo por color en Capas.");
-                if o.mode != TraceColors::Mono {
-                    ui.checkbox(&mut o.gradients, "Aproximar degradados").on_hover_text("Donde el color cambia, el trazado lleva un degradado lineal en vez de un color plano.");
-                }
                 ui.checkbox(&mut o.contours, "Contornos de cómic").on_hover_text("Cada trazado con un borde oscuro, como un dibujo entintado.");
                 if o.contours {
                     pslider(ui, "Grosor del contorno", &mut o.contour_width, 0.25..=8.0, " pt", 2, false);
                 }
             });
+            // Gradients: found in the picture (one path with a linear or radial gradient of
+            // several colours instead of bands), and the soft shading of each zone.
+            if o.mode != TraceColors::Mono {
+                section(ui, &pal, "Degradados", Some(&mut o.detect_gradients), |ui| {
+                    ui.label(RichText::new("Donde el color pasa poco a poco de un tono a otro, un solo trazado con su degradado en vez de franjas de color.").size(11.0).color(pal.muted));
+                    let mut kinds = o.gradient_radial;
+                    segmented(ui, &pal, &mut kinds, &[(true, "Lineales y radiales"), (false, "Solo lineales")], w);
+                    o.gradient_radial = kinds;
+                    pslider(ui, "Sensibilidad", &mut o.gradient_soft, 0.0..=100.0, "", 0, false).on_hover_text("Cuánto puede cambiar el color de un píxel al siguiente dentro de un degradado: más, encuentra degradados más marcados");
+                    let mut stops = o.gradient_stops as f32;
+                    if pslider(ui, "Colores por degradado", &mut stops, 2.0..=8.0, "", 0, false).on_hover_text("Las paradas de color que puede tener cada degradado").changed() {
+                        o.gradient_stops = stops.round() as u32;
+                    }
+                });
+                ui.checkbox(&mut o.gradients, "Sombrear cada zona").on_hover_text("Cada zona de color plano lleva además un degradado lineal suave que sigue a la imagen.");
+            }
         } else {
             section(ui, &pal, "Líneas", None, |ui| {
                 let mut auto = o.line_width <= 0.0;
@@ -782,8 +811,10 @@ impl App {
             let text = match (&self.trace.result, self.trace.running.is_some()) {
                 (_, true) => "Trazando…".to_string(),
                 (Some(r), false) => {
-                    let colours = r.palette.iter().filter(|e| e.curves > 0).count();
-                    format!("Trazados: {} · Nodos: {} · Colores: {}", thousands(r.shapes.len()), thousands(r.nodes), colours)
+                    let colours = r.palette.iter().filter(|e| e.curves > 0 && e.gradient.is_none()).count();
+                    let found = r.palette.iter().filter(|e| e.curves > 0 && e.gradient.is_some()).count();
+                    let grads = if found > 0 { format!(" · Degradados: {found}") } else { String::new() };
+                    format!("Trazados: {} · Nodos: {} · Colores: {}{grads}", thousands(r.shapes.len()), thousands(r.nodes), colours)
                 }
                 (None, false) => "Sin imagen".to_string(),
             };
@@ -804,13 +835,23 @@ impl App {
                     egui::ScrollArea::vertical().id_salt("trace-colour-list").max_height(220.0).show(ui, |ui| {
                         for i in order {
                             let e = &res.palette[i];
+                            let paths = if e.curves == 1 { "1 trazado".to_string() } else { format!("{} trazados", thousands(e.curves)) };
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.trace.ticked[i], "");
-                                let mut c = rgba_of(e.color);
-                                if crate::colorui::edit(ui, &mut c) {
-                                    edit = Some((i, rgb8(c)));
+                                if let Some(TFill::Gradient { radial, stops, .. }) = &e.gradient {
+                                    // A gradient found in the picture: its colours, as it was found.
+                                    ui.add_enabled(false, egui::Checkbox::without_text(&mut false));
+                                    let (r, _) = ui.allocate_exact_size(Vec2::new(36.0, 18.0), egui::Sense::hover());
+                                    let g = Gradient { mids: vec![], stops: stops.clone(), start: if *radial { [0.5, 0.5] } else { [0.0, 0.5] }, end: [1.0, 0.5] };
+                                    crate::theme::paint_chip(ui.painter(), r, &if *radial { Paint::Radial(g) } else { Paint::Linear(g) }, 4.0);
+                                    ui.label(RichText::new(format!("Degradado {} · {} colores · {paths} · {:.0} %", if *radial { "radial" } else { "lineal" }, stops.len(), e.share * 100.0)).size(11.0).color(pal.ink));
+                                } else {
+                                    ui.checkbox(&mut self.trace.ticked[i], "");
+                                    let mut c = rgba_of(e.color);
+                                    if crate::colorui::edit(ui, &mut c) {
+                                        edit = Some((i, rgb8(c)));
+                                    }
+                                    ui.label(RichText::new(format!("{} · {paths} · {:.0} %", hex(e.color), e.share * 100.0)).size(11.0).color(pal.ink));
                                 }
-                                ui.label(RichText::new(format!("{} · {} · {:.0} %", hex(e.color), if e.curves == 1 { "1 trazado".to_string() } else { format!("{} trazados", thousands(e.curves)) }, e.share * 100.0)).size(11.0).color(pal.ink));
                             });
                         }
                     });
@@ -824,7 +865,12 @@ impl App {
                         }
                     });
                 });
-                let base = |res: &Traced| PaletteFix { centres: res.palette.iter().map(|e| e.centre).collect(), colors: res.palette.iter().map(|e| e.color).collect(), map: (0..res.palette.len()).collect() };
+                let base = |res: &Traced| PaletteFix {
+                    centres: res.palette.iter().map(|e| e.centre).collect(),
+                    colors: res.palette.iter().map(|e| e.color).collect(),
+                    map: (0..res.palette.len()).collect(),
+                    gradient: res.palette.iter().map(|e| e.gradient.is_some()).collect(),
+                };
                 if let Some((i, c)) = edit {
                     let fix = self.trace.fix.get_or_insert_with(|| base(&res));
                     if i < fix.colors.len() {
@@ -867,7 +913,7 @@ impl App {
             if o.preset == before.preset && o.preset != Preset::Custom {
                 o.preset = Preset::Custom;
             }
-            if (o.mode, o.colors, o.kind, o.swatches) != (before.mode, before.colors, before.kind, before.swatches) {
+            if (o.mode, o.colors, o.kind, o.swatches, o.detect_gradients) != (before.mode, before.colors, before.kind, before.swatches, before.detect_gradients) {
                 self.trace.fix = None;
             }
             self.settings.trace = o;

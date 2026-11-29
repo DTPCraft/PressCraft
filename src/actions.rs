@@ -182,7 +182,12 @@ impl App {
             A::CopyMerged => self.copy_merged(now),
             A::Paste => self.paste(false, now),
             A::PasteInPlace => self.paste(true, now),
-            A::Delete => self.delete_selection(),
+            // In Graph, the chosen node (or line) of a diagram goes, not the whole diagram.
+            A::Delete => {
+                if !self.graph_delete() {
+                    self.delete_selection();
+                }
+            }
             A::Duplicate => self.duplicate(10.0, 10.0, 1),
             A::StepRepeat => self.dialog = Some(Dialog::StepRepeat { count: 3, dx: 20.0, dy: 20.0 }),
             A::SelectAll => self.select_all(),

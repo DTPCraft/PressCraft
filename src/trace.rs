@@ -106,7 +106,7 @@ pub struct TraceOpts {
     pub preset: Preset,
     pub kind: TraceKind,
     pub mode: TraceColors,
-    /// Colours (or grey levels) in the trace, 2..=64.
+    /// Colours (or grey levels) in the trace, 2..=256.
     pub colors: u32,
     /// Black and white: Otsu's threshold, or `threshold` (0..=255).
     pub auto_threshold: bool,
@@ -131,8 +131,19 @@ pub struct TraceOpts {
     /// Vectorize's comic contours: every path outlined in near black, this wide (points).
     pub contours: bool,
     pub contour_width: f32,
-    /// A linear gradient fitted to the picture in each path, where its colour changes enough.
+    /// A linear gradient fitted to the picture in each path, where its colour changes enough
+    /// (shading the flat zones).
     pub gradients: bool,
+    /// Gradients found in the picture: areas where the colour passes gently from one tone to
+    /// others become one path with a linear or radial gradient of several colours, instead of
+    /// bands of flat colour.
+    pub detect_gradients: bool,
+    /// Radial gradients too (glows, spheres, vignettes), besides linear ones.
+    pub gradient_radial: bool,
+    /// 0..=100: how much a colour may change from one pixel to the next inside a gradient.
+    pub gradient_soft: f32,
+    /// The most colours (stops) a found gradient keeps, 2..=8.
+    pub gradient_stops: u32,
     /// Small pictures enlarged (and sharpened) before tracing.
     pub enlarge: bool,
     /// The document's swatches as the palette.
@@ -162,6 +173,10 @@ impl Default for TraceOpts {
             contours: false,
             contour_width: 1.5,
             gradients: false,
+            detect_gradients: true,
+            gradient_radial: true,
+            gradient_soft: 50.0,
+            gradient_stops: 5,
             enlarge: true,
             swatches: false,
             line_width: 0.0,
@@ -177,19 +192,20 @@ impl TraceOpts {
         use Background as B;
         use TraceColors as C;
         use TraceKind as K;
-        let (kind, mode, colors, detail, smooth, corners, specks, bg, merge) = match p {
-            Preset::Logo => (K::Outline, C::Color, 6, 75.0, 55.0, 70.0, 12.0, B::Edge, true),
-            Preset::Illustration => (K::Outline, C::Color, 12, 70.0, 50.0, 55.0, 12.0, B::Keep, false),
-            Preset::Ink => (K::Outline, C::Mono, 2, 75.0, 50.0, 60.0, 10.0, B::Edge, true),
-            Preset::Lines => (K::Centerline, C::Mono, 2, 70.0, 60.0, 50.0, 15.0, B::Keep, false),
-            Preset::Photo => (K::Outline, C::Color, 24, 80.0, 40.0, 30.0, 10.0, B::Keep, false),
-            Preset::Poster => (K::Outline, C::Color, 8, 45.0, 60.0, 35.0, 30.0, B::Keep, false),
+        // The last value: gradients found in the picture (a poster keeps its bands on purpose).
+        let (kind, mode, colors, detail, smooth, corners, specks, bg, merge, found) = match p {
+            Preset::Logo => (K::Outline, C::Color, 6, 75.0, 55.0, 70.0, 12.0, B::Edge, true, true),
+            Preset::Illustration => (K::Outline, C::Color, 12, 70.0, 50.0, 55.0, 12.0, B::Keep, false, true),
+            Preset::Ink => (K::Outline, C::Mono, 2, 75.0, 50.0, 60.0, 10.0, B::Edge, true, false),
+            Preset::Lines => (K::Centerline, C::Mono, 2, 70.0, 60.0, 50.0, 15.0, B::Keep, false, false),
+            Preset::Photo => (K::Outline, C::Color, 48, 80.0, 40.0, 30.0, 10.0, B::Keep, false, true),
+            Preset::Poster => (K::Outline, C::Color, 8, 45.0, 60.0, 35.0, 30.0, B::Keep, false, false),
             Preset::Custom => {
                 self.preset = p;
                 return;
             }
         };
-        *self = TraceOpts { preset: p, kind, mode, colors, auto_threshold: true, detail, smooth, corners, specks, background: bg, bg_color: None, stacked: true, merge, gradients: false, contours: false, line_width: 0.0, ..self.clone() };
+        *self = TraceOpts { preset: p, kind, mode, colors, auto_threshold: true, detail, smooth, corners, specks, background: bg, bg_color: None, stacked: true, merge, gradients: false, detect_gradients: found, contours: false, line_width: 0.0, ..self.clone() };
     }
 
     /// A number that changes with any option (what a preview was made with).
@@ -209,6 +225,10 @@ pub struct PaletteFix {
     pub centres: Vec<[u8; 3]>,
     pub colors: Vec<[u8; 3]>,
     pub map: Vec<usize>,
+    /// The entries that were gradients found in the picture (no pixel is sorted by them: they're
+    /// found again).
+    #[serde(default)]
+    pub gradient: Vec<bool>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,6 +239,9 @@ pub struct PaletteFix {
 pub enum TFill {
     Solid(Rgba),
     Linear { a: Point, b: Point, c0: Rgba, c1: Rgba },
+    /// A gradient found in the picture: linear from `a` to `b`, or radial round `a` out to `b`,
+    /// with its colours along the way (0..1).
+    Gradient { radial: bool, a: Point, b: Point, stops: Vec<(f32, Rgba)> },
 }
 
 /// One traced path, in the working picture's pixels; `stroke` width in points.
@@ -239,6 +262,8 @@ pub struct PaletteEntry {
     pub color: [u8; 3],
     pub share: f32,
     pub curves: usize,
+    /// A gradient found in the picture (its paths' fill), with `color` its average.
+    pub gradient: Option<TFill>,
 }
 
 /// A finished trace: paths bottom to top in a `w` × `h` working picture (the source scaled by
@@ -576,17 +601,22 @@ fn table_index(c: [u8; 3]) -> usize {
 }
 
 /// The colour map: one label per pixel (REMOVED where transparent) and the number of labels.
-fn quantize(pic: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swatches: &[[u8; 3]]) -> (Vec<u16>, usize) {
+/// Pixels marked in `skip` (the gradients found) get a label but don't shape the colours.
+fn quantize(pic: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swatches: &[[u8; 3]], skip: &[bool]) -> (Vec<u16>, usize) {
     let n = (pic.w * pic.h) as usize;
     let mut labels = vec![REMOVED; n];
-    // A palette given (edited, or the document's swatches): every pixel takes its nearest colour.
-    let given: Option<Vec<[u8; 3]>> = fix.map(|f| f.centres.clone()).or_else(|| (opts.swatches && opts.mode == TraceColors::Color && !swatches.is_empty()).then(|| swatches.iter().take(64).copied().collect()));
+    let counts = |i: usize| pic.opaque(i) && !skip.get(i).copied().unwrap_or(false);
+    // A palette given (edited, or the document's swatches): every pixel takes its nearest colour
+    // (not the gradients an edited palette lists: they are found again).
+    let given: Option<Vec<[u8; 3]>> = fix.map(|f| f.centres.clone()).or_else(|| (opts.swatches && opts.mode == TraceColors::Color && !swatches.is_empty()).then(|| swatches.iter().take(256).copied().collect()));
     if let Some(cols) = given.filter(|c| !c.is_empty()) {
-        let centres: Vec<[f32; 3]> = cols.iter().map(|c| to_lab(*c)).collect();
+        let usable: Vec<usize> = (0..cols.len()).filter(|i| !fix.is_some_and(|f| f.gradient.get(*i).copied().unwrap_or(false))).collect();
+        let usable = if usable.is_empty() { (0..cols.len()).collect() } else { usable };
+        let centres: Vec<[f32; 3]> = usable.iter().map(|i| to_lab(cols[*i])).collect();
         let table = lab_table(&centres);
         for (i, l) in labels.iter_mut().enumerate() {
             if pic.opaque(i) {
-                *l = table[table_index(pic.rgb(i))] as u16;
+                *l = usable[table[table_index(pic.rgb(i))] as usize] as u16;
             }
         }
         if let Some(f) = fix {
@@ -600,7 +630,7 @@ fn quantize(pic: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swatches:
         TraceColors::Mono => {
             let mut hist = [0u64; 256];
             for i in 0..n {
-                if pic.opaque(i) {
+                if counts(i) {
                     hist[lum(pic.rgb(i)) as usize] += 1;
                 }
             }
@@ -615,11 +645,14 @@ fn quantize(pic: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swatches:
         TraceColors::Gray => {
             let mut hist = [0u64; 256];
             for i in 0..n {
-                if pic.opaque(i) {
+                if counts(i) {
                     hist[lum(pic.rgb(i)) as usize] += 1;
                 }
             }
-            let k = (opts.colors as usize).clamp(2, 64);
+            if hist.iter().all(|c| *c == 0) {
+                hist[128] = 1;
+            }
+            let k = (opts.colors as usize).clamp(2, 256);
             // One-dimensional k-means on the histogram, started at its quantiles.
             let total: u64 = hist.iter().sum::<u64>().max(1);
             let mut centres: Vec<f64> = (0..k)
@@ -665,10 +698,15 @@ fn quantize(pic: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swatches:
             (labels, centres.len())
         }
         TraceColors::Color => {
-            let k = (opts.colors as usize).clamp(2, 64);
+            let k = (opts.colors as usize).clamp(2, 256);
             let opaque: Vec<usize> = (0..n).filter(|i| pic.opaque(*i)).collect();
-            let step = (opaque.len() / 40_000).max(1);
-            let samples: Vec<[f32; 3]> = opaque.iter().step_by(step).map(|i| to_lab(pic.rgb(*i))).collect();
+            // The colours come from what isn't a gradient (all of it when everything is).
+            let flat: Vec<usize> = opaque.iter().copied().filter(|i| counts(*i)).collect();
+            let from = if flat.is_empty() { &opaque } else { &flat };
+            // More samples when more colours are asked for (rare colours still get theirs).
+            let budget = 40_000usize.max(k * 400);
+            let step = (from.len() / budget).max(1);
+            let samples: Vec<[f32; 3]> = from.iter().step_by(step).map(|i| to_lab(pic.rgb(*i))).collect();
             let centres = kmeans(&samples, k);
             let table = lab_table(&centres);
             for i in opaque {
@@ -1557,6 +1595,34 @@ impl Moments {
             self.yc[k] += o.yc[k];
         }
     }
+    /// Where the pixels are centred and the direction their colour changes most along (the main
+    /// axis of the colour slopes fitted by least squares).
+    fn direction(&self) -> Option<(Point, Vec2)> {
+        if self.n < 2.0 {
+            return None;
+        }
+        let n = self.n;
+        let (mx, my) = (self.x / n, self.y / n);
+        let (cxx, cxy, cyy) = (self.xx / n - mx * mx, self.xy / n - mx * my, self.yy / n - my * my);
+        let det = cxx * cyy - cxy * cxy;
+        if det.abs() < 1e-9 {
+            return None;
+        }
+        let (mut a, mut b, mut d) = (0.0, 0.0, 0.0);
+        for k in 0..3 {
+            let mean = self.c[k] / n;
+            let (sx, sy) = (self.xc[k] / n - mx * mean, self.yc[k] / n - my * mean);
+            let g = Vec2::new((sx * cyy - sy * cxy) / det, (cxx * sy - cxy * sx) / det);
+            a += g.x * g.x;
+            b += g.x * g.y;
+            d += g.y * g.y;
+        }
+        if a + d < 1e-12 {
+            return None;
+        }
+        let ang = 0.5 * (2.0 * b).atan2(a - d);
+        Some((Point::new(mx, my), Vec2::new(ang.cos(), ang.sin())))
+    }
     /// The linear gradient that best follows the colours, when they change enough across the
     /// region (else None).
     fn gradient(&self) -> Option<TFill> {
@@ -1602,6 +1668,286 @@ impl Moments {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Gradients found in the picture
+
+/// A gradient zone: pixels where the colour changes only gently from one to the next (no edge
+/// inside them) yet across a real range of colour, and the gradient that paints them.
+struct Zone {
+    pixels: Vec<u32>,
+    fill: TFill,
+    mean: [u8; 3],
+}
+
+/// The colour along a direction (or out from a centre) through a zone, in bins.
+struct Profile {
+    lo: f64,
+    hi: f64,
+    /// Each bin's mean colour (sRGB).
+    cols: Vec<[f64; 3]>,
+    /// How far the pixels are from the gradient (ΔE, root mean square) and how much colour it
+    /// spans (ΔE).
+    rms: f32,
+    span: f32,
+}
+
+const BINS: usize = 32;
+
+fn rgb8(c: [f64; 3]) -> [u8; 3] {
+    c.map(|v| v.round().clamp(0.0, 255.0) as u8)
+}
+
+/// The colour along `t` (the pixels' value of a position function) through the zone `px`.
+fn profile(pic: &Picture, lab: &[[f32; 3]], px: &[u32], ts: &[f64]) -> Option<Profile> {
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for &t in ts {
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    if !(hi - lo >= 4.0) {
+        return None;
+    }
+    let bin = |t: f64| (((t - lo) / (hi - lo)) * BINS as f64).floor().clamp(0.0, (BINS - 1) as f64) as usize;
+    let mut acc = vec![[0.0f64; 4]; BINS];
+    for (i, &p) in px.iter().enumerate() {
+        let c = pic.rgb(p as usize);
+        let a = &mut acc[bin(ts[i])];
+        a[0] += c[0] as f64;
+        a[1] += c[1] as f64;
+        a[2] += c[2] as f64;
+        a[3] += 1.0;
+    }
+    // Empty bins take their colour from the nearest bins that have pixels.
+    let known: Vec<usize> = (0..BINS).filter(|b| acc[*b][3] > 0.0).collect();
+    if known.len() < 2 {
+        return None;
+    }
+    let mut cols = vec![[0.0f64; 3]; BINS];
+    for b in 0..BINS {
+        let a = acc[b];
+        cols[b] = if a[3] > 0.0 {
+            [a[0] / a[3], a[1] / a[3], a[2] / a[3]]
+        } else {
+            let before = known.iter().rev().find(|k| **k < b).copied();
+            let after = known.iter().find(|k| **k > b).copied();
+            let mean = |k: usize| [acc[k][0] / acc[k][3], acc[k][1] / acc[k][3], acc[k][2] / acc[k][3]];
+            match (before, after) {
+                (Some(x), Some(y)) => {
+                    let f = (b - x) as f64 / (y - x) as f64;
+                    let (cx, cy) = (mean(x), mean(y));
+                    [0, 1, 2].map(|k| cx[k] + (cy[k] - cx[k]) * f)
+                }
+                (Some(x), None) => mean(x),
+                (None, Some(y)) => mean(y),
+                (None, None) => [0.0; 3],
+            }
+        };
+    }
+    let labs: Vec<[f32; 3]> = cols.iter().map(|c| to_lab(rgb8(*c))).collect();
+    // The colour the gradient gives at t, between the bins' middles.
+    let lab_at = |t: f64| -> [f32; 3] {
+        let u = ((t - lo) / (hi - lo) * BINS as f64 - 0.5).clamp(0.0, (BINS - 1) as f64);
+        let i = u.floor() as usize;
+        let j = (i + 1).min(BINS - 1);
+        let f = (u - i as f64) as f32;
+        [0, 1, 2].map(|k| labs[i][k] + (labs[j][k] - labs[i][k]) * f)
+    };
+    let stride = (px.len() / 60_000).max(1);
+    let (mut err, mut cnt) = (0.0f64, 0.0f64);
+    for i in (0..px.len()).step_by(stride) {
+        err += dist2(lab[px[i] as usize], lab_at(ts[i])) as f64;
+        cnt += 1.0;
+    }
+    let rms = (err / cnt.max(1.0)).sqrt() as f32;
+    let span = (0..BINS).map(|b| dist2(labs[b], labs[0]).max(dist2(labs[b], labs[BINS - 1]))).fold(0.0f32, f32::max).sqrt();
+    Some(Profile { lo, hi, cols, rms, span })
+}
+
+/// A profile's colours as gradient stops (0..1 between `from` and 1): the ends, and the bins
+/// that the colour turns at, up to `max` stops.
+fn stops_of(cols: &[[f64; 3]], from: f64, max: usize, grey: bool) -> Vec<(f32, Rgba)> {
+    let n = cols.len();
+    let pos = |i: usize| -> f64 {
+        let t = if i == 0 {
+            0.0
+        } else if i == n - 1 {
+            1.0
+        } else {
+            (i as f64 + 0.5) / n as f64
+        };
+        from + (1.0 - from) * t
+    };
+    let labs: Vec<[f32; 3]> = cols.iter().map(|c| to_lab(rgb8(*c))).collect();
+    let mut keep = vec![0, n - 1];
+    while keep.len() < max.clamp(2, 8) {
+        let mut worst = (2.4f32, None);
+        for seg in keep.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            for i in a + 1..b {
+                let f = ((pos(i) - pos(a)) / (pos(b) - pos(a)).max(1e-9)) as f32;
+                let mix = [0, 1, 2].map(|k| labs[a][k] + (labs[b][k] - labs[a][k]) * f);
+                let d = dist2(mix, labs[i]).sqrt();
+                if d > worst.0 {
+                    worst = (d, Some(i));
+                }
+            }
+        }
+        match worst.1 {
+            Some(i) => {
+                keep.push(i);
+                keep.sort_unstable();
+            }
+            None => break,
+        }
+    }
+    keep.iter()
+        .map(|&i| {
+            let c = rgb8(cols[i]);
+            let c = if grey { [lum(c); 3] } else { c };
+            (pos(i) as f32, Rgba::rgb(c[0], c[1], c[2]))
+        })
+        .collect()
+}
+
+/// The gradient that paints a zone: linear along the way its colour changes most, or radial
+/// round its lightest or darkest spot when that follows the picture better. None when the zone
+/// is one flat colour or no gradient follows it closely.
+fn fit_zone(pic: &Picture, lab: &[[f32; 3]], px: &[u32], w: usize, opts: &TraceOpts) -> Option<Zone> {
+    let at = |p: u32| ((p as usize % w) as f64 + 0.5, (p as usize / w) as f64 + 0.5);
+    let mut mo = Moments::default();
+    let mut sum = [0.0f64; 3];
+    for &p in px {
+        let c = pic.rgb(p as usize);
+        let (x, y) = at(p);
+        mo.add(x, y, c);
+        for k in 0..3 {
+            sum[k] += c[k] as f64;
+        }
+    }
+    let m = px.len() as f64;
+    let mean = rgb8(sum.map(|v| v / m));
+    let (centre, dir) = mo.direction()?;
+    let lin_t: Vec<f64> = px.iter().map(|&p| {
+        let (x, y) = at(p);
+        (x - centre.x) * dir.x + (y - centre.y) * dir.y
+    }).collect();
+    let linear = profile(pic, lab, px, &lin_t);
+    // Radial: round the lightest and round the darkest spot (the mean place of their 3 %).
+    let mut radial: Option<(Point, Profile)> = None;
+    if opts.gradient_radial && px.len() >= 400 {
+        let mut ls: Vec<f32> = px.iter().map(|p| lab[*p as usize][0]).collect();
+        let k = (ls.len() / 33).max(1);
+        let (_, low, _) = ls.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
+        let low = *low;
+        let kk = ls.len() - 1 - k;
+        let (_, high, _) = ls.select_nth_unstable_by(kk, |a, b| a.total_cmp(b));
+        let high = *high;
+        for spot in [true, false] {
+            let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+            for &p in px {
+                let l = lab[p as usize][0];
+                if (spot && l >= high) || (!spot && l <= low) {
+                    let (x, y) = at(p);
+                    sx += x;
+                    sy += y;
+                    n += 1.0;
+                }
+            }
+            if n < 1.0 {
+                continue;
+            }
+            let c = Point::new(sx / n, sy / n);
+            let ts: Vec<f64> = px.iter().map(|&p| {
+                let (x, y) = at(p);
+                (x - c.x).hypot(y - c.y)
+            }).collect();
+            if let Some(pr) = profile(pic, lab, px, &ts) {
+                if radial.as_ref().is_none_or(|(_, best)| pr.rms < best.rms) {
+                    radial = Some((c, pr));
+                }
+            }
+        }
+    }
+    let loose = opts.gradient_soft.clamp(0.0, 100.0) / 100.0;
+    let fits = 2.5 + loose * 4.5;
+    let stops = opts.gradient_stops.clamp(2, 8) as usize;
+    let grey = opts.mode == TraceColors::Gray;
+    let use_radial = match (&linear, &radial) {
+        (Some(l), Some((_, r))) => r.rms < l.rms * 0.8,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    let fill = if use_radial {
+        let (c, pr) = radial?;
+        if pr.rms > fits || pr.span < 8.0 {
+            return None;
+        }
+        let from = (pr.lo / pr.hi.max(1e-9)).clamp(0.0, 0.95);
+        TFill::Gradient { radial: true, a: c, b: c + Vec2::new(pr.hi, 0.0), stops: stops_of(&pr.cols, from, stops, grey) }
+    } else {
+        let pr = linear?;
+        if pr.rms > fits || pr.span < 8.0 {
+            return None;
+        }
+        TFill::Gradient { radial: false, a: centre + dir * pr.lo, b: centre + dir * pr.hi, stops: stops_of(&pr.cols, 0.0, stops, grey) }
+    };
+    Some(Zone { pixels: px.to_vec(), fill, mean: if grey { [lum(mean); 3] } else { mean } })
+}
+
+/// The gradients in a picture: areas joined pixel to pixel by gentle colour changes (an edge
+/// stops them), large enough, whose colour spans a real range and follows a linear or radial
+/// gradient closely.
+fn find_zones(pic: &Picture, opts: &TraceOpts, cancel: &AtomicBool) -> Option<Vec<Zone>> {
+    let (w, h) = (pic.w as usize, pic.h as usize);
+    let n = w * h;
+    if w < 8 || h < 8 {
+        return Some(vec![]);
+    }
+    let lab: Vec<[f32; 3]> = (0..n).map(|i| to_lab(pic.rgb(i))).collect();
+    // How much the colour may change from a pixel to the next on a gradient (ΔE).
+    let step = 1.2 + opts.gradient_soft.clamp(0.0, 100.0) / 100.0 * 4.8;
+    let step2 = step * step;
+    let min_area = (n / 400).max(300);
+    let mut seen = vec![false; n];
+    let mut zones = vec![];
+    let mut stack: Vec<u32> = vec![];
+    let mut members: Vec<u32> = vec![];
+    for s in 0..n {
+        if seen[s] || !pic.opaque(s) {
+            continue;
+        }
+        if s % (w * 32) == 0 && cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        seen[s] = true;
+        stack.clear();
+        members.clear();
+        stack.push(s as u32);
+        while let Some(p) = stack.pop() {
+            let p = p as usize;
+            members.push(p as u32);
+            let (x, y) = (p % w, p / w);
+            let lp = lab[p];
+            for q in [(x > 0).then(|| p - 1), (x + 1 < w).then(|| p + 1), (y > 0).then(|| p - w), (y + 1 < h).then(|| p + w)].into_iter().flatten() {
+                if !seen[q] && pic.opaque(q) && dist2(lab[q], lp) <= step2 {
+                    seen[q] = true;
+                    stack.push(q as u32);
+                }
+            }
+        }
+        if members.len() >= min_area {
+            if let Some(z) = fit_zone(pic, &lab, &members, w, opts) {
+                zones.push(z);
+            }
+        }
+        // A label holds up to u16::MAX - 1 colours and gradients.
+        if zones.len() >= 2000 {
+            break;
+        }
+    }
+    Some(zones)
+}
+
 /// Traces filled regions of colour.
 fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swatches: &[[u8; 3]], cancel: &AtomicBool) -> Option<Traced> {
     let (w, h) = (work.w as usize, work.h as usize);
@@ -1618,7 +1964,24 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
         }
     }
     median_filter(&mut evened, if opts.mode == TraceColors::Mono || opts.detail >= 90.0 { 0 } else { 1 });
-    let (mut labels, k) = quantize(&evened, opts, fix, swatches);
+    // The gradients in the picture first: each becomes one label of its own (after the flat
+    // colours), and its pixels don't shape the flat colours.
+    let zones = if opts.detect_gradients && opts.mode != TraceColors::Mono { find_zones(&evened, opts, cancel)? } else { vec![] };
+    let mut skip = vec![false; w * h];
+    for z in &zones {
+        for &p in &z.pixels {
+            skip[p as usize] = true;
+        }
+    }
+    let (mut labels, k_flat) = quantize(&evened, opts, fix, swatches, &skip);
+    for (zi, z) in zones.iter().enumerate() {
+        let l = (k_flat + zi) as u16;
+        for &p in &z.pixels {
+            labels[p as usize] = l;
+        }
+    }
+    let k = k_flat + zones.len();
+    let zone_of = |l: usize| l.checked_sub(k_flat).and_then(|z| zones.get(z));
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -1656,6 +2019,9 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
     let means = mean_colours(&labels);
     let colors: Vec<[u8; 3]> = (0..k)
         .map(|l| {
+            if let Some(z) = zone_of(l) {
+                return z.mean;
+            }
             if let Some(f) = fix {
                 return f.colors.get(l).copied().unwrap_or(means[l]);
             }
@@ -1677,7 +2043,7 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
         })
         .collect();
     let centres: Vec<[u8; 3]> = match fix {
-        Some(f) => (0..k).map(|l| f.centres.get(l).copied().unwrap_or(means[l])).collect(),
+        Some(f) => (0..k).map(|l| if l >= k_flat { means[l] } else { f.centres.get(l).copied().unwrap_or(means[l]) }).collect(),
         None => means.clone(),
     };
 
@@ -1824,7 +2190,7 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
                 return None;
             }
             if !b.elements().is_empty() {
-                let fill = mo.gradient().unwrap_or(TFill::Solid(color_of(l)));
+                let fill = zone_of(l).map(|z| z.fill.clone()).or_else(|| mo.gradient()).unwrap_or(TFill::Solid(color_of(l)));
                 shapes.push(TShape { path: b, fill: Some(fill), stroke: contour, color: l });
             }
         }
@@ -1836,13 +2202,13 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
             let mut b = BezPath::new();
             add_region(&mut b, r, &mut chains, &mut nodes);
             let l = rlabel[r] as usize;
-            let fill = moments.get(r).and_then(|m| m.gradient()).unwrap_or(TFill::Solid(color_of(l)));
+            let fill = zone_of(l).map(|z| z.fill.clone()).or_else(|| moments.get(r).and_then(|m| m.gradient())).unwrap_or(TFill::Solid(color_of(l)));
             shapes.push(TShape { path: b, fill: Some(fill), stroke: contour, color: l });
         }
     }
     // The colours, with their share of the picture and their paths.
     let total: f64 = colour_area.iter().map(|a| *a as f64).sum::<f64>().max(1.0);
-    let mut palette: Vec<PaletteEntry> = (0..k).map(|l| PaletteEntry { centre: centres[l], color: colors[l], share: (colour_area[l] as f64 / total) as f32, curves: 0 }).collect();
+    let mut palette: Vec<PaletteEntry> = (0..k).map(|l| PaletteEntry { centre: centres[l], color: colors[l], share: (colour_area[l] as f64 / total) as f32, curves: 0, gradient: zone_of(l).map(|z| z.fill.clone()) }).collect();
     for s in &shapes {
         palette[s.color].curves += 1;
     }
@@ -2091,7 +2457,7 @@ fn trace_lines(work: &Picture, opts: &TraceOpts, px_per_pt: f64, cancel: &Atomic
         nodes += segs.len() + usize::from(!closed);
         shapes.push(TShape { path: b, fill: None, stroke: Some((Rgba::BLACK, width_pt)), color: 0 });
     }
-    let palette = vec![PaletteEntry { centre: [0, 0, 0], color: [0, 0, 0], share: 1.0, curves: shapes.len() }];
+    let palette = vec![PaletteEntry { centre: [0, 0, 0], color: [0, 0, 0], share: 1.0, curves: shapes.len(), gradient: None }];
     Some(Traced { w: work.w, h: work.h, shapes, palette, nodes, groups: vec![], line_width: width_pt })
 }
 
@@ -2113,6 +2479,23 @@ pub fn render(t: &Traced, px_per_pt: f64) -> Option<tiny_skia::Pixmap> {
                     match tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(a.x as f32, a.y as f32), tiny_skia::Point::from_xy(b.x as f32, b.y as f32), stops, tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity()) {
                         Some(sh) => paint.shader = sh,
                         None => paint.set_color(skia(*c0)),
+                    }
+                }
+                TFill::Gradient { radial, a, b, stops } => {
+                    let mut st: Vec<tiny_skia::GradientStop> = stops.iter().map(|(t, c)| tiny_skia::GradientStop::new(*t, skia(*c))).collect();
+                    if st.len() == 1 {
+                        st.push(st[0]);
+                    }
+                    let first = stops.first().map(|s| s.1).unwrap_or(Rgba::BLACK);
+                    let (pa, pb) = (tiny_skia::Point::from_xy(a.x as f32, a.y as f32), tiny_skia::Point::from_xy(b.x as f32, b.y as f32));
+                    let shader = if *radial {
+                        tiny_skia::RadialGradient::new(pa, 0.0, pa, (a.distance(*b) as f32).max(0.5), st, tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity())
+                    } else {
+                        tiny_skia::LinearGradient::new(pa, pb, st, tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity())
+                    };
+                    match shader {
+                        Some(sh) => paint.shader = sh,
+                        None => paint.set_color(skia(first)),
                     }
                 }
             }

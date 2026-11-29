@@ -403,7 +403,7 @@ impl App {
             (Some("textpath"), 60) => self.test_path_texts(),
             (Some("textpath"), 70) => self.open_palette(crate::studio::P_STYLE),
             // Typing in a text frame: the tab ruler on its top edge.
-            (Some("tabruler"), 60) => self.test_tab_ruler(),
+            (Some("tabruler" | "tabdrag" | "tabhover"), 60) => self.test_tab_ruler(),
             // The handles of a pattern fill and of a gradient with the selection tool.
             (Some("fillgizmo"), 60) => self.test_fill_handles(false),
             (Some("gradmove"), 60) => self.test_fill_handles(true),
@@ -412,6 +412,20 @@ impl App {
             (Some("strokepanel"), 60) => self.test_arrow_line(false),
             (Some("dashes"), 60) => self.test_dash_lines(),
             (Some("effects" | "scrollstrips"), 60) => self.test_new_effects(ctx.input(|i| i.time)),
+            // Graph: an example of every kind of diagram.
+            (Some("graphkinds"), 60) => self.test_graph_kinds(),
+            // Graph's sample mind map with an idea chosen (=graphtype: a new idea being typed).
+            (Some(v @ ("graphedit" | "graphtype")), 60) => self.test_graph_edit(v == "graphtype"),
+            (Some(v), 60) if v.starts_with("graphshow:") => self.test_graph_show(v["graphshow:".len()..].parse().unwrap_or(0)),
+            // The org chart turned into objects, seen in Draw.
+            (Some("graphexpand"), 60) => self.test_graph_show(1),
+            (Some("graphexpand"), 70) => {
+                if let Some(id) = self.tab().and_then(|t| t.sel.first().copied()) {
+                    self.graph_expand(id);
+                }
+                self.set_persona(crate::app::Persona::Vector);
+                self.set_tool(crate::tools::Tool::Move);
+            }
             // Scrolling draws only the uncovered strips: twenty small scrolls right before the
             // picture (PRESSCRAFT_FULLDRAW=1 draws the view whole every time, to compare).
             (Some("scrollstrips"), f) if (238..258).contains(&f) => {

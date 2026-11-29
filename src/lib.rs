@@ -27,6 +27,8 @@ mod fileio;
 mod keys;
 mod fillgizmo;
 mod gradedit;
+mod graph;
+mod graphui;
 mod forms;
 mod filters;
 mod icc;

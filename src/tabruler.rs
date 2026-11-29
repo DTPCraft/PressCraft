@@ -28,6 +28,9 @@ struct RulerState {
     grab: Option<Grab>,
     /// The drag under way has its undo step.
     snapped: bool,
+    /// Where the mark being dragged started (points from the column's edge): a faint mark stays
+    /// there while it moves.
+    from: Option<f64>,
 }
 
 /// The leaders a tab can have: (what fills the gap, its name).
@@ -179,8 +182,16 @@ impl App {
         let mut new_pf: Option<ParaFmt> = None;
         let mut snapshot: Option<&'static str> = None;
         let mut guide: Option<f32> = None;
+        // The dragged mark's place, shown in a badge under the ruler.
+        let mut badge: Option<(Pos2, String)> = None;
         let bg = if pal.dark { Color32::from_rgb(0x2C, 0x2C, 0x2F) } else { Color32::from_rgb(0xFB, 0xFB, 0xFC) };
         let strip_bg = if pal.dark { Color32::from_rgb(0x3A, 0x3A, 0x3E) } else { Color32::from_rgb(0xEE, 0xEE, 0xF1) };
+        // Over the ruler the pointer is the arrow: the text tool's I-beam is lost on its dark
+        // strip (the marks and the fields set theirs below).
+        let area_rect = Rect::from_min_size(pos, Vec2::new(width + margin * 2.0, total_h));
+        if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|h| area_rect.contains(h)) {
+            ctx.set_cursor_icon(egui::CursorIcon::Default);
+        }
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).constrain(false).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(bg)
@@ -277,26 +288,13 @@ impl App {
                         }
                     }
                     let sx = |v: f64| r.left() + v as f32 * scale;
-                    let left_x = sx(pf.left_indent);
-                    let first_x = sx(pf.left_indent + pf.first_indent);
-                    let right_x = sx(col.1 - col.0 - pf.right_indent);
-                    // The marks in the strongest contrast the ruler allows, solid, with no edge.
-                    let ink = if pal.dark { Color32::WHITE } else { Color32::from_gray(20) };
-                    indent_mark(p, first_x, r.top(), true, ink);
-                    indent_mark(p, left_x, r.bottom(), false, ink);
-                    indent_mark(p, right_x, r.bottom(), false, ink);
                     let pointer = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+                    let hover = ui.ctx().input(|i| i.pointer.hover_pos());
                     let off_ruler = |y: f32| y < r.top() - 22.0 || y > r.bottom() + 22.0;
-                    for (i, tb) in tabs.iter().enumerate() {
-                        let x = sx(tb.pos);
-                        let chosen = st.sel == Some(i);
-                        let going = st.grab == Some(Grab::Tab(i)) && pointer.is_some_and(|q| off_ruler(q.y));
-                        let c = if going { pal.muted.gamma_multiply(0.5) } else if chosen { pal.accent } else { ink };
-                        tab_mark(p, Pos2::new(x, r.bottom() - 9.0), tb.align, c);
-                    }
+                    let mut indents = (pf.left_indent, pf.first_indent, pf.right_indent);
                     // What a press takes: the nearest mark (tabs in the middle, indents at the edges).
                     let press = ui.ctx().input(|i| i.pointer.press_origin());
-                    let pick = |at: Pos2| -> Option<Grab> {
+                    let pick = |at: Pos2, tabs: &[TabStop], ind: (f64, f64, f64)| -> Option<Grab> {
                         let mut best: Option<(f32, Grab)> = None;
                         let mut consider = |x: f32, g: Grab, band: bool| {
                             let d = (x - at.x).abs();
@@ -308,9 +306,9 @@ impl App {
                         for (i, tb) in tabs.iter().enumerate() {
                             consider(sx(tb.pos), Grab::Tab(i), true);
                         }
-                        consider(first_x, Grab::First, upper);
-                        consider(left_x, Grab::Left, !upper);
-                        consider(right_x, Grab::Right, !upper);
+                        consider(sx(ind.0 + ind.1), Grab::First, upper);
+                        consider(sx(ind.0), Grab::Left, !upper);
+                        consider(sx(col.1 - col.0 - ind.2), Grab::Right, !upper);
                         best.map(|b| b.1)
                     };
                     let value_at = |x: f32, fine: bool| -> f64 {
@@ -322,14 +320,21 @@ impl App {
                         }
                         v
                     };
+                    let mark_value = |g: Grab, tabs: &[TabStop], ind: (f64, f64, f64)| match g {
+                        Grab::Tab(i) => tabs.get(i).map(|t| t.pos).unwrap_or(0.0),
+                        Grab::Left => ind.0,
+                        Grab::First => ind.0 + ind.1,
+                        Grab::Right => col.1 - col.0 - ind.2,
+                    };
                     let shift = ui.input(|i| i.modifiers.shift);
                     let start = resp.drag_started() || resp.clicked();
                     if start {
                         let at = press.unwrap_or(r.center());
-                        match pick(at) {
+                        match pick(at, &tabs, indents) {
                             Some(g) => {
                                 st.grab = Some(g);
                                 st.snapped = false;
+                                st.from = Some(mark_value(g, &tabs, indents));
                                 if let Grab::Tab(i) = g {
                                     st.sel = Some(i);
                                     if let Some(tb) = tabs.get(i) {
@@ -345,12 +350,15 @@ impl App {
                                 let i = tabs.iter().position(|tb| (tb.pos - v).abs() < 1e-9).unwrap_or(0);
                                 st.sel = Some(i);
                                 st.grab = Some(Grab::Tab(i));
+                                st.from = None;
                                 snapshot = Some("Nueva tabulación");
                             }
                         }
                     }
-                    let mut indents = (pf.left_indent, pf.first_indent, pf.right_indent);
-                    if resp.dragged() {
+                    // The mark follows the pointer at once: moved before it's drawn, so the tab or
+                    // the indent and the text set to it move together with the pointer.
+                    let mut moving: Option<(Grab, f64)> = None;
+                    if resp.dragged() || (start && st.grab.is_some() && resp.drag_started()) {
                         if let (Some(g), Some(q)) = (st.grab, pointer) {
                             let v = value_at(q.x, shift);
                             match g {
@@ -364,9 +372,63 @@ impl App {
                                 Grab::Right => indents.2 = (colw as f64 - v).max(0.0),
                             }
                             guide = Some(r.left() + v as f32 * scale);
-                            let label = format!("{:.2} {}", v as f32 / k, unit.short());
-                            p.text(Pos2::new(r.left() + v as f32 * scale + 6.0, r.top() - 2.0), Align2::LEFT_BOTTOM, label, FontId::proportional(10.0), pal.accent);
+                            moving = Some((g, v));
                         }
+                    }
+                    let going_off = |g: Grab| matches!(g, Grab::Tab(_)) && st.grab == Some(g) && resp.dragged() && pointer.is_some_and(|q| off_ruler(q.y));
+                    // The pointer: the arrow over the ruler (the text's I-beam is lost on it), the
+                    // sideways arrows over a mark it can take and while one is dragged.
+                    let hot = hover.filter(|h| r.expand2(Vec2::new(0.0, 2.0)).contains(*h)).and_then(|h| pick(h, &tabs, indents));
+                    if let Some(g) = st.grab.filter(|_| resp.dragged()) {
+                        ui.ctx().set_cursor_icon(if going_off(g) { egui::CursorIcon::NoDrop } else { egui::CursorIcon::ResizeHorizontal });
+                    } else if hot.is_some() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    }
+                    let left_x = sx(indents.0);
+                    let first_x = sx(indents.0 + indents.1);
+                    let right_x = sx(col.1 - col.0 - indents.2);
+                    // The marks in the strongest contrast the ruler allows, solid, with no edge;
+                    // the one under the pointer or being dragged in the accent colour.
+                    let ink = if pal.dark { Color32::WHITE } else { Color32::from_gray(20) };
+                    let lit = |g: Grab| hot == Some(g) || (st.grab == Some(g) && resp.dragged());
+                    // Where the dragged mark started, faint.
+                    if let (Some(from), Some((g, _))) = (st.from, moving) {
+                        let faint = ink.gamma_multiply(0.3);
+                        match g {
+                            Grab::Tab(i) => {
+                                if let Some(tb) = tabs.get(i) {
+                                    tab_mark(p, Pos2::new(sx(from), r.bottom() - 9.0), tb.align, faint);
+                                }
+                            }
+                            Grab::First => indent_mark(p, sx(from), r.top(), true, faint),
+                            Grab::Left | Grab::Right => indent_mark(p, sx(from), r.bottom(), false, faint),
+                        }
+                    }
+                    indent_mark(p, first_x, r.top(), true, if lit(Grab::First) { pal.accent } else { ink });
+                    indent_mark(p, left_x, r.bottom(), false, if lit(Grab::Left) { pal.accent } else { ink });
+                    indent_mark(p, right_x, r.bottom(), false, if lit(Grab::Right) { pal.accent } else { ink });
+                    for (i, tb) in tabs.iter().enumerate() {
+                        let x = sx(tb.pos);
+                        let chosen = st.sel == Some(i);
+                        let c = if going_off(Grab::Tab(i)) {
+                            pal.muted.gamma_multiply(0.5)
+                        } else if chosen || lit(Grab::Tab(i)) {
+                            pal.accent
+                        } else {
+                            ink
+                        };
+                        tab_mark(p, Pos2::new(x, r.bottom() - 9.0), tb.align, c);
+                    }
+                    if let Some((g, v)) = moving {
+                        // Its place, in a badge under the ruler, beside the mark.
+                        let name = match g {
+                            Grab::Tab(_) if going_off(g) => "Suelta para quitar".to_string(),
+                            Grab::Tab(_) => format!("{:.2} {}", v as f32 / k, unit.short()),
+                            Grab::First => format!("Primera línea {:.2} {}", (indents.1 as f32) / k, unit.short()),
+                            Grab::Left => format!("Izquierda {:.2} {}", v as f32 / k, unit.short()),
+                            Grab::Right => format!("Derecha {:.2} {}", indents.2 as f32 / k, unit.short()),
+                        };
+                        badge = Some((Pos2::new(sx(v), r.bottom() + 6.0), name));
                     }
                     if resp.drag_stopped() || (resp.clicked() && !resp.dragged()) {
                         // A tab dragged off the ruler goes.
@@ -377,6 +439,7 @@ impl App {
                             }
                         }
                         st.grab = None;
+                        st.from = None;
                     }
                     if indents != (pf.left_indent, pf.first_indent, pf.right_indent) || tabs != pf.tabs {
                         let mut f = pf.clone();
@@ -388,10 +451,18 @@ impl App {
                     }
                 });
         });
-        // While a mark is dragged, a line down the frame shows where it is.
+        // While a mark is dragged, a line down the frame shows where it is, and a badge under
+        // the ruler its place.
         if let Some(x) = guide {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id.with("guide")));
             painter.line_segment([Pos2::new(x, top), Pos2::new(x, frame_bottom)], Stroke::new(1.0, pal.accent.gamma_multiply(0.8)));
+            if let Some((at, text)) = badge.take() {
+                let galley = painter.layout_no_wrap(text, FontId::proportional(10.5), Color32::WHITE);
+                let size = galley.size() + Vec2::new(10.0, 4.0);
+                let rect = Rect::from_min_size(Pos2::new(at.x - size.x / 2.0, at.y + margin + 3.0), size);
+                painter.rect_filled(rect, 4.0, pal.accent);
+                painter.galley(rect.min + Vec2::new(5.0, 2.0), galley, Color32::WHITE);
+            }
         }
         // One undo step for each drag on the ruler (taken with its first change).
         if new_pf.is_some() && snapshot.is_none() && !st.snapped {
@@ -399,6 +470,9 @@ impl App {
         }
         if snapshot.is_some() && st.grab.is_some() {
             st.snapped = true;
+        }
+        if std::env::var_os("PRESSCRAFT_DEBUG_CURSOR").is_some() {
+            eprintln!("PRESSCRAFT_CURSOR {:?} grab {:?}", ctx.output(|o| o.cursor_icon), st.grab);
         }
         ctx.data_mut(|d| d.insert_temp(id, st));
         if let Some(label) = snapshot {

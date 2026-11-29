@@ -328,6 +328,8 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
             }
             out.push_str("</g>");
         }
+        // A diagram (Graph): its lines, shapes and text, as it is laid out.
+        Kind::Shape(ShapeData { geom: Geom::Diagram(d), xf, .. }) => svg_diagram(d, xf.a(), &style, out),
         Kind::Shape(s) => {
             let bbox = s.local_bounds();
             let fill = paint_attr(&s.fill, bbox, defs, next, "fill");
@@ -383,6 +385,68 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
         }
         Kind::Adjust(_) => {}
     }
+}
+
+/// A diagram as SVG: its lines (with arrowheads and labels), its nodes' shapes and their text
+/// (real text, in the diagram's type), placed by the object's transform.
+fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut String) {
+    let Some(l) = d.laid.as_ref() else { return };
+    let colour = |c: Rgba| {
+        let (h, a) = svg_color(c);
+        format!("\"{h}\" {}", if a < 0.999 { format!("opacity=\"{a:.3}\"") } else { String::new() })
+    };
+    out.push_str(&format!("<g transform=\"{}\"{style}>", affine_attr(xf)));
+    for e in &l.edges {
+        let dash = if e.dashed { format!(" stroke-dasharray=\"{:.2} {:.2}\"", e.width * 4.0, e.width * 3.0) } else { String::new() };
+        out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{dash}/>", bez_d(&e.path), colour(e.color), e.width));
+        if let Some((tip, dir)) = e.arrow {
+            let len = e.width * 4.6 + 3.0;
+            let side = kurbo::Vec2::new(-dir.y, dir.x) * len * 0.42;
+            let back = tip - dir * len;
+            let (a, b) = (back + side, back - side);
+            out.push_str(&format!("<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill={}/>", tip.x, tip.y, a.x, a.y, b.x, b.y, colour(e.color)));
+        }
+    }
+    let family = xml(&d.font);
+    for n in &l.nodes {
+        let path = crate::graph::shape_path(n.shape, n.rect);
+        match n.shape {
+            crate::graph::NodeShape::Underline => out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>", bez_d(&path), colour(n.accent), n.accent_w)),
+            crate::graph::NodeShape::Plain => {}
+            _ => out.push_str(&format!("<path d=\"{}\" fill={} stroke={} stroke-width=\"1\"/>", bez_d(&path), colour(n.fill), colour(n.stroke))),
+        }
+        let th: f64 = n.lines.iter().map(crate::graph::line_h).sum();
+        let mut y = crate::graph::text_top(n, th);
+        for line in &n.lines {
+            let base = y + crate::graph::line_h(line) * 0.76;
+            out.push_str(&format!(
+                "<text x=\"{:.2}\" y=\"{:.2}\" font-family=\"{family}\" font-size=\"{:.2}\"{} text-anchor=\"middle\" fill={}>{}</text>",
+                n.rect.center().x,
+                base,
+                line.size,
+                if line.bold { " font-weight=\"bold\"" } else { "" },
+                colour(n.ink),
+                xml(&line.text)
+            ));
+            y += crate::graph::line_h(line);
+        }
+    }
+    for e in l.edges.iter().filter(|e| !e.label.is_empty()) {
+        let size = d.size * 0.85;
+        let w = e.label.chars().count() as f64 * size * 0.55 + 10.0;
+        out.push_str(&format!(
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{w:.2}\" height=\"{:.2}\" rx=\"{:.2}\" fill=\"#FFFFFF\" stroke={} stroke-width=\"0.8\"/><text x=\"{:.2}\" y=\"{:.2}\" font-family=\"{family}\" font-size=\"{size:.2}\" text-anchor=\"middle\" fill=\"#1D1D1F\">{}</text>",
+            e.label_at.x - w / 2.0,
+            e.label_at.y - size * 0.75,
+            size * 1.5,
+            size * 0.75,
+            colour(e.color),
+            e.label_at.x,
+            e.label_at.y + size * 0.35,
+            xml(&e.label)
+        ));
+    }
+    out.push_str("</g>");
 }
 
 /// An object's fills and strokes added in Appearance, over its own, as more paths.

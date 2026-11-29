@@ -25,6 +25,10 @@ modo en la barra (⌃4), con las herramientas Selección, Vectorizar imagen, Man
   son un solo trazado con su degradado lineal o radial de varios colores (no franjas); hasta 256
   colores planos aparte.
 - Cada borde entre dos zonas se ajusta una sola vez y lo comparten las dos: nunca quedan huecos.
+- Bordes a la décima de píxel: los píxeles suaves de cada borde de la imagen dicen dónde pasa de
+  verdad, y la curva se coloca ahí (en un círculo de prueba, error medio 0,21 px frente a 0,32 px
+  por las esquinas de los píxeles). Tipo «Copia fiel»: muchos colores, cada detalle, poco
+  suavizado. La vista previa da la fidelidad del trazado frente a la imagen (en %).
 - Vista previa al momento: antes y después con divisoria, solo el trazado, o las curvas sobre la
   imagen; trazados, nodos y colores contados; lista de colores para cambiar o fusionar.
 - «Vectorizar» deja las curvas agrupadas sobre la imagen (que se oculta), listas en Draw.
@@ -46,20 +50,82 @@ barra (⌃5), con las herramientas Selección, Diagrama, Enlace, Texto, Mano y Z
   tipo de letra, tamaño y separaciones; la forma y el color de cada nodo.
 - Desde texto: un esquema con sangrías (y «A -> B: etiqueta») se convierte en diagrama, y el
   diagrama en esquema.
+- Conectores con aspecto propio (las opciones de Visio, OmniGraffle y LibreOffice): cada línea
+  recta, en codo o curva, con punta al inicio y al final (flecha, flecha abierta, círculo,
+  cuadrado, rombo o barra, las mismas de Draw), continua, de guiones o de puntos, con su color y
+  grosor; invertir su sentido.
 - Compatibles con los demás modos: cada diagrama es un objeto del documento en Draw, Form y Pixel
-  (se mueve, escala, imprime y exporta, también a SVG con texto real); «Convertir en objetos» lo
-  deja como formas, líneas y marcos de texto editables.
+  (se mueve, escala, imprime y exporta, también a SVG con texto real); con la Selección, doble
+  clic en un nodo escribe en él. «Convertir en objetos» deja cada nodo como un grupo con su
+  forma y su texto (se editan los dos), las líneas como conectores con puntas de verdad y las
+  etiquetas con su fondo.
 
-## Chart — gráficos de datos
+## Chart — gráficos de datos (hecho)
 
-Referencias: Numbers, Excel, LibreOffice y Datawrapper.
+Referencias: Numbers, Keynote, Excel, LibreOffice Calc y OnlyOffice. Motor propio (src/chart.rs)
+y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Tabla, Mano y Zoom.
 
-- Una hoja de datos dentro del documento (pegar desde hojas de cálculo o abrir CSV).
-- Barras, columnas, líneas, áreas, sectores y anillos, dispersión, apilados y combinados.
-- Estilo de Datawrapper: títulos, notas y fuentes; paletas accesibles; etiquetas directas.
-- Los gráficos siguen siendo objetos de Draw y Form: se colocan en páginas, se exportan en
-  vector y se actualizan al cambiar los datos.
-- Base disponible: tablas (Form), texto, formas, degradados y los diagramas de Graph.
+- Dieciséis tipos: columnas, barras, líneas, áreas, circular, anillo, dispersión, burbujas,
+  radial, mixto (columnas, líneas y áreas con segundo eje), cascada, embudo, histograma (con
+  línea de Pareto), cajas y bigotes, cotizaciones (velas) y rectángulos (treemap).
+- Agrupadas, apiladas o al 100 %; espacio entre barras y grupos, esquinas redondeadas, un color
+  por categoría; líneas rectas, suaves o en escalones, grosor y marcadores; valores que faltan
+  como hueco, cero o unidos.
+- Ejes: mínimo, máximo e intervalo automáticos o fijos, divisiones menores, escala logarítmica,
+  orden inverso, cuadrículas, marcas, títulos y etiquetas giradas (o automáticas).
+- Números: número, moneda, porcentaje o científico, decimales, miles, coma o punto decimal,
+  unidades (miles, millones) y texto antes y después.
+- Etiquetas de datos (valor, porcentaje, categoría, serie) dentro, fuera, al centro o en la
+  base; en los circulares, líneas guía y etiquetas separadas para que no se pisen.
+- Sectores: ángulo inicial, sentido, separarlos, sacar uno, tamaño del hueco y total en el
+  centro. Cascada con totales y líneas de unión; histograma con intervalos automáticos o a mano.
+- Cada serie: nombre, color, forma y eje en los mixtos, línea de tendencia (lineal, logarítmica,
+  exponencial, potencial, polinómica, media móvil, con ecuación y R²) y barras de error.
+- Título, subtítulo, leyenda arriba, abajo o a un lado, diez paletas, tipo de letra y tamaño.
+- «Datos del gráfico»: una tabla flotante como la de Keynote; pegar una tabla de Numbers, Excel
+  o LibreOffice (tabuladores, punto y coma o comas), copiar, filas ⇄ columnas.
+- Compatibles con los demás modos: cada gráfico es un objeto (su relleno y trazo son su fondo y
+  borde) que se mueve, escala, imprime y exporta (SVG con texto real); «Convertir en objetos» lo
+  deja como formas, líneas y marcos de texto editables en Draw, Form y Pixel.
+
+## Pack — embalajes y cajas (próximo)
+
+Referencias: templatemaker.nl y Pacdora (notas en research/observe/2026-11-29).
+
+- Plantillas paramétricas: cajas con tapa, plegables, rígidas, bandejas, con cierre lateral,
+  expositores, sobres, bolsas de papel, almohadas, briks, cajas de envío, cilindros y conos a
+  inglete, pirámides, poliedros, esferas en gajos, estrellas y cajas a medida.
+- Medidas interiores o exteriores, grosor del material, solapas, pestañas y zonas de pegado.
+- Líneas de corte, hendido, perforado y sangrado en tintas planas de troquel; exportar PDF, DXF y
+  SVG para plotters de corte.
+- El diseño de cada cara en Draw o Form, y la caja plegada en 3D (con animación de plegado).
+
+## Stitch — bordados (próximo)
+
+Referencias: Stitch Console, Ink/Stitch, Hatch, Wilcom y Embrilliance (notas en
+research/observe/2026-11-29).
+
+- Puntadas sobre curvas: corrido, satén (columnas) y relleno (tatami), con densidad, ángulo,
+  compensación de tirón y refuerzo (underlay).
+- Autodigitalizar una imagen con Trace: colores elegidos, fondo sin bordar, formas a relleno,
+  satén o corrido.
+- Orden de bordado, cambios de hilo y menos saltos; bastidores de las máquinas habituales.
+- Vista realista del hilo y simulación puntada a puntada; recuento de puntadas.
+- Texto en arco, monogramas y letras para bordar; repetición en fila, cuadrícula o anillo.
+- Exportar DST, PES, PEC, JEF, VP3, EXP, XXX, U01 y TBF.
+
+## Pendiente (repaso del 29 de noviembre de 2026)
+
+- Pack y Stitch: los dos modos siguientes (arriba, lo observado).
+- Texto dentro de cualquier forma cerrada de Draw y Form (como las formas de Pages y Keynote):
+  hoy se consigue agrupando forma y texto, como hace «Convertir en objetos».
+- Graph, lo que aún tiene Visio: contenedores y calles (diagramas de flujo funcionales), saltos
+  de línea donde dos conectores se cruzan, conectores pegados a puntos de cualquier forma de Draw
+  y un tipo «Libre» para colocar los nodos a mano. Estudiar Visio en directo cuando su ventana
+  esté a la vista (hoy corre en Parallels en otro escritorio y no se pudo capturar).
+- Chart: abrir un CSV como datos, enlazar un gráfico a una tabla del documento, gráficos 3D,
+  mapas y proyección solar.
+- Plataformas: firmar los instaladores (abajo).
 
 ## Plataformas
 

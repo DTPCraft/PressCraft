@@ -254,11 +254,13 @@ pub struct GNode {
     pub pin: Option<[f64; 2]>,
     /// The label of the line from its parent («Sí», «No»).
     pub label: String,
+    /// The look of the line from its parent.
+    pub look: LineLook,
 }
 
 impl Default for GNode {
     fn default() -> Self {
-        GNode { id: 0, text: String::new(), parent: None, shape: NodeShape::Auto, fill: None, collapsed: false, left: None, pin: None, label: String::new() }
+        GNode { id: 0, text: String::new(), parent: None, shape: NodeShape::Auto, fill: None, collapsed: false, left: None, pin: None, label: String::new(), look: LineLook::default() }
     }
 }
 
@@ -269,6 +271,53 @@ pub struct GLink {
     pub from: u32,
     pub to: u32,
     pub label: String,
+    pub look: LineLook,
+}
+
+/// How a line's stroke goes: as the diagram says, solid, dashed or dotted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum LineDash {
+    #[default]
+    Auto,
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl LineDash {
+    pub const ALL: [LineDash; 4] = [LineDash::Auto, LineDash::Solid, LineDash::Dashed, LineDash::Dotted];
+    pub fn name(self) -> &'static str {
+        match self {
+            LineDash::Auto => "Del diagrama",
+            LineDash::Solid => "Continua",
+            LineDash::Dashed => "Guiones",
+            LineDash::Dotted => "Puntos",
+        }
+    }
+}
+
+/// One line's own look over the diagram's (Visio's, OmniGraffle's and LibreOffice's connector
+/// options): its route, its two ends, its stroke, colour and width. None: the diagram's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LineLook {
+    pub route: Option<LinkStyle>,
+    pub start: Option<crate::model::ArrowHead>,
+    pub end: Option<crate::model::ArrowHead>,
+    pub dash: LineDash,
+    pub color: Option<Rgba>,
+    pub width: Option<f64>,
+}
+
+impl LineLook {
+    pub fn is_plain(&self) -> bool {
+        *self == LineLook::default()
+    }
+    fn hash_into(&self, h: &mut impl Hasher) {
+        (self.route, self.start, self.end, self.dash).hash(h);
+        self.color.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).hash(h);
+        self.width.map(f64::to_bits).hash(h);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -348,6 +397,11 @@ pub struct LEdge {
     pub label_at: Point,
     /// Which of the diagram's links it is (None: a child's line to its parent).
     pub link: Option<usize>,
+    /// The arrowhead at its end (at `arrow`) and at its start (at `tail`, pointing away).
+    pub head: crate::model::ArrowHead,
+    pub tail: Option<(Point, Vec2)>,
+    pub tail_head: crate::model::ArrowHead,
+    pub dotted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -565,7 +619,7 @@ impl Diagram {
         if parent_line || self.links.iter().any(|l| (l.from == from && l.to == to) || (both_ways && l.from == to && l.to == from)) {
             return false;
         }
-        self.links.push(GLink { from, to, label: String::new() });
+        self.links.push(GLink { from, to, label: String::new(), look: LineLook::default() });
         true
     }
 
@@ -578,11 +632,13 @@ impl Diagram {
         }
         for n in &self.nodes {
             (n.id, &n.text, n.parent, n.shape, n.collapsed, n.left, &n.label).hash(&mut h);
+            n.look.hash_into(&mut h);
             n.fill.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).hash(&mut h);
             n.pin.map(|p| [p[0].to_bits(), p[1].to_bits()]).hash(&mut h);
         }
         for l in &self.links {
             (l.from, l.to, &l.label).hash(&mut h);
+            l.look.hash_into(&mut h);
         }
         h.finish()
     }
@@ -1051,6 +1107,80 @@ fn halfway(p: &BezPath) -> Point {
     segs.last().map(|s| s.eval(1.0)).unwrap_or(Point::ZERO)
 }
 
+/// A line given its own look: routed again when it asks for another route, its ends, its
+/// stroke, colour and width.
+fn apply_look(e: &mut LEdge, look: &LineLook, rects: &HashMap<u32, Rect>, shapes: &HashMap<u32, NodeShape>) {
+    if let (Some(style), Some(ra), Some(rb)) = (look.route, rects.get(&e.from), rects.get(&e.to)) {
+        let (sa, sb) = (shapes.get(&e.from).copied().unwrap_or_default(), shapes.get(&e.to).copied().unwrap_or_default());
+        let (a, b) = (boundary(*ra, sa, rb.center()), boundary(*rb, sb, ra.center()));
+        let v = b - a;
+        let axis = if v.y.abs() >= v.x.abs() { Vec2::new(0.0, v.y.signum()) } else { Vec2::new(v.x.signum(), 0.0) };
+        // An elbow leaves and arrives square to the sides it joins.
+        let (a, b) = if style == LinkStyle::Elbow {
+            if axis.y != 0.0 {
+                (Point::new(ra.center().x, if v.y > 0.0 { ra.y1 } else { ra.y0 }), Point::new(rb.center().x, if v.y > 0.0 { rb.y0 } else { rb.y1 }))
+            } else {
+                (Point::new(if v.x > 0.0 { ra.x1 } else { ra.x0 }, ra.center().y), Point::new(if v.x > 0.0 { rb.x0 } else { rb.x1 }, rb.center().y))
+            }
+        } else {
+            (a, b)
+        };
+        e.path = route(style, a, b, axis, None);
+        e.label_at = halfway(&e.path);
+    }
+    if let Some(c) = look.color {
+        e.color = c;
+    }
+    if let Some(w) = look.width {
+        e.width = w.clamp(0.25, 24.0);
+    }
+    match look.dash {
+        LineDash::Auto => {}
+        LineDash::Solid => e.dashed = false,
+        LineDash::Dashed => e.dashed = true,
+        LineDash::Dotted => {
+            e.dashed = false;
+            e.dotted = true;
+        }
+    }
+    let end = look.end.unwrap_or(if e.arrow.is_some() { crate::model::ArrowHead::Triangle } else { crate::model::ArrowHead::None });
+    e.head = end;
+    e.arrow = if end == crate::model::ArrowHead::None { None } else { arrival(&e.path) };
+    e.tail_head = look.start.unwrap_or(crate::model::ArrowHead::None);
+    e.tail = if e.tail_head == crate::model::ArrowHead::None { None } else { departure(&e.path) };
+}
+
+/// The way a path leaves its start, pointing back out of it (for an arrowhead there).
+fn departure(p: &BezPath) -> Option<(Point, Vec2)> {
+    let first = p.segments().next()?;
+    let start = first.eval(0.0);
+    let after = match first {
+        kurbo::PathSeg::Line(l) => l.p1,
+        kurbo::PathSeg::Quad(q) => q.p1,
+        kurbo::PathSeg::Cubic(c) => {
+            if c.p1.distance(c.p0) > 1e-6 {
+                c.p1
+            } else {
+                c.p2
+            }
+        }
+    };
+    let v = start - after;
+    (v.hypot() > 1e-9).then(|| (start, v / v.hypot()))
+}
+
+/// A path starting `back` after its start (where an arrowhead covers it).
+fn trim_start(p: &BezPath, tip: Point, dir: Vec2, back: f64) -> BezPath {
+    let mut out = BezPath::new();
+    for (i, el) in p.elements().iter().enumerate() {
+        match (i, el) {
+            (0, kurbo::PathEl::MoveTo(_)) => out.move_to(tip - dir * back * 0.8),
+            _ => out.push(*el),
+        }
+    }
+    out
+}
+
 /// The way a path arrives at its end.
 fn arrival(p: &BezPath) -> Option<(Point, Vec2)> {
     let last = p.segments().last()?;
@@ -1181,7 +1311,7 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
             let label = d.node(*id).map(|n| n.label.clone()).unwrap_or_default();
             let arrow = if d.arrows { arrival(&path) } else { None };
             let label_at = halfway(&path);
-            edges.push(LEdge { from: p, to: *id, path, width, color: colour, arrow, dashed: false, label, label_at, link: None });
+            edges.push(LEdge { from: p, to: *id, path, width, color: colour, arrow, dashed: false, label, label_at, link: None, head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false });
         }
         // Links across the tree (dashed in mind maps, radial maps, org charts and trees).
         for (i, l) in d.links.iter().enumerate() {
@@ -1201,8 +1331,16 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
             let arrow = if d.arrows || d.kind != DiagramKind::Network { arrival(&path) } else { None };
             let dashed = d.kind != DiagramKind::Network;
             let label_at = halfway(&path);
-            edges.push(LEdge { from: l.from, to: l.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed, label: l.label.clone(), label_at, link: Some(i) });
+            edges.push(LEdge { from: l.from, to: l.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed, label: l.label.clone(), label_at, link: Some(i), head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false });
         }
+    }
+    for e in &mut edges {
+        let look = match e.link {
+            Some(i) => d.links.get(i).map(|l| l.look),
+            None => d.node(e.to).map(|n| n.look),
+        }
+        .unwrap_or_default();
+        apply_look(e, &look, &rects, &w.shape);
     }
     let mut bounds: Option<Rect> = None;
     let mut grow = |r: Rect| bounds = Some(bounds.map(|b| b.union(r)).unwrap_or(r));
@@ -1807,7 +1945,7 @@ fn flow(w: &Work, dir: Dir, style: LinkStyle, rects: &mut HashMap<u32, Rect>, ed
             None => ra.center(),
         };
         let _ = horizontal;
-        edges.push(LEdge { from: e.from, to: e.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed: false, label: e.label.clone(), label_at, link: e.link });
+        edges.push(LEdge { from: e.from, to: e.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed: false, label: e.label.clone(), label_at, link: e.link, head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false });
     }
 }
 
@@ -2016,28 +2154,18 @@ pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagra
     };
     // The lines first, under the nodes.
     for e in &laid.edges {
-        let mut path = e.path.clone();
-        if let Some((tip, dir)) = e.arrow {
-            // The line stops at the arrowhead's back.
-            path = trim_end(&path, tip, dir, e.width * 4.2);
-        }
+        let path = edge_body(e);
         if let Some(sp) = to_skia_path(&path) {
             paint.set_color(skia_color(e.color));
             let mut st = tiny_skia::Stroke { width: e.width as f32, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
             if e.dashed {
                 st.dash = tiny_skia::StrokeDash::new(vec![(e.width * 4.0) as f32, (e.width * 3.0) as f32], 0.0);
+            } else if e.dotted {
+                st.dash = tiny_skia::StrokeDash::new(vec![0.01, (e.width * 2.4).max(2.0) as f32], 0.0);
             }
             target.stroke_path(&sp, &paint, &st, xf, clip);
         }
-        if let Some((tip, dir)) = e.arrow {
-            let len = e.width * 4.6 + 3.0;
-            let side = Vec2::new(-dir.y, dir.x) * len * 0.42;
-            let back = tip - dir * len;
-            let mut head = BezPath::new();
-            head.move_to(tip);
-            head.line_to(back + side);
-            head.line_to(back - side);
-            head.close_path();
+        for head in edge_heads(e) {
             if let Some(sp) = to_skia_path(&head) {
                 paint.set_color(skia_color(e.color));
                 target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
@@ -2143,6 +2271,32 @@ pub fn fold_badge(n: &LNode) -> Point {
     } else {
         Point::new(r.center().x, if o.y >= 0.0 { r.y1 + 9.0 } else { r.y0 - 9.0 })
     }
+}
+
+/// A line's stroke: stopped short of a pointed arrowhead so its tip stays sharp.
+pub fn edge_body(e: &LEdge) -> BezPath {
+    let mut path = e.path.clone();
+    let len = (e.width * 4.0).max(5.0);
+    if let (Some((tip, dir)), crate::model::ArrowHead::Triangle) = (e.arrow, e.head) {
+        path = trim_end(&path, tip, dir, len * 0.95);
+    }
+    if let (Some((tip, dir)), crate::model::ArrowHead::Triangle) = (e.tail, e.tail_head) {
+        path = trim_start(&path, tip, dir, len * 0.95);
+    }
+    path
+}
+
+/// A line's arrowheads at both ends (Draw's own shapes, filled).
+pub fn edge_heads(e: &LEdge) -> Vec<BezPath> {
+    let mut out = vec![];
+    if let Some((tip, dir)) = e.arrow {
+        out.push(crate::strokes::arrow_head(e.head, tip, dir, e.width));
+    }
+    if let Some((tip, dir)) = e.tail {
+        out.push(crate::strokes::arrow_head(e.tail_head, tip, dir, e.width));
+    }
+    out.retain(|p| !p.elements().is_empty());
+    out
 }
 
 /// A path ending `back` before its tip (where an arrowhead covers it).

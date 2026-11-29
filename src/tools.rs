@@ -77,6 +77,8 @@ pub enum Tool {
     Diagram,
     /// Graph: links two nodes of a diagram (flows, networks, cross links).
     GraphLink,
+    /// Chart: makes charts (a click or a drag) and picks a chart's series and values.
+    Chart,
 }
 
 pub struct ToolInfo {
@@ -148,6 +150,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Trace => i("Vectorizar imagen", "trace-image", 'Y'),
         Tool::Diagram => i("Diagrama", "graph-diagram", 'D'),
         Tool::GraphLink => i("Enlace", "graph-link", 'L'),
+        Tool::Chart => i("Gráfico", "chart-column", 'X'),
     }
 }
 
@@ -222,6 +225,8 @@ const TRACE: Group = Group { name: "Vectorizar", tools: &[Tool::Trace] };
 // 10 — Graph.
 const DIAGRAM: Group = Group { name: "Diagrama", tools: &[Tool::Diagram] };
 const LINK: Group = Group { name: "Enlace", tools: &[Tool::GraphLink] };
+// 11 — Chart.
+const CHART: Group = Group { name: "Gráfico", tools: &[Tool::Chart] };
 
 /// A collection of «Formas y figuras», the way Pixelmator Pro groups its shapes and symbols,
 /// with Affinity's range of shapes.
@@ -330,6 +335,8 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
         // Graph: the selection (whole diagrams, as in Draw), the diagram and link tools, text for
         // notes beside them, and the view.
         Persona::Graph => vec![Some(&MOVE), None, Some(&DIAGRAM), Some(&LINK), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
+        // Chart: the selection, the chart tool, text and tables for notes beside them, the view.
+        Persona::Chart => vec![Some(&MOVE), None, Some(&CHART), None, Some(&ART_TEXT), Some(&TABLE), None, Some(&HAND), Some(&ZOOM)],
     }
 }
 
@@ -386,7 +393,8 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Solarize => "Pinta para solarizar: invierte los tonos claros donde pasa el pincel.",
         Tool::Trace => "Haz clic en una imagen para vectorizarla. La vista previa cambia al momento con cada opción; arrastra la línea divisoria para comparar el original con el trazado. «Vectorizar» deja las curvas en el documento, listas para editar.",
         Tool::Diagram => "Clic en el Lienzo: un diagrama nuevo del tipo elegido. Clic en un nodo lo elige; doble clic (o espacio) escribe en él. Tab añade un hijo, ↩ un hermano, ⌫ lo borra, las flechas recorren el diagrama y ⌥↑ ⌥↓ lo cambian de orden. Arrastra un nodo sobre otro para colgarlo de él; el «+» junto al nodo añade uno y el número de un nodo plegado lo despliega.",
-        Tool::GraphLink => "Arrastra de un nodo a otro para unirlos con una línea (flujos, redes y enlaces entre ramas). Clic en una línea la elige; ⌫ la borra y doble clic escribe su etiqueta."
+        Tool::GraphLink => "Arrastra de un nodo a otro para unirlos con una línea (flujos, redes y enlaces entre ramas). Clic en una línea la elige; ⌫ la borra y doble clic escribe su etiqueta.",
+        Tool::Chart => "Clic en el Lienzo: un gráfico nuevo del tipo elegido; arrastra para darle el tamaño. Clic en una columna, un sector o un punto elige su serie para cambiar su color, su forma o su tendencia. Doble clic en un gráfico abre «Datos del gráfico»: escribe o pega los números de una hoja de cálculo."
     }
 }
 
@@ -424,11 +432,13 @@ pub struct ShapeOpts {
     pub table_cols: usize,
     /// A shape of the person's libraries chosen for «Formas y figuras» (library, shape).
     pub user: Option<(u16, u16)>,
+    /// New charts: their kind.
+    pub chart: crate::chart::ChartKind,
 }
 
 impl Default for ShapeOpts {
     fn default() -> Self {
-        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), table_rows: 4, table_cols: 3, user: None }
+        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), table_rows: 4, table_cols: 3, user: None, chart: crate::chart::ChartKind::Column }
     }
 }
 
@@ -785,6 +795,10 @@ fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
             let lp = inv * pt;
             let scale = s.xf.a().determinant().abs().sqrt().max(1e-6);
             let ltol = tol / scale;
+            // A chart is taken anywhere in its box, as a picture is.
+            if let Geom::Chart(c) = &s.geom {
+                return kurbo::Rect::new(0.0, 0.0, c.w, c.h).abs().inflate(ltol, ltol).contains(lp);
+            }
             // A diagram is taken by its nodes and lines (and its background, when it has one).
             if let Geom::Diagram(d) = &s.geom {
                 return crate::graph::hits(d, lp, ltol) || (!s.fill.is_none() && d.bounds().contains(lp));
@@ -1423,6 +1437,12 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
         Tool::Table => {
             let (rows, cols) = (o.table_rows.max(1), o.table_cols.max(1));
             mk(Geom::Table(Box::new(TableData::new(w, h, rows, cols))), "Tabla", Paint::None, StrokeStyle::default(), false)
+        }
+        Tool::Chart => {
+            let mut c = crate::chart::Chart::new(o.chart);
+            c.w = w;
+            c.h = h;
+            mk(Geom::Chart(Box::new(c)), o.chart.name(), Paint::None, StrokeStyle::default(), false)
         }
         Tool::FrameText => {
             let sid = doc.new_id();

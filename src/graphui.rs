@@ -721,6 +721,21 @@ impl App {
     }
 
     /// A double click with Graph's tools: typing into a node, or a line's label.
+    /// A double click with the selection on a diagram's node or line (in any mode): types into
+    /// it with the Diagram tool, as in Graph. False when it isn't on a diagram's node or line.
+    pub(crate) fn graph_double_click_selection(&mut self, pos: Pos2) -> bool {
+        let Some(tab) = self.tab() else { return false };
+        let (page, pt) = self.page_point(tab, pos);
+        match self.graph_hit(page, pt) {
+            Some((_, Hit::Node(_) | Hit::Edge(_))) => {
+                self.set_tool(Tool::Diagram);
+                self.graph_double_click(pos);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn graph_double_click(&mut self, pos: Pos2) {
         let Some(tab) = self.tab() else { return };
         let (page, pt) = self.page_point(tab, pos);
@@ -1249,6 +1264,105 @@ impl App {
                 });
             }
         }
+        // The chosen line: its own route, ends, stroke, colour and width (Visio's and
+        // OmniGraffle's connector options), over the diagram's.
+        if let Some((did, from, to, link)) = self.graph.line.filter(|l| l.0 == id) {
+            let look = match link {
+                Some(i) => d.links.get(i).map(|l| l.look),
+                None => d.node(to).map(|n| n.look),
+            };
+            if let Some(look) = look {
+                let names = |n: u32| d.node(n).map(|x| x.text.lines().next().unwrap_or("").to_string()).unwrap_or_default();
+                section(ui, &pal, "Línea", None, |ui| {
+                    ui.label(RichText::new(format!("{} → {}", names(from), names(to))).size(11.0).color(pal.muted));
+                    let mut v = look;
+                    let mut changed = false;
+                    let routes: Vec<(Option<LinkStyle>, &str)> = vec![(None, "Del diagrama"), (Some(LinkStyle::Straight), "Recta"), (Some(LinkStyle::Elbow), "Codo"), (Some(LinkStyle::Curved), "Curva")];
+                    changed |= segmented(ui, &pal, &mut v.route, &routes, w);
+                    let head_name = |h: Option<crate::model::ArrowHead>| h.map(|x| x.name()).unwrap_or("Del diagrama");
+                    for (label, key, end) in [("Inicio", "graph-line-start", false), ("Final", "graph-line-end", true)] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(label).size(12.0));
+                            let cur = if end { v.end } else { v.start };
+                            let mut pick = cur;
+                            crate::theme::combo(key).width((ui.available_width() - 4.0).max(120.0)).selected_text(head_name(cur)).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut pick, None, "Del diagrama");
+                                for h in crate::model::ArrowHead::ALL {
+                                    ui.selectable_value(&mut pick, Some(h), h.name());
+                                }
+                            });
+                            if pick != cur {
+                                if end {
+                                    v.end = pick;
+                                } else {
+                                    v.start = pick;
+                                }
+                                changed = true;
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Trazo").size(12.0));
+                        crate::theme::combo("graph-line-dash").width((ui.available_width() - 4.0).max(120.0)).selected_text(v.dash.name()).show_ui(ui, |ui| {
+                            for k in graph::LineDash::ALL {
+                                changed |= ui.selectable_value(&mut v.dash, k, k.name()).changed();
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Color").size(12.0));
+                        let mut c = v.color.unwrap_or(Rgba::CLEAR);
+                        if crate::colorui::edit_or_none(ui, &mut c) {
+                            v.color = (c.a > 0.0).then_some(c);
+                            changed = true;
+                        }
+                        if v.color.is_some() && ui.small_button("Del tema").clicked() {
+                            v.color = None;
+                            changed = true;
+                        }
+                    });
+                    let mut width = v.width.unwrap_or(d.link_width);
+                    if pslider(ui, "Grosor", &mut width, 0.25..=12.0, " pt", 2, false).changed() {
+                        v.width = Some(width);
+                        changed = true;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if !look.is_plain() && ui.button("Como el diagrama").on_hover_text("Quita el aspecto propio de esta línea").clicked() {
+                            v = graph::LineLook::default();
+                            changed = true;
+                        }
+                        if link.is_some() && ui.button("Invertir el sentido").clicked() {
+                            if let Some(i) = link {
+                                self.graph_edit(did, "Invertir la línea", |dg| {
+                                    if let Some(l) = dg.links.get_mut(i) {
+                                        std::mem::swap(&mut l.from, &mut l.to);
+                                    }
+                                });
+                                self.graph.line = Some((did, to, from, link));
+                            }
+                        }
+                    });
+                    if changed {
+                        self.live_edit("Aspecto de la línea", |t| {
+                            if let Some(dg) = diag_mut(t, did) {
+                                match link {
+                                    Some(i) => {
+                                        if let Some(l) = dg.links.get_mut(i) {
+                                            l.look = v;
+                                        }
+                                    }
+                                    None => {
+                                        if let Some(n) = dg.node_mut(to) {
+                                            n.look = v;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        }
         self.graph_outline_card(ui, Some(id));
         section(ui, &pal, "Organizar", None, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1351,7 +1465,8 @@ impl App {
             Some(l) => (**l).clone(),
             None => graph::layout(d, &self.fonts),
         };
-        let (font, name) = (d.font.clone(), d.kind.name().to_string());
+        let (font, name, d_size) = (d.font.clone(), d.kind.name().to_string(), d.size);
+        let faces = crate::chart::Faces::new(&self.fonts, &d.font);
         let shape = |geom: kurbo::BezPath, fill: Paint, stroke: StrokeStyle| -> ShapeData {
             let mut p = geom;
             p.apply_affine(xf);
@@ -1360,30 +1475,54 @@ impl App {
         self.edit("Convertir en objetos", |t| {
             let gid = t.doc.new_id();
             let mut group = Node::new(gid, &format!("{name} (objetos)"), Kind::Group);
+            // The connectors: lines with Draw's own arrowheads at their ends (the arrowhead
+            // editor changes them), dashed or dotted as they were.
+            let k = xf.determinant().abs().sqrt();
             for e in &laid.edges {
-                let mut st = StrokeStyle::solid(e.color, e.width * xf.determinant().abs().sqrt());
+                let mut st = StrokeStyle::solid(e.color, e.width * k);
                 st.cap = Cap::Round;
                 st.join = Join::Round;
                 if e.dashed {
                     st.dash = vec![4.0, 3.0];
+                } else if e.dotted {
+                    st.dash = vec![0.01, 2.4];
+                }
+                if e.arrow.is_some() {
+                    st.end_arrow = e.head;
+                }
+                if e.tail.is_some() {
+                    st.start_arrow = e.tail_head;
                 }
                 let lid = t.doc.new_id();
-                group.children.push(Node::new(lid, "Línea", Kind::Shape(shape(e.path.clone(), Paint::None, st))));
-                if let Some((tip, dir)) = e.arrow {
-                    let len = e.width * 4.6 + 3.0;
-                    let side = kurbo::Vec2::new(-dir.y, dir.x) * len * 0.42;
-                    let back = tip - dir * len;
-                    let mut head = kurbo::BezPath::new();
-                    head.move_to(tip);
-                    head.line_to(back + side);
-                    head.line_to(back - side);
-                    head.close_path();
-                    let aid = t.doc.new_id();
-                    group.children.push(Node::new(aid, "Flecha", Kind::Shape(shape(head, Paint::Solid(e.color), StrokeStyle::default()))));
+                group.children.push(Node::new(lid, "Conector", Kind::Shape(shape(e.path.clone(), Paint::None, st))));
+                // Its label on a white pill, with its text.
+                if !e.label.is_empty() {
+                    let size = d_size * 0.85;
+                    let tw = faces.width(&e.label, size, false) + 10.0;
+                    let pill = kurbo::RoundedRect::from_rect(kurbo::Rect::from_center_size(e.label_at, (tw, size * 1.5)), size * 0.75);
+                    let pill = kurbo::Shape::to_path(&pill, 0.1);
+                    let lg = t.doc.new_id();
+                    let mut lnode = Node::new(lg, &format!("Etiqueta: {}", e.label), Kind::Group);
+                    let pid = t.doc.new_id();
+                    lnode.children.push(Node::new(pid, "Fondo de la etiqueta", Kind::Shape(shape(pill, Paint::Solid(Rgba::WHITE), StrokeStyle::solid(e.color, 0.8 * k)))));
+                    let cf = CharFmt { family: font.clone(), style: "Regular".into(), size, color: Rgba::hex(0x1D1D1F), ..CharFmt::default() };
+                    let pf = ParaFmt { align: Align::Center, ..ParaFmt::default() };
+                    let (mut frame, _) = crate::sample::text_node(&mut t.doc, "Texto de la etiqueta", 0.0, 0.0, tw, size * 1.5, vec![Para::new(&e.label, "[Párrafo básico]", cf, pf)], 1);
+                    if let Kind::Text(td) = &mut frame.kind {
+                        td.xf = Xf::from(xf * Affine::translate((e.label_at.x - tw / 2.0, e.label_at.y - size * 0.75)));
+                        td.valign = VAlign::Center;
+                    }
+                    lnode.children.push(frame);
+                    group.children.push(lnode);
                 }
             }
+            // Each node: its shape and its text together in a group of their own, so both stay
+            // editable (double click the text to type, the shape to change its outline).
             for n in &laid.nodes {
                 let outline = graph::shape_path(n.shape, n.rect);
+                let ngid = t.doc.new_id();
+                let first = n.lines.first().map(|l| l.text.clone()).unwrap_or_default();
+                let mut node_group = Node::new(ngid, &format!("Nodo: {}", first.trim()), Kind::Group);
                 let nid = t.doc.new_id();
                 let (fill, stroke) = match n.shape {
                     NodeShape::Underline => (Paint::None, StrokeStyle::solid(n.accent, n.accent_w)),
@@ -1391,7 +1530,7 @@ impl App {
                     _ => (Paint::Solid(n.fill), StrokeStyle::solid(n.stroke, 1.0)),
                 };
                 if n.shape != NodeShape::Plain {
-                    group.children.push(Node::new(nid, "Nodo", Kind::Shape(shape(outline, fill, stroke))));
+                    node_group.children.push(Node::new(nid, "Forma del nodo", Kind::Shape(shape(outline, fill, stroke))));
                 }
                 // Its text in a frame of its own, centred.
                 let th: f64 = n.lines.iter().map(graph::line_h).sum();
@@ -1412,7 +1551,8 @@ impl App {
                     td.xf = Xf::from(xf * Affine::translate((x0, top - 1.0)));
                     td.valign = VAlign::Center;
                 }
-                group.children.push(frame);
+                node_group.children.push(frame);
+                group.children.push(node_group);
             }
             crate::tools::replace_node(&mut t.doc, id, group);
             t.sel = vec![gid];
@@ -1516,6 +1656,23 @@ impl App {
         self.set_tool(Tool::Diagram);
         let root = self.diagram_of(id).and_then(|(d, _, _)| d.roots().first().copied());
         self.graph_choose(id, root);
+    }
+
+    /// PRESSCRAFT_TEST=graphline: the flowchart example with a line chosen and given a look of
+    /// its own (an elbow, a circle at its start, an open arrow at its end, dotted, red).
+    pub(crate) fn test_graph_line(&mut self) {
+        self.test_graph_show(2);
+        let Some(did) = self.tab().and_then(|t| t.sel.first().copied()) else { return };
+        let edge = self.diagram_of(did).and_then(|(d, _, _)| d.laid.clone().or_else(|| Some(std::sync::Arc::new(graph::layout(d, &self.fonts))))).and_then(|l| l.edges.iter().find(|e| e.link.is_none()).map(|e| (e.from, e.to)));
+        let Some((from, to)) = edge else { return };
+        if let Some(t) = self.tab_mut() {
+            if let Some(n) = diag_mut(t, did).and_then(|d| d.node_mut(to)) {
+                n.look = graph::LineLook { route: Some(LinkStyle::Elbow), start: Some(crate::model::ArrowHead::Circle), end: Some(crate::model::ArrowHead::Open), dash: graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(2.5) };
+            }
+            t.touch();
+        }
+        self.graph.sel = None;
+        self.graph.line = Some((did, from, to, None));
     }
 
     /// PRESSCRAFT_TEST=graphedit: Graph's sample mind map with an idea chosen and being typed in

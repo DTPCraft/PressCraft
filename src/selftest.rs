@@ -50,10 +50,23 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand") || t.starts_with("graphshow:") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline") || t.starts_with("graphshow:") => return,
         // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
         // and drags it to the right, still held for the picture; =tabhover rests on the left
         // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
+        // =tabcarry carries the decimal tab's button onto the ruler (still held); =tabdrop lets
+        // it go there (a new decimal tab).
+        Ok(v @ ("tabcarry" | "tabdrop")) => {
+            let (button, to) = (p(600.0, 354.0), p(800.0, 386.0));
+            match frame {
+                200 => ev.push(Event::PointerMoved(button)),
+                202 => ev.push(down(button)),
+                203..=233 => ev.push(Event::PointerMoved(button + (to - button) * ((frame - 203) as f32 / 30.0))),
+                240 if v == "tabdrop" => ev.push(up(to)),
+                _ => {}
+            }
+            return;
+        }
         Ok(v @ ("tabdrag" | "tabhover")) => {
             let (tab, to) = (p(573.0, 383.0), p(742.0, 386.0));
             if v == "tabhover" {
@@ -525,10 +538,12 @@ pub fn run() -> bool {
         let keyboard_held_after = |events: Vec<Event>| {
             let ctx = Context::default();
             for evs in [vec![], events] {
-                let _ = ctx.run_ui(RawInput { events: evs, ..Default::default() }, |ui| {
+                let mut out = ctx.run_ui(RawInput { events: evs, ..Default::default() }, |ui| {
                     let _ = ui.button("Uno");
                     let _ = ui.button("Dos");
                 });
+                // No window takes the font textures: they are let go on purpose.
+                out.textures_delta.clear();
             }
             ctx.egui_wants_keyboard_input()
         };
@@ -1409,9 +1424,158 @@ fn graph_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     check(&format!("diagramas: un objeto más del documento, dibujado, elegido con un clic y guardado (dibujo {dark}, elegir {picked}, guardar {saved})"), dark && picked && saved, r);
 }
 
+fn chart_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    use crate::chart::{self, Chart, ChartKind, Prim};
+    // Every kind draws its example: pieces with finite coordinates and its values to pick.
+    let finite = |b: &kurbo::BezPath| {
+        let bb = kurbo::Shape::bounding_box(b);
+        bb.x0.is_finite() && bb.y0.is_finite() && bb.x1.is_finite() && bb.y1.is_finite()
+    };
+    let mut bad = vec![];
+    for k in ChartKind::ALL {
+        let mut c = Chart::new(k);
+        c.w = 420.0;
+        c.h = 280.0;
+        let b = c.build(fonts);
+        let ok = !b.prims.is_empty()
+            && !b.marks.is_empty()
+            && b.prims.iter().all(|p| match p {
+                Prim::Fill { path, .. } | Prim::Line { path, .. } => finite(path),
+                Prim::Text(t) => t.at.x.is_finite() && t.at.y.is_finite(),
+            });
+        if !ok {
+            bad.push(k.short());
+        }
+    }
+    check(&format!("gráficos: los dieciséis tipos se dibujan con sus valores (fallan: {})", if bad.is_empty() { "ninguno".to_string() } else { bad.join(", ") }), bad.is_empty(), r);
+    // Columns: as tall as their values, from zero (the axis starts at 0, never below).
+    let mut c = Chart::new(ChartKind::Column);
+    c.series = vec![chart::Series::new("A", &[20.0, 80.0])];
+    c.categories = vec!["Uno".into(), "Dos".into()];
+    let b = c.build(fonts);
+    let hs: Vec<f64> = b.marks.iter().map(|m| kurbo::Shape::bounding_box(&m.path).height()).collect();
+    let prop = hs.len() == 2 && (hs[1] / hs[0].max(1e-9) - 4.0).abs() < 0.05;
+    let labels: Vec<String> = b.prims.iter().filter_map(|p| if let Prim::Text(t) = p { Some(t.text.clone()) } else { None }).collect();
+    let from_zero = labels.iter().any(|t| t == "0") && !labels.iter().any(|t| t.starts_with('-'));
+    check(&format!("columnas: alturas proporcionales a sus valores y el eje desde cero (proporción {prop}, desde cero {from_zero})"), prop && from_zero, r);
+    // Pie: the slices share the whole turn as their values do.
+    let mut p = Chart::new(ChartKind::Pie);
+    p.series = vec![chart::Series::new("A", &[1.0, 1.0, 2.0])];
+    p.categories = vec!["a".into(), "b".into(), "c".into()];
+    let b = p.build(fonts);
+    let areas: Vec<f64> = b.marks.iter().map(|m| kurbo::Shape::area(&m.path).abs()).collect();
+    let shares = areas.len() == 3 && (areas[2] / areas[0] - 2.0).abs() < 0.05 && (areas[0] / areas[1] - 1.0).abs() < 0.05;
+    check("circular: cada sector del tamaño de su valor", shares, r);
+    // Data: pasted from a spreadsheet with decimal commas, and back as a table.
+    let mut d = Chart::new(ChartKind::Line);
+    let pasted = d.from_table("Mes\tVentas\tGastos\nEne\t1.234,5\t800\nFeb\t1.400\t950,25\n");
+    let round = pasted && d.series.len() == 2 && d.series[0].values == vec![Some(1234.5), Some(1400.0)] && d.series[1].values[1] == Some(950.25) && d.categories == vec!["Ene".to_string(), "Feb".to_string()];
+    check(&format!("gráficos: datos pegados de una hoja de cálculo con comas decimales y miles ({round})"), round, r);
+    // A chart is an object of the document: drawn on the page, picked, resized and saved.
+    let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
+        title: "Gráfico".into(),
+        kind: DocKind::Vector,
+        w: 600.0,
+        h: 400.0,
+        pages: 1,
+        facing: false,
+        margins: 20.0,
+        columns: 1,
+        gutter: 12.0,
+        bleed: 0.0,
+        dpi: 72.0,
+        unit: Unit::Pt,
+        color: ColorMode::Rgb,
+        profile: None,
+        transparent: false,
+    });
+    let mut col = Chart::new(ChartKind::Column);
+    col.series = vec![chart::Series::new("A", &[50.0])];
+    col.categories = vec!["Uno".into()];
+    col.legend = chart::LegendPos::None;
+    col.show_title = false;
+    col.w = 400.0;
+    col.h = 300.0;
+    col.rebuild(fonts);
+    let bar = col.built.as_ref().and_then(|b| b.marks.first()).map(|m| kurbo::Shape::bounding_box(&m.path).center()).unwrap_or_default();
+    let id = doc.new_id();
+    let node = Node::new(id, "Gráfico", Kind::Shape(ShapeData { geom: Geom::Chart(Box::new(col)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 50.0), frame: false }));
+    if let Some(l) = doc.pages[0].layers.first_mut() {
+        l.children.push(node);
+    }
+    doc.pages[0].bg = Some(Rgba::WHITE);
+    let layouts = std::collections::HashMap::new();
+    let ctx = crate::render::Ctx { doc: &doc, fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+    let pm = crate::render::render_page_image(&ctx, &doc.pages[0], 1.0, false);
+    let blue = pm.as_ref().and_then(|p| p.pixel((100.0 + bar.x) as u32, (50.0 + bar.y) as u32)).is_some_and(|c| c.blue() > 200 && c.red() < 60);
+    let picked = doc.get(id).is_some_and(|n| crate::tools::node_hit(n, kurbo::Point::new(130.0, 80.0), 1.0));
+    let mut resized = false;
+    if let Some(Node { kind: Kind::Shape(s), .. }) = doc.get_mut(id) {
+        if let Some((w, h)) = s.geom.size_mut() {
+            *w = 500.0;
+            *h = 200.0;
+        }
+        resized = matches!(&s.geom, Geom::Chart(c) if c.w == 500.0 && c.h == 200.0 && c.build(fonts).marks.len() == 1);
+    }
+    let saved = serde_json::to_string(&doc).ok().and_then(|s| serde_json::from_str::<Document>(&s).ok()).is_some_and(|back| matches!(back.get(id).map(|n| &n.kind), Some(Kind::Shape(ShapeData { geom: Geom::Chart(c), .. })) if c.series.len() == 1 && c.built.is_none()));
+    check(&format!("gráficos: un objeto más del documento, dibujado, elegido, redimensionado y guardado (dibujo {blue}, elegir {picked}, tamaño {resized}, guardar {saved})"), blue && picked && resized && saved, r);
+    // Graph: a line with its own look (an elbow, a circle at its start, no arrow at its end,
+    // dotted) is laid out that way.
+    let mut flow = crate::graph::example(crate::graph::DiagramKind::Flow);
+    let target = flow.nodes.iter().find(|n| n.parent.is_some()).map(|n| n.id).unwrap_or(0);
+    if let Some(n) = flow.node_mut(target) {
+        n.look = crate::graph::LineLook { route: Some(crate::graph::LinkStyle::Elbow), start: Some(ArrowHead::Circle), end: Some(ArrowHead::None), dash: crate::graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(3.0) };
+    }
+    let l = crate::graph::layout(&flow, fonts);
+    let looked = l.edges.iter().find(|e| e.to == target && e.link.is_none()).is_some_and(|e| e.arrow.is_none() && e.tail.is_some() && e.tail_head == ArrowHead::Circle && e.dotted && (e.width - 3.0).abs() < 1e-9 && e.path.elements().len() >= 3);
+    check("diagramas: cada línea con su propio aspecto (codo, círculo al inicio, sin flecha, de puntos, color y grosor)", looked, r);
+}
+
+/// A soft-edged disc traced with its edges read to a fraction of a pixel lands closer to the
+/// true circle than one traced along the pixels' corners.
+fn trace_subpixel_check(r: &mut Vec<String>) {
+    use crate::trace::{trace_now, Preset, TraceOpts};
+    let (cx, cy, rad) = (32.3, 31.6, 20.4);
+    let mut pm = tiny_skia::Pixmap::new(64, 64).expect("pixmap");
+    pm.fill(tiny_skia::Color::WHITE);
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    paint.set_color(tiny_skia::Color::BLACK);
+    if let Some(c) = tiny_skia::PathBuilder::from_circle(cx as f32, cy as f32, rad as f32) {
+        pm.fill_path(&c, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+    let pic = std::sync::Arc::new(pm);
+    let error = |subpixel: bool| -> f64 {
+        let mut o = TraceOpts::default();
+        o.apply_preset(Preset::Illustration);
+        o.colors = 2;
+        o.enlarge = false;
+        o.detect_gradients = false;
+        o.subpixel = subpixel;
+        let Some(t) = trace_now(pic.clone(), o) else { return f64::MAX };
+        let Some(s) = t.shapes.iter().find(|s| matches!(&s.fill, Some(crate::trace::TFill::Solid(c)) if c.r < 0.3)) else { return f64::MAX };
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        kurbo::flatten(s.path.elements().iter().copied(), 0.05, |el| {
+            if let kurbo::PathEl::LineTo(p) | kurbo::PathEl::MoveTo(p) = el {
+                sum += ((p.x - cx).hypot(p.y - cy) - rad).abs();
+                n += 1.0;
+            }
+        });
+        if n > 0.0 {
+            sum / n
+        } else {
+            f64::MAX
+        }
+    };
+    let (on, off) = (error(true), error(false));
+    check(&format!("vectorizar: bordes a la décima de píxel más fieles a la imagen (error medio {on:.3} px frente a {off:.3} px)"), on < off && on < 0.25, r);
+}
+
 fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     trace_checks(r);
+    trace_subpixel_check(r);
     graph_checks(fonts, r);
+    chart_checks(fonts, r);
     // A rectangle turned 30°: its box turns with it, and scaling along its own sides changes its
     // size (not its turn or its outline).
     {

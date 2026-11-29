@@ -70,11 +70,13 @@ pub enum Preset {
     Lines,
     Photo,
     Poster,
+    /// The most faithful copy: many colours, every detail, edges placed to a fraction of a pixel.
+    Faithful,
     Custom,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 7] = [Preset::Logo, Preset::Illustration, Preset::Ink, Preset::Lines, Preset::Photo, Preset::Poster, Preset::Custom];
+    pub const ALL: [Preset; 8] = [Preset::Logo, Preset::Illustration, Preset::Ink, Preset::Lines, Preset::Photo, Preset::Poster, Preset::Faithful, Preset::Custom];
     pub fn name(self) -> &'static str {
         match self {
             Preset::Logo => "Logotipo",
@@ -83,6 +85,7 @@ impl Preset {
             Preset::Lines => "Líneas (centro del trazo)",
             Preset::Photo => "Foto detallada",
             Preset::Poster => "Foto en póster",
+            Preset::Faithful => "Copia fiel",
             Preset::Custom => "Personalizado",
         }
     }
@@ -94,6 +97,7 @@ impl Preset {
             Preset::Lines => "Bocetos y letras a mano: el centro de cada trazo como una línea.",
             Preset::Photo => "Fotos con muchos colores y detalle.",
             Preset::Poster => "Fotos reducidas a pocos colores, al estilo de un póster.",
+            Preset::Faithful => "La copia más fiel de la imagen: muchos colores, cada detalle y los bordes colocados a una fracción de píxel (más trazados).",
             Preset::Custom => "Los ajustes que elijas.",
         }
     }
@@ -150,6 +154,9 @@ pub struct TraceOpts {
     pub swatches: bool,
     /// Centre lines: their width in points; 0 measures the strokes.
     pub line_width: f32,
+    /// Edges placed to a fraction of a pixel, read from the picture's own anti-aliasing (the
+    /// soft pixels along every edge say where it really runs).
+    pub subpixel: bool,
 }
 
 impl Default for TraceOpts {
@@ -180,6 +187,7 @@ impl Default for TraceOpts {
             enlarge: true,
             swatches: false,
             line_width: 0.0,
+            subpixel: true,
         };
         o.apply_preset(Preset::Illustration);
         o
@@ -200,12 +208,13 @@ impl TraceOpts {
             Preset::Lines => (K::Centerline, C::Mono, 2, 70.0, 60.0, 50.0, 15.0, B::Keep, false, false),
             Preset::Photo => (K::Outline, C::Color, 48, 80.0, 40.0, 30.0, 10.0, B::Keep, false, true),
             Preset::Poster => (K::Outline, C::Color, 8, 45.0, 60.0, 35.0, 30.0, B::Keep, false, false),
+            Preset::Faithful => (K::Outline, C::Color, 96, 97.0, 12.0, 72.0, 1.0, B::Keep, false, true),
             Preset::Custom => {
                 self.preset = p;
                 return;
             }
         };
-        *self = TraceOpts { preset: p, kind, mode, colors, auto_threshold: true, detail, smooth, corners, specks, background: bg, bg_color: None, stacked: true, merge, gradients: false, detect_gradients: found, contours: false, line_width: 0.0, ..self.clone() };
+        *self = TraceOpts { preset: p, kind, mode, colors, auto_threshold: true, detail, smooth, corners, specks, background: bg, bg_color: None, stacked: true, merge, gradients: false, detect_gradients: found, contours: false, line_width: 0.0, subpixel: true, ..self.clone() };
     }
 
     /// A number that changes with any option (what a preview was made with).
@@ -279,6 +288,8 @@ pub struct Traced {
     pub groups: Vec<(usize, std::ops::Range<usize>)>,
     /// The centre lines' width in points (Centerline).
     pub line_width: f64,
+    /// How alike the trace and the picture look (0..100, drawn side by side).
+    pub fidelity: Option<f32>,
 }
 
 /// What a trace starts from.
@@ -331,7 +342,118 @@ pub fn run(job: &Job, cancel: &AtomicBool) -> Option<(Traced, Option<tiny_skia::
         return None;
     }
     let preview = render(&traced, px_per_pt);
+    let mut traced = traced;
+    traced.fidelity = preview.as_ref().map(|p| fidelity(&work, p));
     Some((traced, preview))
+}
+
+/// How alike a trace's drawing and the picture are: 100 less the mean colour distance (in
+/// L*a*b*, ΔE) over the picture's opaque pixels, sampled.
+fn fidelity(work: &Picture, drawn: &tiny_skia::Pixmap) -> f32 {
+    let (w, h) = (work.w.min(drawn.width()) as usize, work.h.min(drawn.height()) as usize);
+    if w == 0 || h == 0 {
+        return 0.0;
+    }
+    let step = ((w * h) as f64 / 250_000.0).sqrt().ceil().max(1.0) as usize;
+    let px = drawn.pixels();
+    let (mut sum, mut n) = (0.0f64, 0u64);
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            let i = y * work.w as usize + x;
+            if !work.opaque(i) {
+                continue;
+            }
+            let d = px[y * drawn.width() as usize + x].demultiply();
+            // Over white, as the preview shows it.
+            let a = d.alpha() as f32 / 255.0;
+            let over = |c: u8| (c as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+            let e = dist2(to_lab(work.rgb(i)), to_lab([over(d.red()), over(d.green()), over(d.blue())])).sqrt();
+            sum += e as f64;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 100.0;
+    }
+    (100.0 - sum / n as f64).clamp(0.0, 100.0) as f32
+}
+
+/// Where an edge between two colours really runs across a pixel boundary: the picture sampled at
+/// four points along the normal (bilinear, pixel centres at half pixels) gives the share of the
+/// right side's colour; a sharp step at `e` would give 2 − e of it. Zero when the two colours are
+/// too alike to tell.
+fn edge_offset(pic: &Picture, p: Point, n: Vec2, right: [f32; 3], left: [f32; 3]) -> f64 {
+    let d = [right[0] - left[0], right[1] - left[1], right[2] - left[2]];
+    let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if dd < 24.0 * 24.0 {
+        return 0.0;
+    }
+    let (w, h) = (pic.w as i64, pic.h as i64);
+    let sample = |q: Point| -> Option<[f32; 3]> {
+        let (fx, fy) = (q.x - 0.5, q.y - 0.5);
+        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+        let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
+        let mut acc = [0.0f32; 3];
+        for (dx, dy, k) in [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)] {
+            let (x, y) = ((x0 + dx).clamp(0, w - 1), (y0 + dy).clamp(0, h - 1));
+            let i = (y * w + x) as usize;
+            if !pic.opaque(i) {
+                return None;
+            }
+            let c = pic.rgb(i);
+            for j in 0..3 {
+                acc[j] += c[j] as f32 * k;
+            }
+        }
+        Some(acc)
+    };
+    let mut share = 0.0f32;
+    for s in [-1.5, -0.5, 0.5, 1.5] {
+        let Some(c) = sample(p + n * s) else { return 0.0 };
+        let f = ((c[0] - left[0]) * d[0] + (c[1] - left[1]) * d[1] + (c[2] - left[2]) * d[2]) / dd;
+        share += f.clamp(0.0, 1.0);
+    }
+    (2.0 - share as f64).clamp(-0.7, 0.7)
+}
+
+/// A chain of pixel-corner points moved onto the picture's real edge: each point (not the ends of
+/// an open chain, where other chains meet it, nor the picture's own border) along its normal by
+/// the edge's offset there; then a light pass evens out the moves.
+fn refine_chain(pts: &mut [Point], closed: bool, pic: &Picture, right: [f32; 3], left: [f32; 3]) {
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+    let (w, h) = (pic.w as f64, pic.h as f64);
+    let src: Vec<Point> = pts.to_vec();
+    let mut moves = vec![0.0f64; n];
+    let mut normals = vec![Vec2::ZERO; n];
+    for i in 0..n {
+        if !closed && (i == 0 || i + 1 == n) {
+            continue;
+        }
+        let p = src[i];
+        if p.x <= 0.0 || p.y <= 0.0 || p.x >= w || p.y >= h {
+            continue;
+        }
+        let (a, b) = if closed { (src[(i + n - 2) % n], src[(i + 2) % n]) } else { (src[i.saturating_sub(2)], src[(i + 2).min(n - 1)]) };
+        let t = (b - a).normalize();
+        if !t.is_finite() {
+            continue;
+        }
+        // The region on the right of the walk: its side of the normal.
+        let nr = Vec2::new(-t.y, t.x);
+        normals[i] = nr;
+        moves[i] = edge_offset(pic, p, nr, right, left);
+    }
+    for i in 0..n {
+        if normals[i] == Vec2::ZERO {
+            continue;
+        }
+        let (pm, pn) = if closed { (moves[(i + n - 1) % n], moves[(i + 1) % n]) } else { (moves[i.saturating_sub(1)], moves[(i + 1).min(n - 1)]) };
+        let m = moves[i] * 0.5 + (pm + pn) * 0.25;
+        pts[i] = src[i] + normals[i] * m;
+    }
 }
 
 /// The working picture: reduced to MAX_SIDE, or enlarged up to four times and sharpened.
@@ -1437,14 +1559,22 @@ struct Chains<'a> {
     g: &'a Grid<'a>,
     fp: &'a FitParams,
     cache: HashMap<[u64; 4], Arc<Vec<Seg>>>,
+    /// Sub-pixel edges: the picture and each region's mean colour (None: pixel corners).
+    refine: Option<(&'a Picture, &'a [[f32; 3]])>,
 }
 
 impl Chains<'_> {
-    fn fitted(&mut self, key: [u64; 4], pts: impl FnOnce() -> (Vec<Point>, bool)) -> Arc<Vec<Seg>> {
+    fn fitted(&mut self, key: [u64; 4], sides: (u32, u32), pts: impl FnOnce() -> (Vec<Point>, bool)) -> Arc<Vec<Seg>> {
         if let Some(s) = self.cache.get(&key) {
             return s.clone();
         }
-        let (p, closed) = pts();
+        let (mut p, closed) = pts();
+        if let Some((pic, cols)) = self.refine {
+            let (r, l) = sides;
+            if let (Some(cr), Some(cl)) = (cols.get(r as usize), cols.get(l as usize)) {
+                refine_chain(&mut p, closed, pic, *cr, *cl);
+            }
+        }
         let s = Arc::new(fit_chain(&p, closed, self.fp));
         self.cache.insert(key, s.clone());
         s
@@ -1466,7 +1596,9 @@ impl Chains<'_> {
             let (next, prev) = (v[(m + 1) % n], v[(m + n - 1) % n]);
             let fwd = pack(next) < pack(prev);
             let key = [pack(v[m]), pack(next).min(pack(prev)), u64::MAX, 0];
-            let segs = self.fitted(key, || {
+            // The regions on the right and the left of the walk as it is fitted.
+            let sides = if fwd { (lp.region, left_of(0)) } else { (left_of(0), lp.region) };
+            let segs = self.fitted(key, sides, || {
                 let pts: Vec<Point> = (0..n).map(|t| to_pt(if fwd { v[(m + t) % n] } else { v[(m + n - t) % n] })).collect();
                 (pts, true)
             });
@@ -1483,7 +1615,8 @@ impl Chains<'_> {
             let kr = [pack(at(b)), pack(at(b - 1))];
             let fwd = kf <= kr;
             let key = if fwd { [kf[0], kf[1], kr[0], kr[1]] } else { [kr[0], kr[1], kf[0], kf[1]] };
-            let segs = self.fitted(key, || {
+            let sides = if fwd { (lp.region, left_of(a)) } else { (left_of(a), lp.region) };
+            let segs = self.fitted(key, sides, || {
                 let mut pts: Vec<Point> = (a..=b).map(|t| to_pt(at(t))).collect();
                 if !fwd {
                     pts.reverse();
@@ -2154,7 +2287,25 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
 
     // The paths.
     let fp = FitParams::new(opts);
-    let mut chains = Chains { g: &g, fp: &fp, cache: HashMap::new() };
+    // Each region's mean colour in the picture, for edges placed to a fraction of a pixel.
+    let reg_cols: Vec<[f32; 3]> = if opts.subpixel && opts.mode != TraceColors::Mono {
+        let mut acc = vec![[0.0f64; 4]; nreg];
+        for (i, r) in reg.iter().enumerate() {
+            if (*r as usize) < nreg && work.opaque(i) {
+                let c = work.rgb(i);
+                let a = &mut acc[*r as usize];
+                a[0] += c[0] as f64;
+                a[1] += c[1] as f64;
+                a[2] += c[2] as f64;
+                a[3] += 1.0;
+            }
+        }
+        acc.iter().map(|a| if a[3] > 0.0 { [(a[0] / a[3]) as f32, (a[1] / a[3]) as f32, (a[2] / a[3]) as f32] } else { [-1000.0; 3] }).collect()
+    } else {
+        vec![]
+    };
+    let refine = (!reg_cols.is_empty()).then_some((work, reg_cols.as_slice()));
+    let mut chains = Chains { g: &g, fp: &fp, cache: HashMap::new(), refine };
     let mut shapes: Vec<TShape> = vec![];
     let mut nodes = 0;
     let contour = opts.contours.then(|| (Rgba::rgb(0x16, 0x16, 0x18), opts.contour_width.max(0.1) as f64));
@@ -2225,7 +2376,7 @@ fn trace_outline(work: &Picture, opts: &TraceOpts, fix: Option<&PaletteFix>, swa
             start = end;
         }
     }
-    Some(Traced { w: work.w, h: work.h, shapes, palette, nodes, groups, line_width: 0.0 })
+    Some(Traced { w: work.w, h: work.h, shapes, palette, nodes, groups, line_width: 0.0, fidelity: None })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2458,7 +2609,7 @@ fn trace_lines(work: &Picture, opts: &TraceOpts, px_per_pt: f64, cancel: &Atomic
         shapes.push(TShape { path: b, fill: None, stroke: Some((Rgba::BLACK, width_pt)), color: 0 });
     }
     let palette = vec![PaletteEntry { centre: [0, 0, 0], color: [0, 0, 0], share: 1.0, curves: shapes.len(), gradient: None }];
-    Some(Traced { w: work.w, h: work.h, shapes, palette, nodes, groups: vec![], line_width: width_pt })
+    Some(Traced { w: work.w, h: work.h, shapes, palette, nodes, groups: vec![], line_width: width_pt, fidelity: None })
 }
 
 // ---------------------------------------------------------------------------------------------

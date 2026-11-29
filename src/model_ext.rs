@@ -477,7 +477,7 @@ pub enum StrokeAlign {
     Outside,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ArrowHead {
     #[default]
     None,

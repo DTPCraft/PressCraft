@@ -116,6 +116,8 @@ impl App {
             // Graph: the arrow over diagrams (a click on the Lienzo makes one); the cross links.
             Tool::Diagram => C::Default,
             Tool::GraphLink => C::Crosshair,
+            // Chart: a hand over charts (picks a series), the cross to draw a new one.
+            Tool::Chart if self.hover_id.is_some() => C::PointingHand,
             _ => C::Crosshair,
         };
         if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -1255,6 +1257,8 @@ impl App {
                         let user = if matches!(t, Tool::Shape(_)) { self.user_shape().cloned() } else { None };
                         let size = if t == Tool::FrameText {
                             (240.0, 120.0)
+                        } else if t == Tool::Chart {
+                            (420.0, 280.0)
                         } else if let Some(us) = &user {
                             if us.aspect >= 1.0 { (100.0, 100.0 / us.aspect.max(1e-6)) } else { (100.0 * us.aspect, 100.0) }
                         } else {
@@ -1371,6 +1375,14 @@ impl App {
         // Graph: typing into a node, or a line's label.
         if matches!(tool, Tool::Diagram | Tool::GraphLink) {
             self.graph_double_click(pos);
+            return;
+        }
+        // Chart: a double click on a chart opens its data table (with any tool that picks it).
+        if matches!(tool, Tool::Move | Tool::Chart) && self.chart_double_click(page, pt) {
+            return;
+        }
+        // A diagram's node or line, double clicked with the selection: typed into, as in Graph.
+        if tool == Tool::Move && self.graph_double_click_selection(pos) {
             return;
         }
         let tab = &self.docs[self.active];

@@ -183,6 +183,7 @@ fn insert_items() -> Vec<MItem> {
         a("Texto", t(Tool::FrameText), None),
         sub("Formas y figuras", figure),
         a("Tabla", t(Tool::Table), None),
+        a("Gráfico", t(Tool::Chart), None),
         S(),
         a("Capa vacía", Action::NewLayer, None),
         a("Capa de píxeles", Action::NewPixelLayer, None),
@@ -403,7 +404,7 @@ impl App {
             (Some("textpath"), 60) => self.test_path_texts(),
             (Some("textpath"), 70) => self.open_palette(crate::studio::P_STYLE),
             // Typing in a text frame: the tab ruler on its top edge.
-            (Some("tabruler" | "tabdrag" | "tabhover"), 60) => self.test_tab_ruler(),
+            (Some("tabruler" | "tabdrag" | "tabhover" | "tabcarry" | "tabdrop"), 60) => self.test_tab_ruler(),
             // The handles of a pattern fill and of a gradient with the selection tool.
             (Some("fillgizmo"), 60) => self.test_fill_handles(false),
             (Some("gradmove"), 60) => self.test_fill_handles(true),
@@ -419,9 +420,22 @@ impl App {
             (Some(v), 60) if v.starts_with("graphshow:") => self.test_graph_show(v["graphshow:".len()..].parse().unwrap_or(0)),
             // The org chart turned into objects, seen in Draw.
             (Some("graphexpand"), 60) => self.test_graph_show(1),
+            (Some("graphline"), 60) => self.test_graph_line(),
             (Some("graphexpand"), 70) => {
                 if let Some(id) = self.tab().and_then(|t| t.sel.first().copied()) {
                     self.graph_expand(id);
+                }
+                self.set_persona(crate::app::Persona::Vector);
+                self.set_tool(crate::tools::Tool::Move);
+            }
+            // Chart: an example of every kind of chart; the sample with its data table open or a
+            // series picked; a chart turned into objects, seen in Draw.
+            (Some("chartkinds"), 60) => self.test_chart_kinds(),
+            (Some(v @ ("chartdata" | "chartsel")), 60) => self.test_chart_data(v == "chartdata"),
+            (Some("chartexpand"), 60) => self.test_chart_data(false),
+            (Some("chartexpand"), 70) => {
+                if let Some(id) = self.tab().and_then(|t| t.sel.first().copied()) {
+                    self.chart_expand(id);
                 }
                 self.set_persona(crate::app::Persona::Vector);
                 self.set_tool(crate::tools::Tool::Move);
@@ -724,6 +738,7 @@ impl App {
         let (w, h) = match tool {
             Tool::FrameText => (side * 1.8, side * 0.45),
             Tool::Table => (side * 1.8, side * 0.9),
+            Tool::Chart => (side * 2.1, side * 1.4),
             Tool::Line => (side * 1.4, 0.0),
             _ => (side, side),
         };

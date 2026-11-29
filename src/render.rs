@@ -570,6 +570,17 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 crate::tables::draw(ctx, target, tb, a, clip);
                 return;
             }
+            // A chart (Chart): its background and border (the object's fill and stroke), then
+            // what it shows.
+            if let Geom::Chart(ch) = &s.geom {
+                crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);
+                if s.stroke.visible() {
+                    crate::strokes::draw(target, &local, &s.stroke, bbox, a, clip, true);
+                }
+                crate::chart::draw(ctx, target, ch, a, clip);
+                draw_appearance(target, &n.appearance, &local, bbox, a, clip);
+                return;
+            }
             // A diagram (Graph): its background when it has one, then its lines and nodes.
             if let Geom::Diagram(dg) = &s.geom {
                 crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);

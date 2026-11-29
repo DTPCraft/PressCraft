@@ -31,6 +31,9 @@ struct RulerState {
     /// Where the mark being dragged started (points from the column's edge): a faint mark stays
     /// there while it moves.
     from: Option<f64>,
+    /// A kind of tab carried from its button above the ruler (dropped on the ruler, it's a new
+    /// tab there; anywhere else, nothing).
+    carry: Option<TabAlign>,
 }
 
 /// The leaders a tab can have: (what fills the gap, its name).
@@ -184,6 +187,10 @@ impl App {
         let mut guide: Option<f32> = None;
         // The dragged mark's place, shown in a badge under the ruler.
         let mut badge: Option<(Pos2, String)> = None;
+        // A kind of tab let go this frame (carried from its button), and one carried away from
+        // the ruler (drawn by the pointer).
+        let mut dropped: Option<TabAlign> = None;
+        let mut floating: Option<(Pos2, TabAlign)> = None;
         let bg = if pal.dark { Color32::from_rgb(0x2C, 0x2C, 0x2F) } else { Color32::from_rgb(0xFB, 0xFB, 0xFC) };
         let strip_bg = if pal.dark { Color32::from_rgb(0x3A, 0x3A, 0x3E) } else { Color32::from_rgb(0xEE, 0xEE, 0xF1) };
         // Over the ruler the pointer is the arrow: the text tool's I-beam is lost on its dark
@@ -206,7 +213,19 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.set_height(bar_h);
                         for (kind, tip) in [(TabAlign::Left, "Tabulación izquierda"), (TabAlign::Center, "Tabulación centrada"), (TabAlign::Right, "Tabulación derecha"), (TabAlign::Decimal, "Tabulación decimal")] {
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click());
+                            // A click chooses the kind; dragged onto the ruler, it drops a new tab
+                            // of that kind where it's let go (Pages' and Word's tab buttons).
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click_and_drag());
+                            if resp.drag_started() {
+                                st.carry = Some(kind);
+                                st.kind = kind;
+                            }
+                            if resp.drag_stopped() {
+                                dropped = st.carry.take();
+                            }
+                            if resp.hovered() && st.carry.is_none() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                            }
                             let on = st.kind == kind;
                             if on {
                                 ui.painter().rect_filled(r, 5.0, pal.sel);
@@ -214,7 +233,7 @@ impl App {
                                 ui.painter().rect_filled(r, 5.0, pal.hover);
                             }
                             tab_mark(ui.painter(), r.center() + Vec2::new(-1.0, 2.0), kind, if on { pal.accent } else { pal.ink });
-                            if resp.on_hover_text(tip).clicked() {
+                            if resp.on_hover_text(format!("{tip} · arrástrala a la regla")).clicked() {
                                 st.kind = kind;
                                 if let Some(i) = st.sel {
                                     if let Some(tb) = tabs.get_mut(i) {
@@ -252,7 +271,7 @@ impl App {
                                 }
                             }
                             None => {
-                                ui.label(RichText::new("Clic en la regla: tabulación · arrástrala fuera para quitarla").size(10.5).color(pal.muted));
+                                ui.label(RichText::new("Arrastra una tabulación a la regla (o haz clic en ella) · fuera de la regla, se quita").size(10.5).color(pal.muted));
                             }
                         }
                     });
@@ -274,17 +293,18 @@ impl App {
                         if x > r.right() + 0.5 {
                             break;
                         }
-                        p.line_segment([Pos2::new(x, r.bottom() - 7.0), Pos2::new(x, r.bottom())], Stroke::new(1.0, pal.faint));
-                        // The numbers light and easy to read on the ruler.
-                        let numbers = if pal.dark { Color32::from_gray(232) } else { Color32::from_gray(48) };
-                        p.text(Pos2::new(x + 2.0, r.top() + 1.0), Align2::LEFT_TOP, format!("{}", (i as f32 * step) as i64), FontId::proportional(9.0), numbers);
+                        // Marks and numbers in strong contrast with the strip.
+                        let tick = if pal.dark { Color32::from_gray(210) } else { Color32::from_gray(50) };
+                        p.line_segment([Pos2::new(x, r.bottom() - 9.0), Pos2::new(x, r.bottom())], Stroke::new(1.2, tick));
+                        let numbers = if pal.dark { Color32::from_gray(240) } else { Color32::from_gray(30) };
+                        p.text(Pos2::new(x + 2.0, r.top() + 1.0), Align2::LEFT_TOP, format!("{}", (i as f32 * step) as i64), FontId::proportional(9.5), numbers);
                         for s in 1..10 {
                             let xs = x + s as f32 * step * px_unit / 10.0;
                             if xs > r.right() {
                                 break;
                             }
-                            let h = if s == 5 { 5.0 } else { 3.0 };
-                            p.line_segment([Pos2::new(xs, r.bottom() - h), Pos2::new(xs, r.bottom())], Stroke::new(1.0, pal.faint.gamma_multiply(0.6)));
+                            let h = if s == 5 { 6.0 } else { 3.5 };
+                            p.line_segment([Pos2::new(xs, r.bottom() - h), Pos2::new(xs, r.bottom())], Stroke::new(1.0, tick.gamma_multiply(if s == 5 { 0.9 } else { 0.7 })));
                         }
                     }
                     let sx = |v: f64| r.left() + v as f32 * scale;
@@ -327,6 +347,29 @@ impl App {
                         Grab::Right => col.1 - col.0 - ind.2,
                     };
                     let shift = ui.input(|i| i.modifiers.shift);
+                    // A kind of tab carried from its button: over the ruler it shows where it would
+                    // go; let go there, it's a new tab of that kind.
+                    let near = |q: Pos2| !off_ruler(q.y) && q.x >= r.left() - 12.0 && q.x <= r.right() + 12.0;
+                    if let (Some(kind), Some(q)) = (st.carry, pointer) {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if near(q) {
+                            let v = value_at(q.x, shift);
+                            guide = Some(r.left() + v as f32 * scale);
+                            badge = Some((Pos2::new(sx(v), r.bottom() + 6.0), format!("{:.2} {}", v as f32 / k, unit.short())));
+                            tab_mark(p, Pos2::new(sx(v), r.bottom() - 9.0), kind, pal.accent);
+                        } else {
+                            floating = Some((q, kind));
+                        }
+                    }
+                    if let (Some(kind), Some(q)) = (dropped, pointer) {
+                        if near(q) {
+                            let v = value_at(q.x, shift);
+                            tabs.push(TabStop { pos: v, align: kind, leader: String::new() });
+                            tabs.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+                            st.sel = tabs.iter().position(|tb| (tb.pos - v).abs() < 1e-9);
+                            snapshot = Some("Nueva tabulación");
+                        }
+                    }
                     let start = resp.drag_started() || resp.clicked();
                     if start {
                         let at = press.unwrap_or(r.center());
@@ -453,6 +496,14 @@ impl App {
         });
         // While a mark is dragged, a line down the frame shows where it is, and a badge under
         // the ruler its place.
+        // A tab carried off the ruler follows the pointer.
+        if let Some((q, kind)) = floating {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("carry")));
+            let r = Rect::from_center_size(q + Vec2::new(14.0, 14.0), Vec2::new(22.0, 20.0));
+            painter.rect_filled(r, 5.0, bg);
+            painter.rect_stroke(r, 5.0, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+            tab_mark(&painter, r.center() + Vec2::new(-1.0, 2.0), kind, pal.accent);
+        }
         if let Some(x) = guide {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id.with("guide")));
             painter.line_segment([Pos2::new(x, top), Pos2::new(x, frame_bottom)], Stroke::new(1.0, pal.accent.gamma_multiply(0.8)));

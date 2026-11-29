@@ -1793,6 +1793,8 @@ impl App {
         let editing_text = tab.text.is_some();
         let geom_of = |n: &Node| if let Kind::Shape(s) = &n.kind { Some(s.geom.clone()) } else { None };
         let table = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Table(_)))).map(|n| n.id);
+        let chart = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Chart(_)))).map(|n| n.id);
+        let diagram = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Diagram(_)))).map(|n| n.id);
         let text_sel = sel.iter().any(|n| matches!(n.kind, Kind::Text(_)));
         // Every group of options is a card as wide as the sidebar, as Pixelmator Pro's sections
         // (Rellenar, Trazo...) are; the style ones fold.
@@ -1821,6 +1823,24 @@ impl App {
             Tool::Diagram | Tool::GraphLink => {
                 // Graph's cards: the diagram, its style, the chosen node, text to diagram.
                 self.graph_options(ui);
+            }
+            Tool::Chart => {
+                // Chart's cards: the chart, its style, its kind's settings, axes, numbers,
+                // labels and the chosen series.
+                self.chart_options(ui);
+            }
+            // A chart chosen with the selection: its cards first, then its place and look.
+            Tool::Move if chart.is_some() && sel.len() == 1 => {
+                self.chart_options(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                fold_section(ui, &pal, "prop-style", "Fondo y borde", false, |ui| self.panel_appearance(ui));
+                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
+            }
+            // A diagram chosen with the selection: Graph's cards, then its place and look.
+            Tool::Move if diagram.is_some() && sel.len() == 1 => {
+                self.graph_options(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
             Tool::Table if table.is_some() => {
                 section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));

@@ -760,6 +760,9 @@ impl App {
                     });
                 }
                 ui.checkbox(&mut o.stacked, "Superponer trazados").on_hover_text("Cada zona tapa los huecos que cubren las de encima: no quedan rendijas entre colores. Sin esto, cada zona es exacta, con sus huecos.");
+                if o.mode != TraceColors::Mono {
+                    ui.checkbox(&mut o.subpixel, "Bordes a la décima de píxel").on_hover_text("Lee los píxeles suaves de cada borde de la imagen para colocar la curva donde de verdad pasa el borde: una copia más fiel, sin escalones.");
+                }
                 ui.checkbox(&mut o.merge, "Fusionar zonas del mismo color").on_hover_text("Todas las zonas de un color forman un solo trazado.");
                 ui.checkbox(&mut o.by_color, "Agrupar por color").on_hover_text("Un grupo por color en Capas.");
                 ui.checkbox(&mut o.contours, "Contornos de cómic").on_hover_text("Cada trazado con un borde oscuro, como un dibujo entintado.");
@@ -814,7 +817,8 @@ impl App {
                     let colours = r.palette.iter().filter(|e| e.curves > 0 && e.gradient.is_none()).count();
                     let found = r.palette.iter().filter(|e| e.curves > 0 && e.gradient.is_some()).count();
                     let grads = if found > 0 { format!(" · Degradados: {found}") } else { String::new() };
-                    format!("Trazados: {} · Nodos: {} · Colores: {}{grads}", thousands(r.shapes.len()), thousands(r.nodes), colours)
+                    let fid = r.fidelity.map(|f| format!(" · Fidelidad: {} %", crate::chart::plain(f as f64, 1, false, false))).unwrap_or_default();
+                    format!("Trazados: {} · Nodos: {} · Colores: {}{grads}{fid}", thousands(r.shapes.len()), thousands(r.nodes), colours)
                 }
                 (None, false) => "Sin imagen".to_string(),
             };

@@ -28,10 +28,15 @@ pub enum Persona {
     /// networks (OmniGraffle, Lucidchart, MindNode, XMind). They are objects of any document; its
     /// new documents are Draw's.
     Graph,
+    /// Charts from a table of numbers: columns, bars, lines, areas, pie and donut, scatter,
+    /// bubbles, radar, mixed, waterfall, funnel, histogram, box, stock and treemap (Numbers,
+    /// Keynote, Excel, LibreOffice). They are objects of any document; its new documents are
+    /// Draw's.
+    Chart,
 }
 
 impl Persona {
-    pub const ALL: [Persona; 5] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Graph];
+    pub const ALL: [Persona; 6] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Graph, Persona::Chart];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -41,6 +46,7 @@ impl Persona {
             Persona::Pixel => "Pixel",
             Persona::Trace => "Trace",
             Persona::Graph => "Graph",
+            Persona::Chart => "Chart",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -51,6 +57,7 @@ impl Persona {
             Persona::Pixel => "studio-pixel",
             Persona::Trace => "mode-trace",
             Persona::Graph => "mode-graph",
+            Persona::Chart => "mode-chart",
         }
     }
     pub fn idx(self) -> usize {
@@ -60,6 +67,7 @@ impl Persona {
             Persona::Pixel => 2,
             Persona::Trace => 3,
             Persona::Graph => 4,
+            Persona::Chart => 5,
         }
     }
     pub fn description(self) -> &'static str {
@@ -69,6 +77,7 @@ impl Persona {
             Persona::Pixel => "Fotografía y pintura: capas de píxeles, pinceles, selecciones, ajustes y filtros.",
             Persona::Trace => "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables, con vista previa al momento. Referencias: VectorAI 2, Vectorize 2 y PowerTRACE.",
             Persona::Graph => "Diagramas que se ordenan solos: mapas mentales, organigramas, diagramas de flujo, árboles, mapas radiales y redes, interactivos y reorganizables; desde un esquema de texto. Referencias: OmniGraffle, Lucidchart, MindNode y XMind.",
+            Persona::Chart => "Gráficos de datos desde una tabla: columnas, barras, líneas, áreas, circulares y de anillo, dispersión, burbujas, radiales, mixtos, cascada, embudo, histograma, cajas, cotizaciones y rectángulos; con ejes, leyendas, etiquetas, tendencias y barras de error. Referencias: Numbers, Keynote, Excel, LibreOffice y OnlyOffice.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -80,7 +89,7 @@ impl Persona {
     }
     pub fn doc_kind(self) -> DocKind {
         match self {
-            Persona::Vector | Persona::Trace | Persona::Graph => DocKind::Vector,
+            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => DocKind::Vector,
             Persona::Layout => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
@@ -89,7 +98,10 @@ impl Persona {
 
 /// The modes being prepared (shown in Modos, after the others): name, icon, what it will do and
 /// the programs it studies.
-pub const UPCOMING_MODES: [(&str, &str, &str); 1] = [("Chart", "mode-chart", "Gráficos de datos desde una tabla: barras, líneas, áreas, sectores y dispersión. Referencias: Numbers, Excel, LibreOffice y Datawrapper.")];
+pub const UPCOMING_MODES: [(&str, &str, &str); 2] = [
+    ("Pack", "mode-pack", "Embalajes y cajas a medida: plantillas paramétricas (cajas con tapa, sobres, almohadas, bandejas, expositores, poliedros…) con líneas de corte, hendido y pegado, troquel en PDF, DXF o SVG y vista en 3D plegada. Referencias: templatemaker.nl y Pacdora."),
+    ("Stitch", "mode-stitch", "Bordados: diseños convertidos en puntadas (corrido, satén, relleno), con densidad, compensación, cambios de hilo y orden de bordado, vista realista y archivos para bordadoras (DST, PES, JEF, EXP). Referencias: Stitch Console, Ink/Stitch, Hatch y Embrilliance."),
+];
 
 /// How the canvas shows the document (Affinity's view modes): vectors drawn at screen resolution,
 /// the document's own pixels (or twice as many, for Retina screens), or outlines only.
@@ -377,6 +389,8 @@ impl DocTab {
     pub fn relayout(&mut self, fonts: &FontDb) {
         // Diagrams lay themselves out again when they change (Graph).
         crate::graph::relayout_doc(&mut self.doc, fonts);
+        // Charts build their pieces again when they change (Chart).
+        crate::chart::rebuild_doc(&mut self.doc, fonts);
         if self.layout_rev == self.rev {
             return;
         }
@@ -689,11 +703,12 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 5],
+    pub tools: [Tool; 6],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
     /// Graph: the chosen node or line of a diagram, and the text typed into it.
     pub graph: crate::graphui::GraphState,
+    pub chart: crate::chartui::ChartState,
     /// A file window open (Abrir, Colocar) and what its answer is for.
     pub file_ask: Option<(crate::fileio::FileAnswer, FileWhat)>,
     pub fill: Paint,
@@ -831,9 +846,10 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart],
             trace: crate::traceui::TraceState::default(),
             graph: crate::graphui::GraphState::default(),
+            chart: crate::chartui::ChartState::default(),
             file_ask: None,
             fill: Paint::Solid(Rgba::hex(0x7B5CFF)),
             stroke: StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0),
@@ -936,6 +952,7 @@ impl App {
                     "draw" | "vector" => Persona::Vector,
                     "trace" | "vectorizar" => Persona::Trace,
                     "graph" | "diagrama" | "diagramas" => Persona::Graph,
+                    "chart" | "grafico" | "gráfico" | "graficos" | "gráficos" => Persona::Chart,
                     _ => Persona::Layout,
                 };
                 app.open_sample(which);
@@ -977,6 +994,12 @@ impl App {
             // Graph: a page with an example mind map, ready to grow.
             Persona::Graph => {
                 let tab = self.graph_sample_tab();
+                self.docs.push(tab);
+                self.active = self.docs.len() - 1;
+            }
+            // Chart: a page with example charts, ready to edit.
+            Persona::Chart => {
+                let tab = self.chart_sample_tab();
                 self.docs.push(tab);
                 self.active = self.docs.len() - 1;
             }
@@ -1673,6 +1696,7 @@ impl App {
                         Persona::Pixel => "Fotografía y pintura",
                         Persona::Trace => "Fotos y dibujos a curvas",
                         Persona::Graph => "Organigramas, flujos y mapas",
+                        Persona::Chart => "Barras, sectores y líneas",
                     };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
                     if resp.on_hover_text(persona.description()).clicked() {

@@ -1208,6 +1208,9 @@ pub enum Geom {
     /// A diagram that lays itself out (Graph: mind maps, org charts, flows...), in its own
     /// units round its root.
     Diagram(Box<crate::graph::Diagram>),
+    /// A chart drawn from its own table of numbers (Chart) inside (0,0)-(w,h); the object's fill
+    /// and stroke are its background and border.
+    Chart(Box<crate::chart::Chart>),
 }
 
 impl Geom {
@@ -1229,6 +1232,7 @@ impl Geom {
         match self {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Some((w, h)),
             Geom::Table(t) => Some((&mut t.w, &mut t.h)),
+            Geom::Chart(c) => Some((&mut c.w, &mut c.h)),
             Geom::Path(_) | Geom::Diagram(_) => None,
         }
     }
@@ -1283,6 +1287,15 @@ impl Geom {
             Geom::Path(p) => p.to_bez(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1),
             Geom::Diagram(d) => d.bounds().to_path(0.1),
+            Geom::Chart(c) => {
+                let r = Rect::new(0.0, 0.0, c.w, c.h);
+                let k = c.corner.clamp(0.0, c.w.abs().min(c.h.abs()) / 2.0);
+                if k > 0.0 {
+                    kurbo::RoundedRect::from_rect(r.abs(), k).to_path(0.1)
+                } else {
+                    r.to_path(0.1)
+                }
+            }
         }
     }
     /// A rectangle's corner radii (top left, top right, bottom right, bottom left), each no more
@@ -1319,6 +1332,7 @@ impl Geom {
             Geom::Path(_) => "Curva",
             Geom::Table(_) => "Tabla",
             Geom::Diagram(_) => "Diagrama",
+            Geom::Chart(_) => "Gráfico",
         }
     }
     /// The icon for this shape in the Layers panel: the same one its tool shows.
@@ -1332,6 +1346,7 @@ impl Geom {
             Geom::Path(_) => "spline",
             Geom::Table(_) => "table",
             Geom::Diagram(_) => "mode-graph",
+            Geom::Chart(c) => c.kind.icon(),
         }
     }
 }
@@ -1353,6 +1368,7 @@ impl ShapeData {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Rect::new(0.0, 0.0, *w, *h).abs(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).abs(),
             Geom::Diagram(d) => d.bounds(),
+            Geom::Chart(c) => Rect::new(0.0, 0.0, c.w, c.h).abs(),
             Geom::Path(p) => {
                 let b = p.to_bez();
                 if b.elements().is_empty() {

@@ -328,6 +328,16 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
             }
             out.push_str("</g>");
         }
+        // A chart (Chart): its background and border, then its pieces.
+        Kind::Shape(s @ ShapeData { geom: Geom::Chart(c), .. }) => {
+            let bbox = s.local_bounds();
+            let fill = paint_attr(&s.fill, bbox, defs, next, "fill");
+            let stroke = stroke_attrs(&s.stroke, bbox, defs, next);
+            let d = bez_d(&s.geom.to_bez());
+            out.push_str(&format!("<g id=\"{}\"{style}><path transform=\"{}\" d=\"{d}\" {fill} {stroke}/>", xml(&n.name), affine_attr(s.xf.a())));
+            svg_chart(c, s.xf.a(), out);
+            out.push_str("</g>");
+        }
         // A diagram (Graph): its lines, shapes and text, as it is laid out.
         Kind::Shape(ShapeData { geom: Geom::Diagram(d), xf, .. }) => svg_diagram(d, xf.a(), &style, out),
         Kind::Shape(s) => {
@@ -397,14 +407,16 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
     };
     out.push_str(&format!("<g transform=\"{}\"{style}>", affine_attr(xf)));
     for e in &l.edges {
-        let dash = if e.dashed { format!(" stroke-dasharray=\"{:.2} {:.2}\"", e.width * 4.0, e.width * 3.0) } else { String::new() };
-        out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{dash}/>", bez_d(&e.path), colour(e.color), e.width));
-        if let Some((tip, dir)) = e.arrow {
-            let len = e.width * 4.6 + 3.0;
-            let side = kurbo::Vec2::new(-dir.y, dir.x) * len * 0.42;
-            let back = tip - dir * len;
-            let (a, b) = (back + side, back - side);
-            out.push_str(&format!("<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill={}/>", tip.x, tip.y, a.x, a.y, b.x, b.y, colour(e.color)));
+        let dash = if e.dashed {
+            format!(" stroke-dasharray=\"{:.2} {:.2}\"", e.width * 4.0, e.width * 3.0)
+        } else if e.dotted {
+            format!(" stroke-dasharray=\"0.01 {:.2}\"", (e.width * 2.4).max(2.0))
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{dash}/>", bez_d(&crate::graph::edge_body(e)), colour(e.color), e.width));
+        for head in crate::graph::edge_heads(e) {
+            out.push_str(&format!("<path d=\"{}\" fill={}/>", bez_d(&head), colour(e.color)));
         }
     }
     let family = xml(&d.font);
@@ -445,6 +457,46 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
             e.label_at.y + size * 0.35,
             xml(&e.label)
         ));
+    }
+    out.push_str("</g>");
+}
+
+/// A chart as SVG: its filled and stroked pieces and its text (real text, in the chart's type).
+fn svg_chart(c: &crate::chart::Chart, xf: Affine, out: &mut String) {
+    let Some(b) = c.built.as_ref() else { return };
+    let colour = |c: Rgba| {
+        let (h, a) = svg_color(c);
+        format!("\"{h}\"{}", if a < 0.999 { format!(" fill-opacity=\"{a:.3}\" stroke-opacity=\"{a:.3}\"") } else { String::new() })
+    };
+    let family = xml(&c.font);
+    out.push_str(&format!("<g transform=\"{}\">", affine_attr(xf)));
+    for p in &b.prims {
+        match p {
+            crate::chart::Prim::Fill { path, color } => out.push_str(&format!("<path d=\"{}\" fill={} fill-rule=\"evenodd\"/>", bez_d(path), colour(*color))),
+            crate::chart::Prim::Line { path, color, width, dash } => {
+                let dash = dash.map(|(a, b)| format!(" stroke-dasharray=\"{a:.2} {b:.2}\"")).unwrap_or_default();
+                out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{width:.2}\" stroke-linejoin=\"round\"{dash}/>", bez_d(path), colour(*color)));
+            }
+            crate::chart::Prim::Text(t) => {
+                let anchor = if t.align < 0.25 {
+                    "start"
+                } else if t.align > 0.75 {
+                    "end"
+                } else {
+                    "middle"
+                };
+                let turn = if t.angle.abs() > 1e-6 { format!(" transform=\"rotate({:.2} {:.2} {:.2})\"", t.angle.to_degrees(), t.at.x, t.at.y) } else { String::new() };
+                out.push_str(&format!(
+                    "<text x=\"{:.2}\" y=\"{:.2}\" font-family=\"{family}\" font-size=\"{:.2}\"{} text-anchor=\"{anchor}\" fill={}{turn}>{}</text>",
+                    t.at.x,
+                    t.at.y,
+                    t.size,
+                    if t.bold { " font-weight=\"bold\"" } else { "" },
+                    colour(t.color),
+                    xml(&t.text)
+                ));
+            }
+        }
     }
     out.push_str("</g>");
 }

@@ -289,6 +289,14 @@ impl App {
                 }
                 true
             }
+            Tool::Chart => {
+                // A click on a chart picks it and its series; elsewhere a new chart is drawn.
+                if self.chart_press(page, p) {
+                    return true;
+                }
+                self.drag = Drag::Create { page, tool, start: p, node: None };
+                true
+            }
             Tool::Table => {
                 // A click in a selected table picks a cell; otherwise drag out a new table.
                 if let Some(id) = self.object_at(page, p, tol) {

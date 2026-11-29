@@ -495,6 +495,7 @@ impl App {
             self.paint_repeat_widgets(&painter, hover);
             // Graph: the chosen node and line, their buttons, and what a drag would do.
             self.paint_graph(&painter, hover);
+            self.paint_chart(&painter);
             // A gradient colour chosen on the Lienzo: its colour card beside it.
             self.grad_stop_popover(ui.ctx());
         }
@@ -505,6 +506,7 @@ impl App {
         self.tab_ruler(ui.ctx(), view);
         // Graph: the field over the node being typed in.
         self.graph_editor(ui.ctx());
+        self.chart_data_window(ui.ctx());
         if rulers {
             self.rulers(ui, full, view);
         }
@@ -1172,31 +1174,34 @@ impl App {
                 break;
             }
         }
-        let font = FontId::proportional(9.5);
-        let tick = pal.faint;
+        // Marks and numbers in strong contrast with the ruler (Pixelmator's rulers read at a
+        // glance): the main marks almost as bright as the text, the small ones clearly visible.
+        let font = FontId::proportional(10.0);
+        let tick = if pal.dark { Color32::from_gray(205) } else { Color32::from_gray(55) };
+        let numbers = if pal.dark { Color32::from_gray(235) } else { Color32::from_gray(35) };
         let (x_start, x_end) = (((top.left() - origin.x) / px_per_unit / step).floor() as i64, ((top.right() - origin.x) / px_per_unit / step).ceil() as i64);
         for i in x_start..=x_end {
             let x = origin.x + i as f32 * step * px_per_unit;
-            painter.line_segment([Pos2::new(x, top.bottom() - 7.0), Pos2::new(x, top.bottom())], Stroke::new(1.0, tick));
-            painter.text(Pos2::new(x + 3.0, top.top() + 2.0), Align2::LEFT_TOP, format!("{}", (i as f32 * step) as i64), font.clone(), pal.muted);
+            painter.line_segment([Pos2::new(x, top.bottom() - 9.0), Pos2::new(x, top.bottom())], Stroke::new(1.2, tick));
+            painter.text(Pos2::new(x + 3.0, top.top() + 1.5), Align2::LEFT_TOP, format!("{}", (i as f32 * step) as i64), font.clone(), numbers);
             for s in 1..10 {
                 let xs = x + s as f32 * step * px_per_unit / 10.0;
-                let h = if s == 5 { 5.0 } else { 3.0 };
-                painter.line_segment([Pos2::new(xs, top.bottom() - h), Pos2::new(xs, top.bottom())], Stroke::new(1.0, tick.gamma_multiply(0.7)));
+                let h = if s == 5 { 6.0 } else { 3.5 };
+                painter.line_segment([Pos2::new(xs, top.bottom() - h), Pos2::new(xs, top.bottom())], Stroke::new(1.0, tick.gamma_multiply(if s == 5 { 0.9 } else { 0.75 })));
             }
         }
         let (y_start, y_end) = (((left.top() - origin.y) / px_per_unit / step).floor() as i64, ((left.bottom() - origin.y) / px_per_unit / step).ceil() as i64);
         for i in y_start..=y_end {
             let y = origin.y + i as f32 * step * px_per_unit;
-            painter.line_segment([Pos2::new(left.right() - 7.0, y), Pos2::new(left.right(), y)], Stroke::new(1.0, tick));
+            painter.line_segment([Pos2::new(left.right() - 9.0, y), Pos2::new(left.right(), y)], Stroke::new(1.2, tick));
             let label = format!("{}", (i as f32 * step) as i64);
             for (j, ch) in label.chars().enumerate() {
-                painter.text(Pos2::new(left.left() + 4.0, y + 2.0 + j as f32 * 9.0), Align2::LEFT_TOP, ch.to_string(), font.clone(), pal.muted);
+                painter.text(Pos2::new(left.left() + 3.5, y + 2.0 + j as f32 * 9.5), Align2::LEFT_TOP, ch.to_string(), font.clone(), numbers);
             }
             for s in 1..10 {
                 let ys = y + s as f32 * step * px_per_unit / 10.0;
-                let h = if s == 5 { 5.0 } else { 3.0 };
-                painter.line_segment([Pos2::new(left.right() - h, ys), Pos2::new(left.right(), ys)], Stroke::new(1.0, tick.gamma_multiply(0.7)));
+                let h = if s == 5 { 6.0 } else { 3.5 };
+                painter.line_segment([Pos2::new(left.right() - h, ys), Pos2::new(left.right(), ys)], Stroke::new(1.0, tick.gamma_multiply(if s == 5 { 0.9 } else { 0.75 })));
             }
         }
         // Where the pointer is.

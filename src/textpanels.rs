@@ -26,13 +26,13 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn num(ui: &mut egui::Ui, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str) -> egui::Response {
-    ui.add(egui::DragValue::new(v).range(range).speed(0.2).max_decimals(2).suffix(suffix))
+    crate::theme::num_field!(ui, v, range, ui.add(egui::DragValue::new(v).range(range.clone()).speed(0.2).max_decimals(2).suffix(suffix)))
 }
 
 /// Three values side by side (minimum, desired, maximum).
 fn triple(ui: &mut egui::Ui, v: &mut [f64; 3], range: std::ops::RangeInclusive<f64>) {
     for x in v.iter_mut() {
-        ui.add(egui::DragValue::new(x).range(range.clone()).speed(0.5).max_decimals(0).suffix("%"));
+        crate::theme::num_field!(ui, x, range.clone(), ui.add(egui::DragValue::new(x).range(range.clone()).speed(0.5).max_decimals(0).suffix("%")));
     }
 }
 
@@ -91,20 +91,20 @@ impl App {
                 ui.selectable_value(&mut v.kerning, Kerning::Metrics, "Métrico").on_hover_text("Los pares de la fuente");
                 ui.selectable_value(&mut v.kerning, Kerning::None, "Ninguno");
             });
-            ui.add(egui::DragValue::new(&mut v.kern).range(-500.0..=1000.0).speed(1.0).max_decimals(0)).on_hover_text("Interletraje manual tras la letra (milésimas de eme): con el cursor entre dos letras, solo ese par");
+            crate::theme::num_field!(ui, &mut v.kern, -500.0..=1000.0, ui.add(egui::DragValue::new(&mut v.kern).range(-500.0..=1000.0).speed(1.0).max_decimals(0))).on_hover_text("Interletraje manual tras la letra (milésimas de eme): con el cursor entre dos letras, solo ese par");
         });
         row(ui, "Espaciado", |ui| {
-            ui.add(egui::DragValue::new(&mut v.tracking).range(-500.0..=2000.0).speed(1.0).max_decimals(0)).on_hover_text("Milésimas de eme entre todas las letras");
+            crate::theme::num_field!(ui, &mut v.tracking, -500.0..=2000.0, ui.add(egui::DragValue::new(&mut v.tracking).range(-500.0..=2000.0).speed(1.0).max_decimals(0))).on_hover_text("Milésimas de eme entre todas las letras");
         });
         row(ui, "Escala H / V", |ui| {
-            ui.add(egui::DragValue::new(&mut v.hscale).range(1.0..=1000.0).speed(0.5).max_decimals(1).suffix("%"));
-            ui.add(egui::DragValue::new(&mut v.vscale).range(1.0..=1000.0).speed(0.5).max_decimals(1).suffix("%"));
+            crate::theme::num_field!(ui, &mut v.hscale, 1.0..=1000.0, ui.add(egui::DragValue::new(&mut v.hscale).range(1.0..=1000.0).speed(0.5).max_decimals(1).suffix("%")));
+            crate::theme::num_field!(ui, &mut v.vscale, 1.0..=1000.0, ui.add(egui::DragValue::new(&mut v.vscale).range(1.0..=1000.0).speed(0.5).max_decimals(1).suffix("%")));
         });
         row(ui, "Línea base", |ui| {
             num(ui, &mut v.baseline, -200.0..=200.0, " pt");
         });
         row(ui, "Inclinación", |ui| {
-            ui.add(egui::DragValue::new(&mut v.skew).range(-60.0..=60.0).speed(0.2).max_decimals(1).suffix("°")).on_hover_text("Cursiva falsa: inclina las letras");
+            crate::theme::num_field!(ui, &mut v.skew, -60.0..=60.0, ui.add(egui::DragValue::new(&mut v.skew).range(-60.0..=60.0).speed(0.2).max_decimals(1).suffix("°"))).on_hover_text("Cursiva falsa: inclina las letras");
         });
         row(ui, "Color", |ui| {
             crate::colorui::edit(ui, &mut v.color);
@@ -228,7 +228,7 @@ impl App {
             Leading::Auto(p) | Leading::Fixed(p) => p,
         };
         row(ui, "Interlineado", |ui| {
-            ui.add(egui::DragValue::new(&mut val).range(1.0..=1000.0).speed(0.2).max_decimals(1).suffix(if auto { " %" } else { " pt" }));
+            crate::theme::num_field!(ui, &mut val, 1.0..=1000.0, ui.add(egui::DragValue::new(&mut val).range(1.0..=1000.0).speed(0.2).max_decimals(1).suffix(if auto { " %" } else { " pt" })));
             if ui.checkbox(&mut auto, "auto").changed() {
                 val = if auto { 120.0 } else { 14.0 };
             }
@@ -241,8 +241,8 @@ impl App {
             num(ui, &mut v.space_after, 0.0..=500.0, " pt");
         });
         row(ui, "Capitular", |ui| {
-            ui.add(egui::DragValue::new(&mut v.drop_lines).range(0..=10).suffix(" líneas"));
-            ui.add(egui::DragValue::new(&mut v.drop_chars).range(0..=10).suffix(" letras"));
+            crate::theme::num_field!(ui, &mut v.drop_lines, 0..=10, ui.add(egui::DragValue::new(&mut v.drop_lines).range(0..=10).suffix(" líneas")));
+            crate::theme::num_field!(ui, &mut v.drop_chars, 0..=10, ui.add(egui::DragValue::new(&mut v.drop_chars).range(0..=10).suffix(" letras")));
         });
         // Lists: bullets (their mark) or numbers (style, separator, start), and the mark's room.
         let w = ui.available_width();
@@ -269,7 +269,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut v.list_style.sep).desired_width(22.0)).on_hover_text("Tras el número");
                 });
                 row(ui, "Empieza en", |ui| {
-                    ui.add(egui::DragValue::new(&mut v.list_style.start).range(1..=9999));
+                    crate::theme::num_field!(ui, &mut v.list_style.start, 1..=9999, ui.add(egui::DragValue::new(&mut v.list_style.start).range(1..=9999)));
                 });
             }
             ListKind::None => {}
@@ -285,16 +285,16 @@ impl App {
         });
         fold_section(ui, &pal, "para-hyph", "Separación de sílabas", false, |ui| {
             row(ui, "Palabras de", |ui| {
-                ui.add(egui::DragValue::new(&mut v.hyph.min_word).range(2..=30).suffix(" letras o más"));
+                crate::theme::num_field!(ui, &mut v.hyph.min_word, 2..=30, ui.add(egui::DragValue::new(&mut v.hyph.min_word).range(2..=30).suffix(" letras o más")));
             });
             row(ui, "Tras las primeras", |ui| {
-                ui.add(egui::DragValue::new(&mut v.hyph.before).range(1..=10).suffix(" letras"));
+                crate::theme::num_field!(ui, &mut v.hyph.before, 1..=10, ui.add(egui::DragValue::new(&mut v.hyph.before).range(1..=10).suffix(" letras")));
             });
             row(ui, "Antes de las últimas", |ui| {
-                ui.add(egui::DragValue::new(&mut v.hyph.after).range(1..=10).suffix(" letras"));
+                crate::theme::num_field!(ui, &mut v.hyph.after, 1..=10, ui.add(egui::DragValue::new(&mut v.hyph.after).range(1..=10).suffix(" letras")));
             });
             row(ui, "Guiones seguidos", |ui| {
-                ui.add(egui::DragValue::new(&mut v.hyph.limit).range(0..=20).custom_formatter(|x, _| if x < 1.0 { "sin límite".into() } else { format!("{x:.0} como máximo") }));
+                crate::theme::num_field!(ui, &mut v.hyph.limit, 0..=20, ui.add(egui::DragValue::new(&mut v.hyph.limit).range(0..=20).custom_formatter(|x, _| if x < 1.0 { "sin límite".into() } else { format!("{x:.0} como máximo") })));
             });
             ui.checkbox(&mut v.hyph.caps, "Separar palabras en mayúsculas");
         });
@@ -385,10 +385,10 @@ impl App {
         });
         fold_section(ui, &pal, "para-keep", "Opciones de conservación", false, |ui| {
             row(ui, "Con las siguientes", |ui| {
-                ui.add(egui::DragValue::new(&mut v.keep_next).range(0..=5).suffix(" líneas"));
+                crate::theme::num_field!(ui, &mut v.keep_next, 0..=5, ui.add(egui::DragValue::new(&mut v.keep_next).range(0..=5).suffix(" líneas")));
             });
             row(ui, "Al inicio, al menos", |ui| {
-                ui.add(egui::DragValue::new(&mut v.keep_start).range(0..=10).suffix(" líneas"));
+                crate::theme::num_field!(ui, &mut v.keep_start, 0..=10, ui.add(egui::DragValue::new(&mut v.keep_start).range(0..=10).suffix(" líneas")));
             });
             ui.checkbox(&mut v.keep_together, "Mantener todas las líneas juntas");
             row(ui, "Empieza", |ui| {

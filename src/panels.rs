@@ -192,7 +192,7 @@ impl App {
                     self.paint_chips(ui, 22.0);
                     ui.label(RichText::new("Grosor").size(12.0));
                     let mut w = self.stroke.width;
-                    if ui.add(egui::DragValue::new(&mut w).range(0.0..=200.0).speed(0.1).suffix(" pt")).changed() {
+                    if crate::theme::num_field!(ui, &mut w, 0.0..=200.0, ui.add(egui::DragValue::new(&mut w).range(0.0..=200.0).speed(0.1).suffix(" pt"))).changed() {
                         self.stroke.width = w;
                         let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                         self.live_edit("Grosor de trazo", |t| {
@@ -205,9 +205,26 @@ impl App {
                     }
                     match tool {
                         Tool::Rect => {
+                            let mut kind = self.shape_opts.corner;
+                            crate::theme::combo("bar-corner-kind").width(110.0).selected_text(kind.name()).show_ui(ui, |ui| {
+                                for k in CornerKind::ALL {
+                                    ui.selectable_value(&mut kind, k, k.name());
+                                }
+                            });
+                            if kind != self.shape_opts.corner {
+                                self.shape_opts.corner = kind;
+                                let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
+                                self.live_edit("Tipo de esquina", |t| {
+                                    for id in &ids {
+                                        if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { ck, .. }, .. }), .. }) = t.doc.get_mut(*id) {
+                                            *ck = (kind != CornerKind::Rounded).then_some([kind; 4]);
+                                        }
+                                    }
+                                });
+                            }
                             ui.label(RichText::new("Esquinas").size(12.0));
                             let mut r = self.shape_opts.radius;
-                            if ui.add(egui::DragValue::new(&mut r).range(0.0..=1000.0).suffix(" pt")).changed() {
+                            if crate::theme::num_field!(ui, &mut r, 0.0..=1000.0, ui.add(egui::DragValue::new(&mut r).range(0.0..=1000.0).suffix(" pt"))).changed() {
                                 self.shape_opts.radius = r;
                                 let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                                 self.live_edit("Esquinas", |t| {
@@ -222,11 +239,11 @@ impl App {
                         }
                         Tool::Polygon => {
                             ui.label(RichText::new("Lados").size(12.0));
-                            ui.add(egui::DragValue::new(&mut self.shape_opts.sides).range(3..=64));
+                            crate::theme::num_field!(ui, &mut self.shape_opts.sides, 3..=64, ui.add(egui::DragValue::new(&mut self.shape_opts.sides).range(3..=64)));
                         }
                         Tool::Star => {
                             ui.label(RichText::new("Puntas").size(12.0));
-                            ui.add(egui::DragValue::new(&mut self.shape_opts.star_points).range(3..=64));
+                            crate::theme::num_field!(ui, &mut self.shape_opts.star_points, 3..=64, ui.add(egui::DragValue::new(&mut self.shape_opts.star_points).range(3..=64)));
                             crate::theme::pslider_sized(ui, 150.0, "Radio interior", &mut self.shape_opts.inner, 0.1..=0.95, "", 2, false);
                         }
                         Tool::Shape(k) => {
@@ -254,7 +271,7 @@ impl App {
                         }
                         Tool::VBrush => {
                             ui.label(RichText::new("Pincel").size(12.0));
-                            ui.add(egui::DragValue::new(&mut self.shape_opts.vbrush_width).range(0.5..=200.0).suffix(" pt"));
+                            crate::theme::num_field!(ui, &mut self.shape_opts.vbrush_width, 0.5..=200.0, ui.add(egui::DragValue::new(&mut self.shape_opts.vbrush_width).range(0.5..=200.0).suffix(" pt")));
                         }
                         Tool::Gradient => {
                             ui.label(RichText::new(crate::keys::os("Arrastra sobre la forma; ⌥ para radial")).size(12.0).color(pal.muted));
@@ -279,10 +296,10 @@ impl App {
                     crate::theme::segmented(ui, &pal, &mut op, &[(SelOp::New, "Nueva"), (SelOp::Add, "Añadir"), (SelOp::Subtract, "Restar"), (SelOp::Intersect, "Intersecar")], 290.0);
                     self.sel_opts.op = op;
                     ui.label(RichText::new("Desvanecer").size(12.0));
-                    ui.add(egui::DragValue::new(&mut self.sel_opts.feather).range(0.0..=250.0).suffix(" px"));
+                    crate::theme::num_field!(ui, &mut self.sel_opts.feather, 0.0..=250.0, ui.add(egui::DragValue::new(&mut self.sel_opts.feather).range(0.0..=250.0).suffix(" px")));
                     if tool == Tool::Wand {
                         ui.label(RichText::new("Tolerancia").size(12.0));
-                        ui.add(egui::DragValue::new(&mut self.sel_opts.tolerance).range(0.0..=255.0));
+                        crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(egui::DragValue::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
                         ui.checkbox(&mut self.sel_opts.contiguous, "Contiguo");
                     }
                     if ui.button("Invertir").clicked() {
@@ -304,7 +321,7 @@ impl App {
                 Tool::Bucket => {
                     self.fg_bg_chips(ui);
                     ui.label(RichText::new("Tolerancia").size(12.0));
-                    ui.add(egui::DragValue::new(&mut self.sel_opts.tolerance).range(0.0..=255.0));
+                    crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(egui::DragValue::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
                     ui.checkbox(&mut self.sel_opts.contiguous, "Contiguo");
                 }
                 t if crate::tools::is_pixel_brush(t) => {
@@ -313,29 +330,29 @@ impl App {
                     }
                     let b = &mut self.brush;
                     ui.label(RichText::new("Tamaño").size(12.0));
-                    ui.add(egui::DragValue::new(&mut b.size).range(1.0..=2500.0).suffix(" px"));
+                    crate::theme::num_field!(ui, &mut b.size, 1.0..=2500.0, ui.add(egui::DragValue::new(&mut b.size).range(1.0..=2500.0).suffix(" px")));
                     if t != Tool::PixelPencil {
                         ui.label(RichText::new("Dureza").size(12.0));
                         let mut h = b.hardness * 100.0;
-                        if ui.add(egui::DragValue::new(&mut h).range(0.0..=100.0).suffix(" %")).changed() {
+                        if crate::theme::num_field!(ui, &mut h, 0.0..=100.0, ui.add(egui::DragValue::new(&mut h).range(0.0..=100.0).suffix(" %"))).changed() {
                             b.hardness = h / 100.0;
                         }
                     }
                     if matches!(t, Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge) {
                         ui.label(RichText::new("Intensidad").size(12.0));
                         let mut s = b.strength * 100.0;
-                        if ui.add(egui::DragValue::new(&mut s).range(1.0..=100.0).suffix(" %")).changed() {
+                        if crate::theme::num_field!(ui, &mut s, 1.0..=100.0, ui.add(egui::DragValue::new(&mut s).range(1.0..=100.0).suffix(" %"))).changed() {
                             b.strength = s / 100.0;
                         }
                     } else {
                         ui.label(RichText::new("Opacidad").size(12.0));
                         let mut o = b.opacity * 100.0;
-                        if ui.add(egui::DragValue::new(&mut o).range(1.0..=100.0).suffix(" %")).changed() {
+                        if crate::theme::num_field!(ui, &mut o, 1.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(1.0..=100.0).suffix(" %"))).changed() {
                             b.opacity = o / 100.0;
                         }
                         ui.label(RichText::new("Flujo").size(12.0));
                         let mut f = b.flow * 100.0;
-                        if ui.add(egui::DragValue::new(&mut f).range(1.0..=100.0).suffix(" %")).changed() {
+                        if crate::theme::num_field!(ui, &mut f, 1.0..=100.0, ui.add(egui::DragValue::new(&mut f).range(1.0..=100.0).suffix(" %"))).changed() {
                             b.flow = f / 100.0;
                         }
                     }
@@ -369,7 +386,8 @@ impl App {
         let (f, b) = tab.sel_box()?;
         let k = tab.doc.unit.pts(tab.doc.dpi);
         let z = tab.zero_of(tab.sel_page().unwrap_or(tab.page));
-        let corner = f * kurbo::Point::new(b.x0, b.y0);
+        let uv = self.settings.ref_uv();
+        let corner = f * kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height());
         let side = |v: kurbo::Vec2| (f * (kurbo::Point::ZERO + v) - f * kurbo::Point::ZERO).hypot();
         Some([(corner.x - z.x) / k, (corner.y - z.y) / k, side(kurbo::Vec2::new(b.width(), 0.0)) / k, side(kurbo::Vec2::new(0.0, b.height())) / k])
     }
@@ -383,8 +401,38 @@ impl App {
         }
         let k = tab.doc.unit.pts(tab.doc.dpi);
         let (sx, sy) = (if was[2] > 1e-9 { now[2] / was[2] } else { 1.0 }, if was[3] > 1e-9 { now[3] / was[3] } else { 1.0 });
-        let nb = kurbo::Rect::new(b.x0, b.y0, b.x0 + b.width() * sx, b.y0 + b.height() * sy);
+        // The new box keeps the reference point where it is.
+        let uv = self.settings.ref_uv();
+        let round_ref = |b: kurbo::Rect| {
+            let (rx, ry) = (b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height());
+            let (nw, nh) = (b.width() * sx, b.height() * sy);
+            kurbo::Rect::new(rx - uv.x * nw, ry - uv.y * nh, rx - uv.x * nw + nw, ry - uv.y * nh + nh)
+        };
+        let nb = round_ref(b);
         let sel = tab.selected();
+        // Each object from its own reference point.
+        if self.settings.xf_each && sel.len() > 1 {
+            let moved = kurbo::Affine::translate(((now[0] - was[0]) * k, (now[1] - was[1]) * k));
+            let plans: Vec<(u64, kurbo::Affine)> = sel
+                .iter()
+                .filter_map(|n| {
+                    let (fi, bi) = n.own_box()?;
+                    if fi.determinant().abs() < 1e-12 {
+                        return None;
+                    }
+                    let gbi = if fi != kurbo::Affine::IDENTITY { n.local_bounds().map(|lb| n.vfx.warped_box(lb)).unwrap_or(bi) } else { n.geom_page_bounds().unwrap_or(bi) };
+                    Some((n.id, moved * fi * crate::tools::outline_resize(gbi, bi, round_ref(bi)) * fi.inverse()))
+                })
+                .collect();
+            self.live_edit("Transformar", |t| {
+                for (id, m) in &plans {
+                    if let Some(n) = t.doc.get_mut(*id) {
+                        crate::tools::resize_node(n, *m, true);
+                    }
+                }
+            });
+            return;
+        }
         let gb = if sel.len() == 1 && f != kurbo::Affine::IDENTITY {
             sel[0].local_bounds().map(|lb| sel[0].vfx.warped_box(lb)).unwrap_or(b)
         } else {
@@ -414,7 +462,7 @@ impl App {
         let mut changed = false;
         for (label, i) in [("X", 0usize), ("Y", 1), ("An", 2), ("Al", 3)] {
             ui.label(RichText::new(label).size(11.5).color(self.pal.muted));
-            changed |= ui.add(egui::DragValue::new(&mut now[i]).speed(0.5).max_decimals(2).suffix(suffix.clone())).changed();
+            changed |= crate::theme::num_field!(ui, &mut now[i], ui.add(egui::DragValue::new(&mut now[i]).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
         }
         if changed {
             self.set_box_fields(was, now);

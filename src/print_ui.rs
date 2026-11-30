@@ -67,7 +67,7 @@ pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     });
     section(ui, pal, "Copias", None, |ui| {
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut st.copies).range(1..=999));
+            crate::theme::num_field!(ui, &mut st.copies, 1..=999, ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)));
             ui.checkbox(&mut st.collate, "Intercalar");
         });
     });
@@ -150,8 +150,8 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
                     let s = &mut st.spots[i - 4];
                     (&mut s.lpi, &mut s.angle, &mut s.dot)
                 };
-                ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp")).on_hover_text("Lineatura de esta tinta (desde 1 lpp)");
-                ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°")).on_hover_text("Ángulo de su trama");
+                crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp"))).on_hover_text("Lineatura de esta tinta (desde 1 lpp)");
+                crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).on_hover_text("Ángulo de su trama");
                 crate::theme::combo(("print-dot", i)).width(84.0).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
                     for (k, d) in DOTS.iter().enumerate() {
                         ui.selectable_value(dot, k as u8, *d);
@@ -205,9 +205,9 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             if matches!(st.imposition, 4 | 5) {
                 ui.label("Columnas × filas");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut st.cols).range(1..=12));
+                    crate::theme::num_field!(ui, &mut st.cols, 1..=12, ui.add(egui::DragValue::new(&mut st.cols).range(1..=12)));
                     ui.label("×");
-                    ui.add(egui::DragValue::new(&mut st.rows).range(1..=12));
+                    crate::theme::num_field!(ui, &mut st.rows, 1..=12, ui.add(egui::DragValue::new(&mut st.rows).range(1..=12)));
                 });
                 ui.end_row();
             }
@@ -219,9 +219,9 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             if (1..=5).contains(&st.imposition) {
                 ui.label("Calles");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut st.gap_x).range(0.0..=50.0).speed(0.1).suffix(" mm"));
+                    crate::theme::num_field!(ui, &mut st.gap_x, 0.0..=50.0, ui.add(egui::DragValue::new(&mut st.gap_x).range(0.0..=50.0).speed(0.1).suffix(" mm")));
                     ui.label("↔");
-                    ui.add(egui::DragValue::new(&mut st.gap_y).range(0.0..=50.0).speed(0.1).suffix(" mm"));
+                    crate::theme::num_field!(ui, &mut st.gap_y, 0.0..=50.0, ui.add(egui::DragValue::new(&mut st.gap_y).range(0.0..=50.0).speed(0.1).suffix(" mm")));
                     ui.label("↕");
                 });
                 ui.end_row();
@@ -229,12 +229,12 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             if st.imposition == 3 {
                 ui.label("Hojas por firma");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut st.signature).range(0..=32));
+                    crate::theme::num_field!(ui, &mut st.signature, 0..=32, ui.add(egui::DragValue::new(&mut st.signature).range(0..=32)));
                     ui.label(RichText::new(if st.signature == 0 { "(todas en una)" } else { "" }).size(11.0).color(pal.muted));
                 });
                 ui.end_row();
                 ui.label("Deslizamiento");
-                ui.add(egui::DragValue::new(&mut st.creep).range(0.0..=3.0).speed(0.01).max_decimals(2).suffix(" mm por hoja"));
+                crate::theme::num_field!(ui, &mut st.creep, 0.0..=3.0, ui.add(egui::DragValue::new(&mut st.creep).range(0.0..=3.0).speed(0.01).max_decimals(2).suffix(" mm por hoja")));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut st.fold_marks, "Marcas de plegado");
@@ -254,14 +254,14 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Mosaico", Some(&mut st.tile), |ui| {
         ui.horizontal(|ui| {
             ui.label("Superposición");
-            ui.add(egui::DragValue::new(&mut st.overlap).range(0.0..=100.0).suffix(" mm"));
+            crate::theme::num_field!(ui, &mut st.overlap, 0.0..=100.0, ui.add(egui::DragValue::new(&mut st.overlap).range(0.0..=100.0).suffix(" mm")));
         });
         ui.checkbox(&mut st.tile_marks, "Marcas de mosaico");
     });
     section(ui, pal, "Sangrado", None, |ui| {
         ui.horizontal(|ui| {
             ui.label("Límite de sangrado");
-            ui.add(egui::DragValue::new(&mut st.bleed).range(0.0..=30.0).speed(0.1).suffix(" mm"));
+            crate::theme::num_field!(ui, &mut st.bleed, 0.0..=30.0, ui.add(egui::DragValue::new(&mut st.bleed).range(0.0..=30.0).speed(0.1).suffix(" mm")));
         });
     });
 }
@@ -274,13 +274,13 @@ pub(crate) fn marks(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Marcas de corte", Some(&mut st.crop_marks), |ui| {
         grid(ui, "print-crop", |ui| {
             ui.label("Longitud");
-            ui.add(egui::DragValue::new(&mut st.crop_len).range(1.0..=20.0).speed(0.1).suffix(" mm"));
+            crate::theme::num_field!(ui, &mut st.crop_len, 1.0..=20.0, ui.add(egui::DragValue::new(&mut st.crop_len).range(1.0..=20.0).speed(0.1).suffix(" mm")));
             ui.end_row();
             ui.label("Separación del corte");
-            ui.add(egui::DragValue::new(&mut st.crop_off).range(0.0..=20.0).speed(0.1).suffix(" mm"));
+            crate::theme::num_field!(ui, &mut st.crop_off, 0.0..=20.0, ui.add(egui::DragValue::new(&mut st.crop_off).range(0.0..=20.0).speed(0.1).suffix(" mm")));
             ui.end_row();
             ui.label("Grosor");
-            ui.add(egui::DragValue::new(&mut st.crop_w).range(0.05..=2.0).speed(0.01).max_decimals(2).suffix(" pt"));
+            crate::theme::num_field!(ui, &mut st.crop_w, 0.05..=2.0, ui.add(egui::DragValue::new(&mut st.crop_w).range(0.05..=2.0).speed(0.01).max_decimals(2).suffix(" pt")));
             ui.end_row();
         });
     });

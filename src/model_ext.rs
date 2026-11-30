@@ -469,6 +469,84 @@ impl TextureFill {
 // ---------------------------------------------------------------------------------------------
 // Outlines
 
+/// How a rectangle's corner is cut (InDesign's corner options, Affinity's and CorelDRAW's corner
+/// types): sharp, rounded, scalloped (a hollow quarter circle), bevelled (cut straight), inset (a
+/// square notch) or fancy (an ornamental double curve), as big as its radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CornerKind {
+    None,
+    #[default]
+    Rounded,
+    Scallop,
+    Bevel,
+    Inset,
+    Fancy,
+}
+
+impl CornerKind {
+    pub const ALL: [CornerKind; 6] = [CornerKind::None, CornerKind::Rounded, CornerKind::Scallop, CornerKind::Bevel, CornerKind::Inset, CornerKind::Fancy];
+    pub fn name(self) -> &'static str {
+        match self {
+            CornerKind::None => "Ninguna",
+            CornerKind::Rounded => "Redondeada",
+            CornerKind::Scallop => "Festoneada",
+            CornerKind::Bevel => "Biselada",
+            CornerKind::Inset => "Inserción",
+            CornerKind::Fancy => "Elegante",
+        }
+    }
+}
+
+/// A rectangle's outline with each corner cut its own way, as big as its radius (top left, top
+/// right, bottom right, bottom left), clockwise from the top left corner's end on the top side.
+pub fn cornered_rect(r: kurbo::Rect, radii: [f64; 4], kinds: [CornerKind; 4]) -> kurbo::BezPath {
+    use kurbo::{Point, Vec2};
+    let r = r.abs();
+    let mut b = kurbo::BezPath::new();
+    // The corners, each with the ways along its two sides (towards the previous corner and
+    // towards the next one).
+    let corners = [
+        (Point::new(r.x0, r.y0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)),
+        (Point::new(r.x1, r.y0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, 1.0)),
+        (Point::new(r.x1, r.y1), Vec2::new(0.0, -1.0), Vec2::new(-1.0, 0.0)),
+        (Point::new(r.x0, r.y1), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0)),
+    ];
+    const K: f64 = 0.552_284_75;
+    let mut first = true;
+    for (i, (p, u, v)) in corners.iter().enumerate() {
+        let k = if radii[i] > 0.0 { kinds[i] } else { CornerKind::None };
+        let rad = radii[i];
+        // `a` on the side coming in, `z` on the side going out.
+        let (a, z) = (*p + *u * rad, *p + *v * rad);
+        if first {
+            b.move_to(a);
+            first = false;
+        } else {
+            b.line_to(a);
+        }
+        match k {
+            CornerKind::None => {
+                b.line_to(*p);
+                b.line_to(z);
+            }
+            CornerKind::Rounded => b.curve_to(a + (*p - a) * K, z + (*p - z) * K, z),
+            CornerKind::Scallop => b.curve_to(a + *v * rad * K, z + *u * rad * K, z),
+            CornerKind::Bevel => b.line_to(z),
+            CornerKind::Inset => {
+                b.line_to(*p + *u * rad + *v * rad);
+                b.line_to(z);
+            }
+            CornerKind::Fancy => {
+                let m = *p + (*u + *v) * rad * 0.5;
+                b.quad_to(a + *v * rad * 0.5, m);
+                b.quad_to(z + *u * rad * 0.5, z);
+            }
+        }
+    }
+    b.close_path();
+    b
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StrokeAlign {
     #[default]
@@ -841,11 +919,49 @@ pub struct TableData {
     pub border: Rgba,
     pub border_w: f64,
     pub pad: f64,
+    /// Its name (Crear tabla ▸ General).
+    #[serde(default)]
+    pub name: String,
+    /// How many rows at its top are headers (with `header` on; 0 counts as one).
+    #[serde(default)]
+    pub heads: usize,
+    /// The header rows again at the top of each part, when it continues on another page.
+    #[serde(default)]
+    pub repeat_header: bool,
+    /// Kept whole on one Lienzo (never split across pages).
+    #[serde(default = "yes")]
+    pub keep_whole: bool,
+    /// Merged cells: first row and column, last row and column (inclusive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<[usize; 4]>,
+    /// What cells hold besides text: a picture or a graphic, fitted inside them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<CellObject>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A picture or a graphic held by a table cell.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellObject {
+    pub row: usize,
+    pub col: usize,
+    pub content: CellContent,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CellContent {
+    /// A picture, fitted into the cell whole.
+    Image(crate::model::Raster),
+    /// Objects (shapes, text, a chart...), fitted into the cell whole.
+    Graphic(Box<crate::model::Node>),
 }
 
 impl TableData {
     pub fn new(w: f64, h: f64, rows: usize, cols: usize) -> TableData {
-        let (rows, cols) = (rows.clamp(1, 200), cols.clamp(1, 50));
+        let (rows, cols) = (rows.clamp(1, 1000), cols.clamp(1, 50));
         let mut cells = vec![String::new(); rows * cols];
         for c in 0..cols {
             cells[c] = format!("Columna {}", c + 1);
@@ -871,7 +987,143 @@ impl TableData {
             border: Rgba::hex(0xBDB3D6),
             border_w: 0.75,
             pad: 4.0,
+            name: String::new(),
+            heads: 1,
+            repeat_header: true,
+            keep_whole: true,
+            merges: vec![],
+            objects: vec![],
         }
+    }
+    /// How many rows are headers.
+    pub fn header_count(&self) -> usize {
+        if self.header {
+            self.heads.max(1).min(self.rows)
+        } else {
+            0
+        }
+    }
+    pub fn is_header(&self, r: usize) -> bool {
+        r < self.header_count()
+    }
+    /// The merged cells a cell belongs to.
+    pub fn merge_of(&self, r: usize, c: usize) -> Option<[usize; 4]> {
+        self.merges.iter().copied().find(|m| r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3])
+    }
+    /// Inside merged cells and not their first (its text and lines are the first's).
+    pub fn covered(&self, r: usize, c: usize) -> bool {
+        self.merge_of(r, c).is_some_and(|m| (m[0], m[1]) != (r, c))
+    }
+    /// The first cell of the merged cells it's in (or itself).
+    pub fn anchor(&self, r: usize, c: usize) -> (usize, usize) {
+        self.merge_of(r, c).map(|m| (m[0], m[1])).unwrap_or((r, c))
+    }
+    /// A cell's box, all its merged cells together.
+    pub fn span_rect(&self, r: usize, c: usize) -> Rect {
+        match self.merge_of(r, c) {
+            Some(m) => Rect::new(self.col_x(m[1]), self.row_y(m[0]), self.col_x(m[3] + 1), self.row_y(m[2] + 1)),
+            None => self.cell_rect(r, c),
+        }
+    }
+    /// Merges the cells from (r0, c0) to (r1, c1): one cell with their texts together in the
+    /// first (merged cells they touch join in).
+    pub fn merge(&mut self, r0: usize, c0: usize, r1: usize, c1: usize) {
+        let (mut a, mut b, mut c, mut d) = (r0.min(r1), c0.min(c1), r0.max(r1).min(self.rows - 1), c0.max(c1).min(self.cols - 1));
+        // Grow to take in whole merges it overlaps.
+        loop {
+            let mut grown = false;
+            for m in &self.merges {
+                let overlaps = m[0] <= c && m[2] >= a && m[1] <= d && m[3] >= b;
+                if overlaps && (m[0] < a || m[1] < b || m[2] > c || m[3] > d) {
+                    a = a.min(m[0]);
+                    b = b.min(m[1]);
+                    c = c.max(m[2]);
+                    d = d.max(m[3]);
+                    grown = true;
+                }
+            }
+            if !grown {
+                break;
+            }
+        }
+        if a == c && b == d {
+            return;
+        }
+        self.merges.retain(|m| !(m[0] >= a && m[2] <= c && m[1] >= b && m[3] <= d));
+        let mut texts = vec![];
+        for r in a..=c {
+            for k in b..=d {
+                let t = self.cell(r, k).trim().to_string();
+                if !t.is_empty() {
+                    texts.push(t);
+                }
+                if (r, k) != (a, b) {
+                    self.set_cell(r, k, "");
+                }
+            }
+        }
+        self.set_cell(a, b, &texts.join(" "));
+        self.objects.retain(|o| !(o.row >= a && o.row <= c && o.col >= b && o.col <= d) || (o.row, o.col) == (a, b));
+        self.merges.push([a, b, c, d]);
+    }
+    /// Splits the merged cells a cell is in back into cells; false when it wasn't merged.
+    pub fn unmerge(&mut self, r: usize, c: usize) -> bool {
+        let n = self.merges.len();
+        self.merges.retain(|m| !(r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3]));
+        self.merges.len() != n
+    }
+    pub fn object_at(&self, r: usize, c: usize) -> Option<&CellObject> {
+        self.objects.iter().find(|o| o.row == r && o.col == c)
+    }
+    /// Gives a cell a picture or a graphic (None takes it away).
+    pub fn set_object(&mut self, r: usize, c: usize, content: Option<CellContent>) {
+        self.objects.retain(|o| !(o.row == r && o.col == c));
+        if let Some(content) = content {
+            self.objects.push(CellObject { row: r, col: c, content });
+        }
+    }
+    /// What a cell shows: its text, or what its formula computes.
+    pub fn display(&self, r: usize, c: usize) -> String {
+        crate::formulas::display(self, r, c)
+    }
+    /// Row heights and column widths in points.
+    pub fn row_heights(&self) -> Vec<f64> {
+        self.row_h.iter().map(|f| f * self.h).collect()
+    }
+    pub fn col_widths(&self) -> Vec<f64> {
+        self.col_w.iter().map(|f| f * self.w).collect()
+    }
+    /// New row heights (points): the table grows or shrinks to them.
+    pub fn set_row_heights(&mut self, hs: &[f64]) {
+        let hs: Vec<f64> = hs.iter().map(|v| v.max(2.0)).collect();
+        let total: f64 = hs.iter().sum::<f64>().max(1e-6);
+        self.h = total;
+        self.row_h = hs.iter().map(|v| v / total).collect();
+    }
+    pub fn set_col_widths(&mut self, ws: &[f64]) {
+        let ws: Vec<f64> = ws.iter().map(|v| v.max(2.0)).collect();
+        let total: f64 = ws.iter().sum::<f64>().max(1e-6);
+        self.w = total;
+        self.col_w = ws.iter().map(|v| v / total).collect();
+    }
+    /// Rows (or columns) all the same height (width), the table as tall (wide) as it was.
+    pub fn distribute_rows(&mut self, from: usize, to: usize) {
+        let mut hs = self.row_heights();
+        let (a, b) = (from.min(to), from.max(to).min(self.rows - 1));
+        let share = hs[a..=b].iter().sum::<f64>() / (b - a + 1) as f64;
+        for h in &mut hs[a..=b] {
+            *h = share;
+        }
+        self.set_row_heights(&hs);
+    }
+    pub fn distribute_cols(&mut self, from: usize, to: usize) {
+        let mut ws = self.col_widths();
+        let (a, b) = (from.min(to), from.max(to).min(self.cols - 1));
+        let share = ws[a..=b].iter().sum::<f64>() / (b - a + 1) as f64;
+        for w in &mut ws[a..=b] {
+            *w = share;
+        }
+        self.set_col_widths(&ws);
     }
     pub fn cell(&self, r: usize, c: usize) -> &str {
         self.cells.get(r * self.cols + c).map(|s| s.as_str()).unwrap_or("")
@@ -899,58 +1151,123 @@ impl TableData {
         let r = (0..self.rows).find(|&r| p.y <= self.row_y(r + 1)).unwrap_or(self.rows - 1);
         Some((r, c))
     }
-    fn even(v: &mut Vec<f64>, n: usize) {
-        *v = vec![1.0 / n as f64; n];
-    }
     pub fn insert_row(&mut self, at: usize) {
         let at = at.min(self.rows);
-        for c in (0..self.cols).rev() {
+        for m in &mut self.merges {
+            if m[0] >= at {
+                m[0] += 1;
+                m[2] += 1;
+            } else if m[2] >= at {
+                m[2] += 1;
+            }
+        }
+        for o in &mut self.objects {
+            if o.row >= at {
+                o.row += 1;
+            }
+        }
+        // The new row as tall as the one it goes in front of (or the last); the table grows.
+        let mut hs = self.row_heights();
+        let h = hs.get(at).or(hs.last()).copied().unwrap_or(20.0);
+        for _ in 0..self.cols {
             self.cells.insert(at * self.cols, String::new());
-            let _ = c;
         }
         self.rows += 1;
-        Self::even(&mut self.row_h, self.rows);
+        hs.insert(at, h);
+        self.set_row_heights(&hs);
+        self.shift_formulas(true, at, 1);
+    }
+    /// Every formula's references after rows or columns were inserted or deleted.
+    fn shift_formulas(&mut self, rows: bool, at: usize, delta: i32) {
+        for cell in &mut self.cells {
+            if cell.starts_with('=') {
+                *cell = crate::formulas::shift_refs(cell, rows, at, delta);
+            }
+        }
     }
     pub fn delete_row(&mut self, at: usize) {
         if self.rows <= 1 || at >= self.rows {
             return;
         }
+        for m in &mut self.merges {
+            if m[0] > at {
+                m[0] -= 1;
+                m[2] -= 1;
+            } else if m[2] >= at && m[2] > m[0] {
+                m[2] -= 1;
+            } else if m[0] == at && m[2] == at {
+                m[0] = usize::MAX;
+            }
+        }
+        self.merges.retain(|m| m[0] != usize::MAX && !(m[0] == m[2] && m[1] == m[3]));
+        self.objects.retain(|o| o.row != at);
+        for o in &mut self.objects {
+            if o.row > at {
+                o.row -= 1;
+            }
+        }
+        let mut hs = self.row_heights();
+        hs.remove(at);
         self.cells.drain(at * self.cols..(at + 1) * self.cols);
         self.rows -= 1;
-        Self::even(&mut self.row_h, self.rows);
+        self.set_row_heights(&hs);
+        self.shift_formulas(true, at, -1);
     }
     pub fn insert_col(&mut self, at: usize) {
         let at = at.min(self.cols);
+        for m in &mut self.merges {
+            if m[1] >= at {
+                m[1] += 1;
+                m[3] += 1;
+            } else if m[3] >= at {
+                m[3] += 1;
+            }
+        }
+        for o in &mut self.objects {
+            if o.col >= at {
+                o.col += 1;
+            }
+        }
+        // The new column as wide as the one it goes in front of (or the last); the table grows.
+        let mut ws = self.col_widths();
+        let w = ws.get(at).or(ws.last()).copied().unwrap_or(60.0);
         for r in (0..self.rows).rev() {
             self.cells.insert(r * self.cols + at, String::new());
         }
         self.cols += 1;
-        Self::even(&mut self.col_w, self.cols);
+        ws.insert(at, w);
+        self.set_col_widths(&ws);
+        self.shift_formulas(false, at, 1);
     }
     pub fn delete_col(&mut self, at: usize) {
         if self.cols <= 1 || at >= self.cols {
             return;
         }
+        for m in &mut self.merges {
+            if m[1] > at {
+                m[1] -= 1;
+                m[3] -= 1;
+            } else if m[3] >= at && m[3] > m[1] {
+                m[3] -= 1;
+            } else if m[1] == at && m[3] == at {
+                m[1] = usize::MAX;
+            }
+        }
+        self.merges.retain(|m| m[1] != usize::MAX && !(m[0] == m[2] && m[1] == m[3]));
+        self.objects.retain(|o| o.col != at);
+        for o in &mut self.objects {
+            if o.col > at {
+                o.col -= 1;
+            }
+        }
+        let mut ws = self.col_widths();
+        ws.remove(at);
         for r in (0..self.rows).rev() {
             self.cells.remove(r * self.cols + at);
         }
         self.cols -= 1;
-        Self::even(&mut self.col_w, self.cols);
-    }
-    /// Sets the size to `rows` × `cols`, keeping what fits.
-    pub fn resize_grid(&mut self, rows: usize, cols: usize) {
-        while self.rows < rows {
-            self.insert_row(self.rows);
-        }
-        while self.rows > rows.max(1) {
-            self.delete_row(self.rows - 1);
-        }
-        while self.cols < cols {
-            self.insert_col(self.cols);
-        }
-        while self.cols > cols.max(1) {
-            self.delete_col(self.cols - 1);
-        }
+        self.set_col_widths(&ws);
+        self.shift_formulas(false, at, -1);
     }
 }
 

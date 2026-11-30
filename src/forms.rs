@@ -302,6 +302,18 @@ impl App {
         use crate::theme::pslider;
         match tool {
             Tool::Rect | Tool::Rect3 => {
+                // How the corners are cut, for new rectangles and the chosen ones.
+                ui.label(egui::RichText::new("Tipo de esquina").size(11.5).color(pal.muted));
+                if let Some(k) = crate::palettes::corner_picker(ui, &pal, Some(self.shape_opts.corner)) {
+                    self.shape_opts.corner = k;
+                    self.live_edit("Tipo de esquina", |t| {
+                        for id in &ids {
+                            if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { ck, .. }, .. }), .. }) = t.doc.get_mut(*id) {
+                                *ck = (k != crate::model::CornerKind::Rounded).then_some([k; 4]);
+                            }
+                        }
+                    });
+                }
                 let mut r = self.shape_opts.radius;
                 if pslider(ui, "Esquinas redondeadas", &mut r, 0.0..=200.0, " pt", 1, false).changed() {
                     self.shape_opts.radius = r;

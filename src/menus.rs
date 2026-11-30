@@ -261,6 +261,8 @@ pub enum Action {
     /// Adds a ready-made object in the middle of the view, selected (Pixelmator's Insert).
     Insert(crate::topbar::InsertKind),
     SetPersona(Persona),
+    /// «Crear tabla»: its dialog (General, Opciones, Estilos).
+    CreateTable,
     /// Shows or hides a studio in the toolbar (the modes bar).
     ToggleMode(Persona),
     ManageModes,
@@ -615,10 +617,10 @@ impl App {
                     S(),
                     a("Contornear trazo", A::ExpandStroke, None),
                     sub("Trazados", vec![a("Crear trazado compuesto", A::CompoundPath, Some("Cmd+8")), a("Liberar trazado compuesto", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
-                    sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Soltar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
+                    sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Liberar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
                     // Live copies (Illustrator's Object ▸ Repeat, Affinity's power duplicate).
                     sub(
-                        "Repetición avanzada",
+                        "Matriz de repetición",
                         vec![
                             a("Radial", A::Repeat(Some(crate::model::RepeatKind::Radial)), None),
                             a("Cuadrícula", A::Repeat(Some(crate::model::RepeatKind::Grid)), None),
@@ -718,7 +720,7 @@ impl App {
                     S(),
                     sub("Modo", {
                         let shown = st.visible_modes();
-                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6"][i.min(5)]), self.persona == *p)).collect();
+                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7"][i.min(6)]), self.persona == *p)).collect();
                         v.push(S());
                         v.push(sub("Mostrar en la barra", Persona::ALL.iter().map(|p| ck(p.name(), A::ToggleMode(*p), None, shown.contains(p))).collect()));
                         v.push(a("Modos…", A::ManageModes, None));

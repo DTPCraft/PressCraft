@@ -54,7 +54,8 @@ pub enum Tool {
     /// Rectangle and ellipse by three points: a base at any angle, then the height.
     Rect3,
     Ellipse3,
-    Table,
+    /// Tabla's cells: chooses them (a drag, several) and types into them (a double click).
+    Cell,
     /// A calligraphic line (pen with a nib).
     Calligraphic,
     /// Mesh fill: a grid of colours on the object.
@@ -135,7 +136,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Sponge => i("Esponja", "sponge", 'O'),
         Tool::Rect3 => i("Rectángulo de 3 puntos", "rect-3pt", 'M'),
         Tool::Ellipse3 => i("Elipse de 3 puntos", "ellipse-3pt", 'L'),
-        Tool::Table => i("Tabla", "table", 'J'),
+        Tool::Cell => i("Celdas", "table-cells", 'J'),
         Tool::Calligraphic => i("Línea caligráfica", "calligraphy", 'B'),
         Tool::Mesh => i("Relleno de malla", "mesh", ' '),
         Tool::Outline => i("Trazado", "outline-pen", 'Q'),
@@ -175,10 +176,10 @@ pub struct Group {
 // One tool selects and edits, as FreeHand's pointer: a click picks an object (its box, handles
 // and centre point), a double click edits its nodes (Tool::Node, which has no button).
 const MOVE: Group = Group { name: "Selección", tools: &[Tool::Move] };
-// 2 — Frames, artistic text, tables.
+// 2 — Frames and artistic text (tables have their own mode, Tabla).
 const FRAMES: Group = Group { name: "Marcos de imagen", tools: &[Tool::RectFrame, Tool::EllipseFrame] };
 const ART_TEXT: Group = Group { name: "Texto", tools: &[Tool::ArtText] };
-const TABLE: Group = Group { name: "Tabla", tools: &[Tool::Table] };
+const CELLS: Group = Group { name: "Celdas", tools: &[Tool::Cell] };
 // 3 — Shapes and lines: «Formas y figuras» (FORMS, by collection), drawing, artistic lines and
 // connectors.
 const DRAW: Group = Group { name: "Dibujo", tools: &[Tool::Pen, Tool::Pencil, Tool::Line] };
@@ -298,10 +299,10 @@ pub fn collection_of(t: Tool) -> Option<usize> {
 }
 
 /// The sections of the tools bar, by what they do (each studio shows the ones it uses).
-pub const SECTIONS: [&str; 9] = ["Selección", "Marcos, texto y tablas", "Formas y líneas", "Relleno y trazado", "Efectos", "Página", "Píxeles", "Vista", "Colores"];
+pub const SECTIONS: [&str; 9] = ["Selección", "Marcos y texto", "Formas y líneas", "Relleno y trazado", "Efectos", "Página", "Píxeles", "Vista", "Colores"];
 
 /// The tool buttons each studio shows, section by section (None separates sections). Draw, Form
-/// and Pixel share the same tools in the same places (selection; text, frames and tables; shapes
+/// and Pixel share the same tools in the same places (selection; text and frames; shapes
 /// and lines; fill and outline; effects; page and cutting; view); Pixel adds its own (pixel
 /// selections, brushes, cloning, retouching, tone and the paint bucket) before the view tools.
 pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
@@ -311,7 +312,6 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
             None,
             Some(if frames_first { &FRAMES } else { &ART_TEXT }),
             Some(if frames_first { &ART_TEXT } else { &FRAMES }),
-            Some(&TABLE),
             None,
             Some(&*FORMS),
             Some(&DRAW),
@@ -335,8 +335,10 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
         // Graph: the selection (whole diagrams, as in Draw), the diagram and link tools, text for
         // notes beside them, and the view.
         Persona::Graph => vec![Some(&MOVE), None, Some(&DIAGRAM), Some(&LINK), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
-        // Chart: the selection, the chart tool, text and tables for notes beside them, the view.
-        Persona::Chart => vec![Some(&MOVE), None, Some(&CHART), None, Some(&ART_TEXT), Some(&TABLE), None, Some(&HAND), Some(&ZOOM)],
+        // Chart: the selection, the chart tool, text for notes beside them, the view.
+        Persona::Chart => vec![Some(&MOVE), None, Some(&CHART), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
+        // Tabla: the selection (whole tables), the cells, text for notes beside them, the view.
+        Persona::Table => vec![Some(&MOVE), None, Some(&CELLS), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
     }
 }
 
@@ -379,7 +381,7 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Blur | Tool::Sharpen | Tool::Smudge => "Pinta sobre los píxeles para desenfocar, enfocar o arrastrar el color.",
         Tool::Dodge | Tool::Burn | Tool::Sponge => "Pinta para aclarar, oscurecer o quitar saturación.",
         Tool::Rect3 | Tool::Ellipse3 => "Arrastra la base (en cualquier ángulo), suelta y mueve el puntero para dar la altura; haz clic para terminar.",
-        Tool::Table => "Arrastra para crear una tabla. Con la tabla elegida, haz doble clic en una celda para escribir en ella desde la paleta.",
+        Tool::Cell => "Clic: elige una celda. Arrastrar o ⇧clic: elige varias. Doble clic: escribe en ella (Retorno: la de abajo; Tab: la siguiente; Esc: termina).",
         Tool::Calligraphic => "Arrastra para trazar una línea caligráfica: el grosor cambia con la dirección, como una plumilla.",
         Tool::Mesh => "Haz clic en un objeto para darle un relleno de malla; luego elige un nodo y su color en la paleta.",
         Tool::Outline => "Clic en un objeto para darle el trazado de la paleta. Con grosor variable, sus puntos aparecen en la línea elegida: arrástralos a lo largo o hacia fuera; ⌥ clic en la línea añade uno y doble clic lo quita.",
@@ -428,17 +430,17 @@ pub struct ShapeOpts {
     /// The setting of each of the Shape tool's other shapes (by `ShapeKind::idx`).
     pub preset: [f64; ShapeKind::COUNT],
     /// New tables: rows and columns.
-    pub table_rows: usize,
-    pub table_cols: usize,
     /// A shape of the person's libraries chosen for «Formas y figuras» (library, shape).
     pub user: Option<(u16, u16)>,
     /// New charts: their kind.
     pub chart: crate::chart::ChartKind,
+    /// New rectangles: how their corners are cut.
+    pub corner: CornerKind,
 }
 
 impl Default for ShapeOpts {
     fn default() -> Self {
-        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), table_rows: 4, table_cols: 3, user: None, chart: crate::chart::ChartKind::Column }
+        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), user: None, chart: crate::chart::ChartKind::Column, corner: CornerKind::Rounded }
     }
 }
 
@@ -508,6 +510,12 @@ pub enum Drag {
     Guide { page: usize, vertical: bool, pos: f64, all: bool },
     /// A width point of a variable-width line dragged on the canvas (the Outline tool).
     Width { node: u64, idx: usize },
+    /// The handle of a line's whole width (any kind of stroke): where it sits on the line, the
+    /// line's normal there, the share of the width the line has there and how its units are
+    /// scaled on the page.
+    StrokeWidth { node: u64, page: usize, center: Point, normal: kurbo::Vec2, local: f64, scale: f64 },
+    /// Tabla: choosing cells by dragging over them.
+    CellRange { table: u64, page: usize },
     /// The selection's centre point being moved.
     Pivot { page: usize },
     /// A box drawn with the Node tool: the nodes inside it are chosen (added to those chosen
@@ -679,7 +687,7 @@ pub fn has_shape_handles(g: &Geom) -> bool {
 pub fn drag_shape_handle(geom: &mut Geom, handle: ShapeHandle, start: Point, p: Point, corners: &[usize], xf: &mut Xf) {
     let radii = geom.rect_radii();
     match (handle, geom) {
-        (ShapeHandle::Corner(i), Geom::Rect { w, h, r, rc }) => {
+        (ShapeHandle::Corner(i), Geom::Rect { w, h, r, rc, .. }) => {
             let dirs = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
             let (dx, dy) = dirs[i % 4];
             let most = (w.abs() / 2.0).min(h.abs() / 2.0);
@@ -804,14 +812,15 @@ fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
                 return crate::graph::hits(d, lp, ltol) || (!s.fill.is_none() && d.bounds().contains(lp));
             }
             let bez = s.geom.to_bez();
-            let bb = s.local_bounds().inflate(ltol + s.stroke.width, ltol + s.stroke.width);
+            let sw = if s.stroke.lines.is_empty() { s.stroke.width } else { 2.0 * s.stroke.band_width() };
+            let bb = s.local_bounds().inflate(ltol + sw, ltol + sw);
             if !bb.contains(lp) {
                 return false;
             }
             if (!s.fill.is_none() || s.frame || !n.children.is_empty()) && bez.contains(lp) {
                 return true;
             }
-            let reach = ltol + if s.stroke.visible() { s.stroke.width / 2.0 } else { 0.0 };
+            let reach = ltol + if s.stroke.visible() { sw / 2.0 } else { 0.0 };
             let near = bez.segments().any(|seg| seg.nearest(lp, 0.1).distance_sq <= reach * reach);
             near
         }
@@ -1414,7 +1423,7 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
     let (w, h) = (r.width().max(1.0), r.height().max(1.0));
     let mk = |geom: Geom, name: &str, fill: Paint, stroke: StrokeStyle, frame: bool| Node::new(id, name, Kind::Shape(ShapeData { geom, fill, stroke, xf: Xf::translate(r.x0, r.y0), frame }));
     match tool {
-        Tool::Rect => mk(Geom::Rect { w, h, r: o.radius, rc: None }, "Rectángulo", fill.clone(), stroke.clone(), false),
+        Tool::Rect => mk(Geom::Rect { w, h, r: o.radius, rc: None, ck: (o.corner != CornerKind::Rounded).then_some([o.corner; 4]) }, "Rectángulo", fill.clone(), stroke.clone(), false),
         Tool::Ellipse => mk(Geom::Ellipse { w, h }, "Elipse", fill.clone(), stroke.clone(), false),
         Tool::Polygon => mk(Geom::Polygon { w, h, sides: o.sides, star: false, inner: o.inner, round: 0.0, twist: 0.0 }, "Polígono", fill.clone(), stroke.clone(), false),
         Tool::Star => mk(Geom::Polygon { w, h, sides: o.star_points, star: true, inner: o.inner, round: 0.0, twist: 0.0 }, "Estrella", fill.clone(), stroke.clone(), false),
@@ -1432,12 +1441,8 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
             let st = if stroke.visible() { stroke.clone() } else { StrokeStyle::solid(Rgba::BLACK, 1.0) };
             Node::new(id, "Línea", Kind::Shape(ShapeData { geom: Geom::Path(VPath { subs: vec![SubPath { nodes: vec![PNode::corner(r.x0, r.y0), PNode::corner(r.x1, r.y1)], closed: false }] }), fill: Paint::None, stroke: st, xf: Xf::default(), frame: false }))
         }
-        Tool::RectFrame => mk(Geom::Rect { w, h, r: 0.0, rc: None }, "Marco de imagen", Paint::None, StrokeStyle::default(), true),
+        Tool::RectFrame => mk(Geom::Rect { w, h, r: 0.0, rc: None, ck: None }, "Marco de imagen", Paint::None, StrokeStyle::default(), true),
         Tool::EllipseFrame => mk(Geom::Ellipse { w, h }, "Marco elíptico", Paint::None, StrokeStyle::default(), true),
-        Tool::Table => {
-            let (rows, cols) = (o.table_rows.max(1), o.table_cols.max(1));
-            mk(Geom::Table(Box::new(TableData::new(w, h, rows, cols))), "Tabla", Paint::None, StrokeStyle::default(), false)
-        }
         Tool::Chart => {
             let mut c = crate::chart::Chart::new(o.chart);
             c.w = w;
@@ -1450,7 +1455,7 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
             doc.stories.push(Story { id: sid, paras: vec![Para::new("", &style.name, style.char.clone(), style.para.clone())], frames: vec![id] });
             Node::new(id, "Marco de texto", Kind::Text(TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(r.x0, r.y0), story: sid, columns: 1, gutter: 12.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() }))
         }
-        _ => mk(Geom::Rect { w, h, r: 0.0, rc: None }, "Rectángulo", fill.clone(), stroke.clone(), false),
+        _ => mk(Geom::Rect { w, h, r: 0.0, rc: None, ck: None }, "Rectángulo", fill.clone(), stroke.clone(), false),
     }
 }
 

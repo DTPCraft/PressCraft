@@ -24,7 +24,7 @@ impl App {
                     }
                 });
                 let mut o = n.opacity * 100.0;
-                let r = ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"));
+                let r = crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")));
                 if b != n.blend || r.changed() {
                     let id = n.id;
                     self.live_edit("Capa", |t| {
@@ -277,7 +277,7 @@ impl App {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, &mut s.color);
                             let mut o = s.opacity * 100.0;
-                            if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                            if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                                 s.opacity = o / 100.0;
                             }
                         });
@@ -349,7 +349,7 @@ impl App {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, &mut s.color);
                             let mut o = s.opacity * 100.0;
-                            if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                            if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                                 s.opacity = o / 100.0;
                             }
                         });
@@ -368,7 +368,7 @@ impl App {
                     if let Some((c, w)) = &mut fx.outline {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, c);
-                            ui.add(egui::DragValue::new(w).range(0.5..=50.0).suffix(" pt"));
+                            crate::theme::num_field!(ui, w, 0.5..=50.0, ui.add(egui::DragValue::new(w).range(0.5..=50.0).suffix(" pt")));
                         });
                     }
                 }
@@ -424,6 +424,40 @@ impl App {
         if changed {
             self.set_box_fields(was, [x, y, w, h]);
         }
+        // The reference point (InDesign's proxy, in Pixelmator's look): the corner, side or
+        // centre the fields measure from and that turning, flipping and scaling go round.
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if let Some(k) = ref_proxy(ui, &pal, self.settings.xf_ref) {
+                self.settings.xf_ref = k;
+                self.settings.save();
+                let uv = self.settings.ref_uv();
+                for d in &mut self.docs {
+                    d.ref_uv = uv;
+                    // A centre point moved by hand gives way to the one chosen here.
+                    d.pivot = None;
+                }
+            }
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Punto de referencia").size(11.5).color(pal.muted));
+                ui.label(RichText::new(REF_NAMES[self.settings.xf_ref.min(8) as usize]).size(12.0).color(pal.ink));
+                let mut each = self.settings.xf_each;
+                let w = ui.available_width().min(170.0);
+                if crate::theme::segmented(ui, &pal, &mut each, &[(false, "Selección"), (true, "Cada objeto")], w) {
+                    self.settings.xf_each = each;
+                    self.settings.save();
+                }
+            });
+        });
+        small_label(
+            ui,
+            &pal,
+            if self.settings.xf_each {
+                "Cada objeto gira, se voltea y cambia de tamaño desde su propio punto."
+            } else {
+                "La selección gira, se voltea y cambia de tamaño desde este punto."
+            },
+        );
         // Rotation of a single object (from its transform).
         let rot = self.tab().and_then(|t| if t.sel.len() == 1 { t.first_selected().and_then(|n| n.xf()) } else { None }).map(|a| {
             let c = a.as_coeffs();
@@ -433,7 +467,7 @@ impl App {
             let mut r = r0;
             ui.horizontal(|ui| {
                 ui.label("Rotación");
-                if ui.add(egui::DragValue::new(&mut r).range(-360.0..=360.0).speed(0.5).suffix("°")).changed() {
+                if crate::theme::num_field!(ui, &mut r, -360.0..=360.0, ui.add(egui::DragValue::new(&mut r).range(-360.0..=360.0).speed(0.5).suffix("°"))).changed() {
                     let d = (r - r0).to_radians();
                     self.transform_selection("Rotar", &move |c| kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(d) * kurbo::Affine::translate(-c.to_vec2()));
                 }
@@ -447,6 +481,8 @@ impl App {
                 }
             }
         });
+        // Copies that each add the same change (Duplicación avanzada).
+        self.duplicate_section(ui);
         // Live copies of the object: radial, grid, mirror or linear.
         self.repeat_section(ui);
     }
@@ -737,7 +773,7 @@ impl App {
             });
         }
         let mut size = cf.size;
-        if ui.add(egui::DragValue::new(&mut size).range(1.0..=1296.0).speed(0.2).suffix(" pt")).changed() {
+        if crate::theme::num_field!(ui, &mut size, 1.0..=1296.0, ui.add(egui::DragValue::new(&mut size).range(1.0..=1296.0).speed(0.2).suffix(" pt"))).changed() {
             self.format_text("Tamaño", &move |f| f.size = size);
         }
         let mut col = cf.color;
@@ -971,7 +1007,7 @@ impl App {
         crate::theme::segmented(ui, &pal, &mut m, &[(WrapMode::None, "Ninguno"), (WrapMode::Box, "Cuadro"), (WrapMode::Jump, "Saltar")], ui.available_width());
         ui.horizontal(|ui| {
             ui.label("Desplazamiento");
-            ui.add(egui::DragValue::new(&mut o).range(0.0..=200.0).suffix(" pt"));
+            crate::theme::num_field!(ui, &mut o, 0.0..=200.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=200.0).suffix(" pt")));
         });
         if m != mode || o != off {
             self.live_edit("Ajuste de texto", |t| {
@@ -1043,4 +1079,38 @@ impl App {
             }
         }
     }
+}
+
+/// The names of Transformar's reference points, across and down.
+pub const REF_NAMES: [&str; 9] = ["Arriba a la izquierda", "Arriba al centro", "Arriba a la derecha", "Centro a la izquierda", "Centro", "Centro a la derecha", "Abajo a la izquierda", "Abajo al centro", "Abajo a la derecha"];
+
+/// The reference point picker: a box with its corners, the middles of its sides and its centre
+/// (InDesign's proxy, drawn as Pixelmator's controls); the chosen one filled. Returns a new one.
+pub fn ref_proxy(ui: &mut egui::Ui, pal: &crate::theme::Pal, current: u8) -> Option<u8> {
+    let size = 56.0;
+    let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, 8.0, pal.field);
+    let inner = r.shrink(11.0);
+    p.rect_stroke(inner, 2.0, egui::Stroke::new(1.0, pal.line), egui::StrokeKind::Middle);
+    p.line_segment([egui::pos2(inner.center().x, inner.top()), egui::pos2(inner.center().x, inner.bottom())], egui::Stroke::new(0.6, pal.line));
+    p.line_segment([egui::pos2(inner.left(), inner.center().y), egui::pos2(inner.right(), inner.center().y)], egui::Stroke::new(0.6, pal.line));
+    let at = |k: u8| egui::pos2(inner.left() + (k % 3) as f32 * inner.width() / 2.0, inner.top() + (k / 3) as f32 * inner.height() / 2.0);
+    let hover = resp.hover_pos();
+    let mut picked = None;
+    for k in 0..9u8 {
+        let c = at(k);
+        let hot = hover.is_some_and(|h| h.distance(c) <= 8.0);
+        if k == current {
+            p.circle_filled(c, 5.0, pal.accent);
+            p.circle_filled(c, 1.8, egui::Color32::WHITE);
+        } else {
+            p.circle(c, if hot { 4.5 } else { 3.5 }, pal.card, egui::Stroke::new(1.2, if hot { pal.accent } else { pal.muted }));
+        }
+        if resp.clicked() && hover.is_some_and(|h| h.distance(c) <= 9.0) {
+            picked = Some(k);
+        }
+    }
+    resp.on_hover_text("Elige desde qué esquina, lado o centro se miden la posición y el tamaño, y alrededor de qué punto se gira y se voltea");
+    picked.filter(|k| *k != current)
 }

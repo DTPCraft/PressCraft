@@ -63,7 +63,7 @@ barra (⌃5), con las herramientas Selección, Diagrama, Enlace, Texto, Mano y Z
 ## Chart — gráficos de datos (hecho)
 
 Referencias: Numbers, Keynote, Excel, LibreOffice Calc y OnlyOffice. Motor propio (src/chart.rs)
-y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Tabla, Mano y Zoom.
+y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Mano y Zoom.
 
 - Dieciséis tipos: columnas, barras, líneas, áreas, circular, anillo, dispersión, burbujas,
   radial, mixto (columnas, líneas y áreas con segundo eje), cascada, embudo, histograma (con
@@ -87,6 +87,53 @@ y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Tab
 - Compatibles con los demás modos: cada gráfico es un objeto (su relleno y trazo son su fondo y
   borde) que se mueve, escala, imprime y exporta (SVG con texto real); «Convertir en objetos» lo
   deja como formas, líneas y marcos de texto editables en Draw, Form y Pixel.
+
+## Tabla — tablas (hecho)
+
+Referencias: InDesign, Pages, Numbers, Affinity Publisher y CorelDRAW. Sustituye a la antigua
+herramienta Tabla (su código se quitó). Modo en la barra (⌃7) con Selección, Celdas, Texto, Mano y
+Zoom; sus documentos nuevos son de Form (src/tablemode.rs, src/formulas.rs).
+
+- «Crear tabla…» (paleta o Insertar ▸ Tabla…): General (nombre, columnas, filas), Opciones (filas
+  de cabecera y cuántas, repetirlas, no dividir la tabla en varios Lienzos; si se divide, sigue en
+  las páginas siguientes) y Estilos (ocho predefinidos).
+- Paleta: eliminar tabla; insertar filas arriba o abajo y columnas a la izquierda o a la derecha
+  (tantas como celdas elegidas); eliminar filas y columnas; combinar y dividir celdas; Tamaño con
+  altura, altura óptima y filas iguales, y ancho, ancho óptimo y columnas iguales; opciones y
+  estilo (colores de cabecera, filas alternas, fondo, líneas, margen interno).
+- Celdas: un clic elige una, arrastrar o ⇧clic elige varias; doble clic escribe en ella sobre el
+  Lienzo (Retorno baja, Tab avanza). Cada celda guarda texto, una fórmula, una imagen o un
+  gráfico (lo copiado, o un gráfico de datos).
+- Fórmulas como en Numbers y Excel en español: =A1+B2, rangos, SUMA, PROMEDIO, MIN, MAX, CONTAR,
+  CONTARA, PRODUCTO, REDONDEAR, ABS, RAIZ, POTENCIA, ENTERO, RESIDUO, PI, SI, Y, O, CONCATENAR;
+  errores #REF!, #DIV/0!, #NOMBRE?, #VALOR!, #CICLO!; las referencias siguen a sus celdas al
+  insertar o borrar filas y columnas.
+
+## Hecho el 29 de noviembre de 2026 (además de Tabla)
+
+- Transformar: punto de referencia gráfico (esquinas, lados y centro) y transformar la selección
+  entera o cada objeto desde su propio punto.
+- Duplicación avanzada: cada copia suma la misma transformación (mover, girar, escalar, inclinar,
+  reflejar), en el Lienzo (⌘J repite lo último hecho a la copia) o desde Transformar.
+- «Matriz de repetición» (antes Repetición avanzada): su punto de referencia se ajusta a guías,
+  objetos y nodos; escala por copia en radial, cuadrícula y simetría.
+- Grosor del trazado en el Lienzo con un tirador, para todos los trazados (borde rugoso,
+  motivos, caligrafía, grosor variable, pinceles); los «+» del grosor variable, apartados de la
+  línea.
+- Trazados de hasta tres líneas (color, grosor, guiones y separación de cada una), dentro, en el
+  centro o fuera.
+- Esquinas de rectángulo: ninguna, redondeada, festoneada, biselada, inserción y elegante.
+- Texto artístico y de párrafo con todos los rellenos y trazados en sus letras.
+- Cajas de texto enlazadas: se ve la línea de una a la siguiente al elegirlas.
+- Color y Muestras en una paleta (secciones Color y Muestras); «+» junto al Hex añade el color a
+  Muestras; las muestras que usa la selección llevan una marca; la misma paleta (al lado del
+  objeto) para los pasos de un degradado, que se añaden con un «+» junto a su línea.
+- Máscara de recorte ▸ Crear y Liberar en el menú contextual.
+- Graph y Chart: sus objetos y los demás se eligen y modifican en su propio modo; sin halo azul
+  alrededor de las formas, solo sus tiradores.
+- Casillas de números con flechas ▲▼ al pasar el puntero (⇧ ×10, ⌥ ÷10, se mantienen pulsadas).
+- Nada se sale de su paleta ni de su ventana: la comprobación PRESSCRAFT_TEST=overflow recorre
+  todos los modos, herramientas, paletas y ventanas y lista lo que no cabe.
 
 ## Pack — embalajes y cajas (próximo)
 

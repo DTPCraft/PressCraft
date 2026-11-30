@@ -1,4 +1,4 @@
-//! Advanced repeat (Repetición avanzada): an object drawn again in live copies — round a centre,
+//! Advanced repeat (Matriz de repetición): an object drawn again in live copies — round a centre,
 //! in a grid, mirrored across an axis or in a line — as Illustrator's Repeat, Affinity's power
 //! duplicate and Inkscape's tiled clones do. It is set up on the Lienzo, with handles on the
 //! chosen object, and in the Transformación palette; «Expandir» turns the copies into objects.
@@ -324,16 +324,22 @@ impl App {
         let pts = self.repeat_screen_points(&on);
         let Some((part, _)) = pts.iter().find(|(_, p)| p.distance(pos) <= 9.0).copied() else { return false };
         if let Some(t) = self.tab_mut() {
-            t.snapshot("Repetición avanzada");
+            t.snapshot("Matriz de repetición");
         }
         self.drag = Drag::Repeat { node: on.node, part, page: on.page, b: on.b, orig: on.rep };
         true
     }
 
     /// Dragging a handle of the repeat.
-    pub(crate) fn drag_repeat(&mut self, node: u64, part: RepeatPart, page: usize, b: kurbo::Rect, orig: &Repeat, pos: Pos2, fine: bool) {
-        let p = self.to_page(page, pos);
-        let r = drag_part(orig, part, b, p, fine);
+    pub(crate) fn drag_repeat(&mut self, node: u64, part: RepeatPart, page: usize, b: kurbo::Rect, orig: &Repeat, pos: Pos2, mods: egui::Modifiers) {
+        let raw = self.to_page(page, pos);
+        // The reference handles (the ring's centre, the mirror's axis, the line's last copy, the
+        // grid's gaps and far corner) snap to guides, objects and their nodes (⌘ lets go).
+        let p = match part {
+            RepeatPart::Count | RepeatPart::Sweep => raw,
+            _ => self.snapped_to_refs(page, raw, &[], mods),
+        };
+        let r = drag_part(orig, part, b, p, mods.shift);
         if let Some(t) = self.tab_mut() {
             if let Some(n) = t.doc.get_mut(node) {
                 n.repeat = Some(r);
@@ -348,7 +354,7 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        let label = if kind.is_some() { "Repetición avanzada" } else { "Quitar la repetición" };
+        let label = if kind.is_some() { "Matriz de repetición" } else { "Quitar la repetición" };
         self.edit(label, |t| {
             for id in &ids {
                 if let Some(n) = t.doc.get_mut(*id) {
@@ -366,7 +372,7 @@ impl App {
         if kind.is_some() {
             // The handles show with the selection tool.
             self.set_tool(Tool::Move);
-            self.hint = "Arrastra los controles de la repetición en el Lienzo; Transformación ▸ Repetición avanzada tiene el resto.".into();
+            self.hint = "Arrastra los controles de la repetición en el Lienzo; Transformación ▸ Matriz de repetición tiene el resto.".into();
         }
     }
 
@@ -395,7 +401,7 @@ impl App {
         });
     }
 
-    /// Transformación ▸ Repetición avanzada: the kind and every setting of the chosen objects'
+    /// Transformación ▸ Matriz de repetición: the kind and every setting of the chosen objects'
     /// repeat, «Expandir» and «Quitar».
     pub(crate) fn repeat_section(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
@@ -404,7 +410,7 @@ impl App {
         let had = first.repeat.clone();
         let b = first.repeat_box();
         ui.add_space(6.0);
-        crate::theme::section_title(ui, &pal, "Repetición avanzada");
+        crate::theme::section_title(ui, &pal, "Matriz de repetición");
         // The kind: none or one of four (Illustrator's Radial, Grid and Mirror; Affinity's linear
         // power duplicate).
         let mut k: u8 = match had.as_ref().map(|r| r.kind) {
@@ -445,35 +451,38 @@ impl App {
         let mut changed = false;
         match r.kind {
             RepeatKind::Radial => {
-                changed |= row(ui, "Copias", &mut |ui| ui.add(egui::DragValue::new(&mut r.count).range(2..=72).speed(0.1)).changed());
+                changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=72, ui.add(egui::DragValue::new(&mut r.count).range(2..=72).speed(0.1))).changed());
                 let mut radius = r.radius();
-                if row(ui, "Radio", &mut |ui| ui.add(egui::DragValue::new(&mut radius).range(1.0..=5000.0).speed(0.5).max_decimals(1).suffix(u)).changed()) {
+                if row(ui, "Radio", &mut |ui| crate::theme::num_field!(ui, &mut radius, 1.0..=5000.0, ui.add(egui::DragValue::new(&mut radius).range(1.0..=5000.0).speed(0.5).max_decimals(1).suffix(u))).changed()) {
                     let len = r.radius().max(1e-9);
                     r.center = [r.center[0] / len * radius, r.center[1] / len * radius];
                     changed = true;
                 }
-                changed |= row(ui, "Ángulo", &mut |ui| ui.add(egui::DragValue::new(&mut r.sweep).range(5.0..=360.0).speed(0.5).max_decimals(1).suffix("°")).changed());
+                changed |= row(ui, "Ángulo", &mut |ui| crate::theme::num_field!(ui, &mut r.sweep, 5.0..=360.0, ui.add(egui::DragValue::new(&mut r.sweep).range(5.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 changed |= ui.checkbox(&mut r.rotate, "Girar las copias con el círculo").changed();
             }
             RepeatKind::Grid => {
-                changed |= row(ui, "Columnas", &mut |ui| ui.add(egui::DragValue::new(&mut r.cols).range(1..=50).speed(0.1)).changed());
-                changed |= row(ui, "Filas", &mut |ui| ui.add(egui::DragValue::new(&mut r.rows).range(1..=50).speed(0.1)).changed());
+                changed |= row(ui, "Columnas", &mut |ui| crate::theme::num_field!(ui, &mut r.cols, 1..=50, ui.add(egui::DragValue::new(&mut r.cols).range(1..=50).speed(0.1))).changed());
+                changed |= row(ui, "Filas", &mut |ui| crate::theme::num_field!(ui, &mut r.rows, 1..=50, ui.add(egui::DragValue::new(&mut r.rows).range(1..=50).speed(0.1))).changed());
                 changed |= row(ui, "Separación", &mut |ui| {
-                    let a = ui.add(egui::DragValue::new(&mut r.gap[0]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("X ").suffix(u)).changed();
-                    let c = ui.add(egui::DragValue::new(&mut r.gap[1]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("Y ").suffix(u)).changed();
+                    let a = crate::theme::num_field!(ui, &mut r.gap[0], -500.0..=2000.0, ui.add(egui::DragValue::new(&mut r.gap[0]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("X ").suffix(u))).changed();
+                    let c = crate::theme::num_field!(ui, &mut r.gap[1], -500.0..=2000.0, ui.add(egui::DragValue::new(&mut r.gap[1]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("Y ").suffix(u))).changed();
                     a || c
                 });
                 let mut shift = r.shift * 100.0;
-                if row(ui, "Desplazar filas", &mut |ui| ui.add(egui::DragValue::new(&mut shift).range(-100.0..=100.0).speed(0.5).max_decimals(0).suffix(" %")).changed()) {
+                if row(ui, "Desplazar filas", &mut |ui| crate::theme::num_field!(ui, &mut shift, -100.0..=100.0, ui.add(egui::DragValue::new(&mut shift).range(-100.0..=100.0).speed(0.5).max_decimals(0).suffix(" %"))).changed()) {
                     r.shift = shift / 100.0;
                     changed = true;
                 }
+                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 changed |= ui.checkbox(&mut r.flip_cols, "Reflejar las columnas alternas").changed();
                 changed |= ui.checkbox(&mut r.flip_rows, "Reflejar las filas alternas").changed();
             }
             RepeatKind::Mirror => {
-                changed |= row(ui, "Ángulo del eje", &mut |ui| ui.add(egui::DragValue::new(&mut r.axis_angle).range(0.0..=360.0).speed(0.5).max_decimals(1).suffix("°")).changed());
-                changed |= row(ui, "Separación", &mut |ui| ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u)).changed());
+                changed |= row(ui, "Ángulo del eje", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_angle, 0.0..=360.0, ui.add(egui::DragValue::new(&mut r.axis_angle).range(0.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                changed |= row(ui, "Separación", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                changed |= row(ui, "Escala del reflejo", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 ui.horizontal(|ui| {
                     for (label, a) in [("Vertical", 90.0), ("Horizontal", 0.0)] {
                         if ui.selectable_label((r.axis_angle - a).abs() < 0.01, label).clicked() {
@@ -484,16 +493,16 @@ impl App {
                 });
             }
             RepeatKind::Linear => {
-                changed |= row(ui, "Copias", &mut |ui| ui.add(egui::DragValue::new(&mut r.count).range(2..=200).speed(0.1)).changed());
+                changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=200, ui.add(egui::DragValue::new(&mut r.count).range(2..=200).speed(0.1))).changed());
                 changed |= row(ui, "Paso", &mut |ui| {
-                    let a = ui.add(egui::DragValue::new(&mut r.step[0]).speed(0.5).max_decimals(1).prefix("X ").suffix(u)).changed();
-                    let c = ui.add(egui::DragValue::new(&mut r.step[1]).speed(0.5).max_decimals(1).prefix("Y ").suffix(u)).changed();
+                    let a = crate::theme::num_field!(ui, &mut r.step[0], ui.add(egui::DragValue::new(&mut r.step[0]).speed(0.5).max_decimals(1).prefix("X ").suffix(u))).changed();
+                    let c = crate::theme::num_field!(ui, &mut r.step[1], ui.add(egui::DragValue::new(&mut r.step[1]).speed(0.5).max_decimals(1).prefix("Y ").suffix(u))).changed();
                     a || c
                 });
-                changed |= row(ui, "Giro por copia", &mut |ui| ui.add(egui::DragValue::new(&mut r.turn).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°")).changed());
-                changed |= row(ui, "Escala por copia", &mut |ui| ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %")).changed());
+                changed |= row(ui, "Giro por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.turn, -360.0..=360.0, ui.add(egui::DragValue::new(&mut r.turn).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 let mut fade = r.fade * 100.0;
-                if row(ui, "Desvanecer", &mut |ui| ui.add(egui::DragValue::new(&mut fade).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %")).changed()) {
+                if row(ui, "Desvanecer", &mut |ui| crate::theme::num_field!(ui, &mut fade, 0.0..=100.0, ui.add(egui::DragValue::new(&mut fade).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %"))).changed()) {
                     r.fade = fade / 100.0;
                     changed = true;
                 }
@@ -502,7 +511,7 @@ impl App {
         if changed {
             let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
             let r2 = r.clone();
-            self.live_edit("Repetición avanzada", |t| {
+            self.live_edit("Matriz de repetición", |t| {
                 for id in &ids {
                     if let Some(n) = t.doc.get_mut(*id) {
                         if n.repeat.is_some() {
@@ -545,7 +554,7 @@ impl App {
         let petal = shape(tab, "Pétalo", Geom::Ellipse { w: 34.0, h: 70.0 }, 163.0, 40.0, 0xFF6B6B);
         let tile = shape(tab, "Baldosa", Geom::Polygon { w: 40.0, h: 40.0, sides: 6, star: false, inner: 0.5, round: 0.0, twist: 0.0 }, 300.0, 50.0, 0x4D96FF);
         let wing = shape(tab, "Ala", Geom::Polygon { w: 90.0, h: 70.0, sides: 3, star: false, inner: 0.5, round: 0.2, twist: 0.0 }, 70.0, 330.0, 0x6BCB77);
-        let dot = shape(tab, "Paso", Geom::Rect { w: 40.0, h: 40.0, r: 8.0, rc: None }, 300.0, 330.0, 0xFFB000);
+        let dot = shape(tab, "Paso", Geom::Rect { w: 40.0, h: 40.0, r: 8.0, rc: None, ck: None }, 300.0, 330.0, 0xFFB000);
         let set = |tab: &mut crate::app::DocTab, id: u64, f: &dyn Fn(&mut Repeat)| {
             if let Some(n) = tab.doc.get_mut(id) {
                 let mut r = Repeat::new(RepeatKind::Radial, n.repeat_box().unwrap_or_default());

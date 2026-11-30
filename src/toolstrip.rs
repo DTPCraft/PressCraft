@@ -95,7 +95,7 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Sponge => "Satura o desatura donde pintas",
         Tool::Rect3 => "Rectángulo girado: base en dos clics y alto",
         Tool::Ellipse3 => "Elipse girada: eje en dos clics y ancho",
-        Tool::Table => "Tablas de filas y columnas editables",
+        Tool::Cell => "Celdas de las tablas: elegirlas, combinarlas y escribir en ellas",
         Tool::Calligraphic => "Trazo de plumilla, grueso según el ángulo",
         Tool::Mesh => "Relleno de malla con un color por nodo",
         Tool::Outline => "Grosor, estilo, puntas y flechas del trazado",

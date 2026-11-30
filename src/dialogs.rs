@@ -86,6 +86,8 @@ pub enum Dialog {
     Filter { layer: u64, filter: Filter, orig: Raster, preview: bool },
     /// The arrowhead editor (src/arrowedit.rs).
     Arrowhead(Box<crate::arrowedit::ArrowEdit>),
+    /// «Crear tabla» (src/tablemode.rs): General, Opciones and Estilos.
+    CreateTable(crate::tablemode::TableDraft),
 }
 
 impl Dialog {
@@ -176,6 +178,7 @@ impl Dialog {
             Dialog::Adjust { adj, .. } => adj.name().into(),
             Dialog::Filter { filter, .. } => filter.name().into(),
             Dialog::Arrowhead(_) => "Editar punta de flecha".into(),
+            Dialog::CreateTable(_) => "Crear tabla".into(),
             _ => String::new(),
         }
     }

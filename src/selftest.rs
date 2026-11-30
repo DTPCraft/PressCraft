@@ -50,7 +50,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline") || t.starts_with("graphshow:") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "threads" | "gradplus" | "stepper") || t.starts_with("graphshow:") => return,
         // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
         // and drags it to the right, still held for the picture; =tabhover rests on the left
         // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
@@ -616,7 +616,7 @@ pub fn run() -> bool {
         let page = &mut d.pages[0];
         page.layers = vec![Node::new(9200, "Capa", Kind::Group)];
         page.bg = Some(Rgba::WHITE);
-        let mut n = Node::new(9201, "Pétalo", Kind::Shape(ShapeData { geom: Geom::Rect { w: 20.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::BLACK), stroke: StrokeStyle::default(), xf: Xf::translate(190.0, 20.0), frame: false }));
+        let mut n = Node::new(9201, "Pétalo", Kind::Shape(ShapeData { geom: Geom::Rect { w: 20.0, h: 40.0, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::BLACK), stroke: StrokeStyle::default(), xf: Xf::translate(190.0, 20.0), frame: false }));
         let b = n.repeat_box().unwrap_or_default();
         let c0 = b.center();
         let mut rep = Repeat::new(RepeatKind::Radial, b);
@@ -652,7 +652,7 @@ pub fn run() -> bool {
         let parts = crate::repeat::expand(&lin, &mut next);
         let expanded = parts.len() == 4 && parts.iter().all(|p| p.repeat.is_none()) && (parts[3].opacity - 0.4).abs() < 1e-4 && parts[1].id != lin.id && next > 50_000;
         check(
-            &format!("repetición avanzada: radial, cuadrícula, simetría y lineal; se dibuja, se elige en una copia, se guarda y se expande (radial {radial}, elegir {picked}, cuadrícula {grid}, simetría {mirrored}, dibujo {drawn}, guardar {saved}, expandir {expanded})"),
+            &format!("matriz de repetición: radial, cuadrícula, simetría y lineal; se dibuja, se elige en una copia, se guarda y se expande (radial {radial}, elegir {picked}, cuadrícula {grid}, simetría {mirrored}, dibujo {drawn}, guardar {saved}, expandir {expanded})"),
             radial && picked && grid && mirrored && drawn && saved && expanded,
             &mut r,
         );
@@ -664,7 +664,7 @@ pub fn run() -> bool {
         let page = &mut d.pages[0];
         page.layers = vec![Node::new(9000, "Capa", Kind::Group)];
         page.bg = Some(Rgba::WHITE);
-        let mut n = Node::new(9001, "Caja", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 60.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::rgb(0, 0, 255)), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
+        let mut n = Node::new(9001, "Caja", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 60.0, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::rgb(0, 0, 255)), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
         let b0 = n.page_bounds();
         n.appearance.push(Appearance::Fill(Paint::Solid(Rgba::rgb(0, 255, 0).with_a(0.5))));
         n.appearance.push(Appearance::Stroke(StrokeStyle::solid(Rgba::rgb(255, 0, 0), 10.0)));
@@ -736,9 +736,9 @@ pub fn run() -> bool {
         let mut sp = DocTab::new(crate::sample::sample_document(), None);
         let ink = Rgba::hex(0x00A86B);
         sp.doc.swatches.push(Swatch { name: "Verde de marca".into(), color: ink, cmyk: true, spot: true });
-        let rect = Node::new(9101, "Tinta", Kind::Shape(ShapeData { geom: Geom::Rect { w: 200.0, h: 120.0, r: 0.0, rc: None }, fill: Paint::Solid(ink), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
+        let rect = Node::new(9101, "Tinta", Kind::Shape(ShapeData { geom: Geom::Rect { w: 200.0, h: 120.0, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(ink), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
         // A clean first page: a process-blue box under the spot ink's box.
-        let blue = Node::new(9102, "Azul", Kind::Shape(ShapeData { geom: Geom::Rect { w: 400.0, h: 300.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::rgb(0, 90, 200)), stroke: StrokeStyle::default(), xf: Xf::translate(60.0, 60.0), frame: false }));
+        let blue = Node::new(9102, "Azul", Kind::Shape(ShapeData { geom: Geom::Rect { w: 400.0, h: 300.0, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::rgb(0, 90, 200)), stroke: StrokeStyle::default(), xf: Xf::translate(60.0, 60.0), frame: false }));
         let mut layer = Node::new(9100, "Capa", Kind::Group);
         layer.children = vec![blue, rect];
         sp.doc.pages[0].layers = vec![layer];
@@ -901,7 +901,7 @@ pub fn run() -> bool {
         let rect = |align: StrokeAlign| {
             let mut st = StrokeStyle::solid(Rgba::BLACK, 6.0);
             st.align = align;
-            Node::new(1, "r", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 50.0, r: 0.0, rc: None }, fill: Paint::None, stroke: st, xf: Xf::translate(10.0, 10.0), frame: false }))
+            Node::new(1, "r", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 50.0, r: 0.0, rc: None, ck: None }, fill: Paint::None, stroke: st, xf: Xf::translate(10.0, 10.0), frame: false }))
         };
         let b = |a| rect(a).page_bounds().unwrap_or(kurbo::Rect::ZERO);
         let boxes = b(StrokeAlign::Center) == kurbo::Rect::new(7.0, 7.0, 113.0, 63.0) && b(StrokeAlign::Outside) == kurbo::Rect::new(4.0, 4.0, 116.0, 66.0) && b(StrokeAlign::Inside) == kurbo::Rect::new(10.0, 10.0, 110.0, 60.0);
@@ -975,12 +975,12 @@ pub fn run() -> bool {
     {
         use crate::tools::{drag_shape_handle, ShapeHandle};
         let mut xf = Xf::translate(0.0, 0.0);
-        let mut g = Geom::Rect { w: 100.0, h: 60.0, r: 0.0, rc: None };
+        let mut g = Geom::Rect { w: 100.0, h: 60.0, r: 0.0, rc: None, ck: None };
         drag_shape_handle(&mut g, ShapeHandle::Corner(1), kurbo::Point::new(100.0, 0.0), kurbo::Point::new(80.0, 20.0), &[1], &mut xf);
         let one = g.rect_radii() == Some([0.0, 20.0, 0.0, 0.0]);
         drag_shape_handle(&mut g, ShapeHandle::Corner(0), kurbo::Point::new(0.0, 0.0), kurbo::Point::new(10.0, 10.0), &[], &mut xf);
         let all = g.rect_radii() == Some([10.0; 4]);
-        let clamp = Geom::Rect { w: 100.0, h: 60.0, r: 90.0, rc: None }.rect_radii() == Some([30.0; 4]);
+        let clamp = Geom::Rect { w: 100.0, h: 60.0, r: 90.0, rc: None, ck: None }.rect_radii() == Some([30.0; 4]);
         let mut s = Geom::Polygon { w: 100.0, h: 100.0, sides: 5, star: true, inner: 0.5, round: 0.0, twist: 0.0 };
         let p1 = s.polygon_points()[1];
         let c = kurbo::Point::new(50.0, 50.0);
@@ -1140,7 +1140,7 @@ pub fn run() -> bool {
     check("el cuchillo abre una curva cerrada", tail.is_none() && opened, &mut r);
     let free = crate::tools::fit_freehand(&(0..40).map(|i| Point::new(i as f64 * 3.0, (i as f64 * 0.3).sin() * 20.0)).collect::<Vec<_>>(), 0.5);
     check("lápiz suaviza el trazo", free.subs.first().map(|s| s.nodes.len() >= 2 && s.nodes.len() < 40).unwrap_or(false), &mut r);
-    let mut rect = Node::new(9998, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 50.0, h: 40.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::translate(5.0, 5.0), frame: false }));
+    let mut rect = Node::new(9998, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 50.0, h: 40.0, r: 0.0, rc: None, ck: None }, fill: Paint::None, stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::translate(5.0, 5.0), frame: false }));
     crate::tools::resize_node(&mut rect, Affine::translate((5.0, 5.0)) * Affine::scale(2.0) * Affine::translate((-5.0, -5.0)), true);
     check("escalar un rectángulo cambia su tamaño, no su trazo", matches!(&rect.kind, Kind::Shape(ShapeData { geom: Geom::Rect { w, .. }, stroke, .. }) if (*w - 100.0).abs() < 1e-6 && (stroke.width - 2.0).abs() < 1e-9), &mut r);
     more_checks(&fonts, &mut r);
@@ -1571,16 +1571,94 @@ fn trace_subpixel_check(r: &mut Vec<String>) {
     check(&format!("vectorizar: bordes a la décima de píxel más fieles a la imagen (error medio {on:.3} px frente a {off:.3} px)"), on < off && on < 0.25, r);
 }
 
+/// Tabla, corner kinds, strokes of several lines, Duplicación avanzada and the number fields'
+/// steps.
+fn table_and_shape_checks(r: &mut Vec<String>) {
+    // Tables: merged cells keep their place as rows come and go; formulas compute.
+    {
+        let mut t = TableData::new(400.0, 100.0, 4, 4);
+        for (row, vals) in [(1, ["2", "3", "", ""]), (2, ["5", "", "", ""]), (3, ["=SUMA(A2:A3)", "=A2*B2", "=SI(A4>5;\"sí\";\"no\")", "=PROMEDIO(A2:A3)"])] {
+            for (c, v) in vals.iter().enumerate() {
+                t.set_cell(row, c, v);
+            }
+        }
+        let computed = t.display(3, 0) == "7" && t.display(3, 1) == "6" && t.display(3, 2) == "sí" && t.display(3, 3) == "3,5";
+        t.merge(0, 1, 1, 2);
+        let merged = t.covered(1, 2) && t.anchor(1, 2) == (0, 1) && (t.span_rect(0, 1).width() - 200.0).abs() < 1e-6;
+        t.insert_row(0);
+        let moved = t.merge_of(1, 1) == Some([1, 1, 2, 2]) && t.display(4, 0) == "7";
+        t.delete_row(2);
+        let shrunk = t.merges.is_empty() || t.merges == vec![[1, 1, 1, 2]];
+        let split = {
+            let mut u = TableData::new(300.0, 90.0, 3, 3);
+            u.merge(0, 0, 2, 2);
+            u.unmerge(1, 1) && u.merges.is_empty()
+        };
+        let mut v = TableData::new(300.0, 90.0, 3, 3);
+        v.set_row_heights(&[20.0, 40.0, 30.0]);
+        v.distribute_rows(0, 2);
+        let even = v.row_heights().iter().all(|h| (h - 30.0).abs() < 1e-6) && (v.h - 90.0).abs() < 1e-6;
+        check(&format!("tablas: fórmulas, celdas combinadas que siguen en su sitio al insertar y borrar filas, dividir y distribuir (fórmulas {computed}, combinar {merged}, insertar {moved}, borrar {shrunk}, dividir {split}, distribuir {even})"), computed && merged && moved && shrunk && split && even, r);
+    }
+    // Corner kinds: every one stays inside the rectangle and cuts its corners (except Ninguna).
+    {
+        use crate::model::CornerKind as K;
+        let rect = kurbo::Rect::new(0.0, 0.0, 100.0, 60.0);
+        let area = |b: &kurbo::BezPath| kurbo::Shape::area(b).abs();
+        let mut ok = true;
+        let mut bad = vec![];
+        for k in K::ALL {
+            let b = crate::model_ext::cornered_rect(rect, [12.0; 4], [k; 4]);
+            let bb = kurbo::Shape::bounding_box(&b);
+            let inside = bb.x0 > -0.01 && bb.y0 > -0.01 && bb.x1 < 100.01 && bb.y1 < 60.01;
+            let cut = if k == K::None { (area(&b) - 6000.0).abs() < 0.5 } else { area(&b) < 6000.0 - 1.0 };
+            if !(inside && cut) {
+                ok = false;
+                bad.push(format!("{k:?}"));
+            }
+        }
+        check(&format!("esquinas de rectángulo: ninguna, redondeada, festoneada, biselada, inserción y elegante{}", if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), ok, r);
+    }
+    // Strokes of several lines: three lines, each with its width and gap; the band they make.
+    {
+        let mut st = StrokeStyle::solid(Rgba::BLACK, 2.0);
+        st.line_gap = 1.0;
+        st.lines = vec![StrokeLine { color: Rgba::hex(0xFF0000), width: 3.0, dash: vec![], gap: 2.0 }, StrokeLine { color: Rgba::hex(0x0000FF), width: 1.0, dash: vec![2.0, 1.0], gap: 0.0 }];
+        let band = (st.band_width() - (2.0 + 1.0 + 3.0 + 2.0 + 1.0)).abs() < 1e-9;
+        let path = kurbo::Shape::to_path(&kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), 0.1);
+        let lines = crate::strokes::multi_lines(&path, &st, true);
+        let three = lines.len() == 3 && (lines[1].1.width - 3.0).abs() < 1e-9;
+        check(&format!("trazos de varias líneas: hasta tres, cada una con su color, grosor, guiones y separación (banda {band}, líneas {})", lines.len()), band && three, r);
+    }
+    // Duplicación avanzada: each copy one more step (moved, turned and scaled) than the last.
+    {
+        let d = crate::duplicate::DupParams { count: 3, dx: 20.0, dy: 0.0, turn: 90.0, scale: 50.0, skew: 0.0, flip: 0 };
+        let step = d.step(kurbo::Point::ZERO);
+        let p = step * (step * kurbo::Point::new(10.0, 0.0));
+        // 10 → turned 90° and halved (0, 5) + 20 → (20, 5); again: (-5, 10) halved... (20 - 2.5, 10).
+        let ok = (p.x - 17.5).abs() < 1e-9 && (p.y - 10.0).abs() < 1e-9;
+        check(&format!("duplicación avanzada: la misma transformación sumada en cada copia ({:.1}, {:.1})", p.x, p.y), ok, r);
+    }
+    // The number fields' arrows: a whole step, ×10 with ⇧, ÷10 with ⌥, smaller for narrow ranges.
+    {
+        use eframe::egui::Modifiers;
+        let f = crate::theme::step_for;
+        let ok = f(false, 0.0, 1000.0, Modifiers::NONE) == 1.0 && f(false, 0.0, 1000.0, Modifiers::SHIFT) == 10.0 && (f(false, 0.0, 1000.0, Modifiers::ALT) - 0.1).abs() < 1e-12 && f(true, 0.0, 10.0, Modifiers::ALT) == 1.0 && (f(false, 0.0, 1.0, Modifiers::NONE) - 0.01).abs() < 1e-12;
+        check("casillas de números: flechas que suben y bajan (⇧ ×10, ⌥ ÷10)", ok, r);
+    }
+}
+
 fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     trace_checks(r);
     trace_subpixel_check(r);
     graph_checks(fonts, r);
     chart_checks(fonts, r);
+    table_and_shape_checks(r);
     // A rectangle turned 30°: its box turns with it, and scaling along its own sides changes its
     // size (not its turn or its outline).
     {
         let turn = Affine::translate((200.0, 200.0)) * Affine::rotate(30f64.to_radians());
-        let mut n = Node::new(1, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 50.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::BLACK), stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::from(turn), frame: false }));
+        let mut n = Node::new(1, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 100.0, h: 50.0, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::BLACK), stroke: StrokeStyle::solid(Rgba::BLACK, 2.0), xf: Xf::from(turn), frame: false }));
         let (f, b) = n.own_box().unwrap_or((Affine::IDENTITY, kurbo::Rect::ZERO));
         let same_turn = (f.as_coeffs()[1].atan2(f.as_coeffs()[0]).to_degrees() - 30.0).abs() < 1e-6;
         let fits = (b.width() - 102.0).abs() < 0.01 && (b.height() - 52.0).abs() < 0.01;
@@ -1594,7 +1672,7 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     {
         let mut p = Page::new(1, "P", 100.0, 100.0);
         let mut l = Node::new(2, "Capa", Kind::Group);
-        l.children.push(Node::new(3, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 10.0, h: 10.0, r: 0.0, rc: None }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(10.0, 10.0), frame: false })));
+        l.children.push(Node::new(3, "R", Kind::Shape(ShapeData { geom: Geom::Rect { w: 10.0, h: 10.0, r: 0.0, rc: None, ck: None }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(10.0, 10.0), frame: false })));
         p.layers.push(l);
         let mut q = p.clone();
         crate::actions::resize_page_content(&mut p, 200.0, 150.0, false, (2, 2));

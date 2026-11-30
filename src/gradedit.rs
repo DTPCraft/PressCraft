@@ -125,7 +125,7 @@ pub fn on_line(s: Pos2, e: Pos2, p: Pos2) -> (f64, f32) {
 impl App {
     /// The gradient the Gradient tool shows on the canvas (in screen points): its ends, stops and
     /// the page it's on.
-    fn grad_screen(&self) -> Option<(EditedFill, Pos2, Pos2, Vec<(f64, Rgba, Pos2)>)> {
+    pub(crate) fn grad_screen(&self) -> Option<(EditedFill, Pos2, Pos2, Vec<(f64, Rgba, Pos2)>)> {
         let tab = self.docs.get(self.active)?;
         let ef = edited_fill(tab, self.look_sel)?;
         let (s, e, stops) = ef.handles()?;
@@ -195,8 +195,50 @@ impl App {
         (d <= 6.0 && t > 0.0 && t < 1.0).then_some((ef.id, ef.extra, t))
     }
 
-    /// Starts dragging a gradient handle (the press of the Gradient tool on one).
+    /// Where the «+» that adds a colour shows: beside the gradient's line, at the point nearest
+    /// the pointer, on the pointer's side (as the width points' «+»): the position on the line and
+    /// the «+» on the screen.
+    pub(crate) fn grad_add_ghost(&self, pos: Pos2) -> Option<(f64, Pos2)> {
+        if !matches!(self.drag, crate::tools::Drag::None) {
+            return None;
+        }
+        let (_, s, e, stops) = self.grad_screen()?;
+        let (t, d) = on_line(s, e, pos);
+        if !(0.03..=0.97).contains(&t) || !(5.0..=30.0).contains(&d) || self.grad_hit(pos).is_some() {
+            return None;
+        }
+        let at = s + (e - s) * t as f32;
+        // Not over a colour already there.
+        if stops.iter().any(|(_, _, p)| p.distance(at) < 12.0) {
+            return None;
+        }
+        let dir = (e - s).normalized();
+        let nrm = egui::vec2(-dir.y, dir.x);
+        let side = if (pos - at).dot(nrm) >= 0.0 { 1.0 } else { -1.0 };
+        Some((t, at + nrm * side * 16.0))
+    }
+
+    /// Starts dragging a gradient handle (the press of the Gradient tool on one). A press on the
+    /// «+» beside the line adds a colour there and chooses it.
     pub(crate) fn press_grad_handle(&mut self, pos: Pos2) -> bool {
+        if let Some((t, ghost)) = self.grad_add_ghost(pos) {
+            if ghost.distance(pos) <= 7.5 {
+                if let Some(ef) = self.docs.get(self.active).and_then(|tb| edited_fill(tb, self.look_sel)) {
+                    let mut paint = ef.paint.clone();
+                    if let Some(g) = paint.gradient_mut() {
+                        let c = g.color_at(t as f32);
+                        g.stops.push((t as f32, c));
+                        g.mids.clear();
+                        g.stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                        let k = g.stops.iter().position(|s| (s.0 - t as f32).abs() < 1e-6).unwrap_or(0);
+                        let (id, extra) = (ef.id, ef.extra);
+                        self.edit("Añadir color al degradado", |tb| set_paint(&mut tb.doc, id, extra, paint));
+                        self.grad_stop = Some((id, extra, k));
+                        return true;
+                    }
+                }
+            }
+        }
         let Some(ef) = self.docs.get(self.active).and_then(|t| edited_fill(t, self.look_sel)) else { return false };
         let Some(page) = self.docs.get(self.active).and_then(|t| t.sel_page()) else { return false };
         // With the Gradient tool the line itself moves the whole gradient (with the selection
@@ -351,6 +393,10 @@ impl App {
             let pts = vec![p + egui::vec2(0.0, -k), p + egui::vec2(k, 0.0), p + egui::vec2(0.0, k), p + egui::vec2(-k, 0.0)];
             painter.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::new(1.0, dark)));
         }
+        // The «+» beside the line that adds a colour where the pointer is.
+        if let Some((_, ghost)) = hover.and_then(|p| self.grad_add_ghost(p)) {
+            crate::interact2::plus_button(painter, ghost, self.pal.accent);
+        }
         // The colour chosen: a ring round it.
         if let (Some((cid, cextra, k)), Some(ef)) = (self.grad_stop, self.docs.get(self.active).and_then(|t| edited_fill(t, self.look_sel))) {
             if ef.id == cid && ef.extra == cextra {
@@ -385,11 +431,49 @@ impl App {
         let mut g = g0.clone();
         let mut remove = false;
         let mut close = false;
-        let mut model = crate::colorui::current_model(ctx);
-        let pos = at + egui::vec2(16.0, 16.0);
-        egui::Area::new(egui::Id::new("grad-stop-card")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
+        // Beside the object, never over it: on the side with room (right first), level with the
+        // colour chosen; when the Lienzo is zoomed in too far for that, where it covers least.
+        let card_w = 276.0;
+        let card_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("grad-stop-card-h"))).unwrap_or(560.0);
+        let view = self.canvas_rect;
+        let obj = self.docs.get(self.active).and_then(|t| {
+            let b = t.sel_bounds()?;
+            let page = t.sel_page()?;
+            let q = [Point::new(b.x0, b.y0), Point::new(b.x1, b.y1)].map(|p| crate::canvas::page_to_screen(t, view, page, p));
+            Some(egui::Rect::from_two_pos(q[0], q[1]))
+        });
+        let pos = match obj {
+            Some(o) => {
+                let gap = 14.0;
+                let right_room = view.right() - o.right();
+                let left_room = o.left() - view.left();
+                let x = if right_room >= card_w + gap {
+                    o.right() + gap
+                } else if left_room >= card_w + gap {
+                    o.left() - gap - card_w
+                } else if right_room >= left_room {
+                    (view.right() - card_w - 6.0).max(view.left())
+                } else {
+                    view.left() + 6.0
+                };
+                let y = (at.y - 40.0).clamp(view.top() + 6.0, (view.bottom() - card_h - 6.0).max(view.top() + 6.0));
+                egui::pos2(x, y)
+            }
+            None => at + egui::vec2(16.0, 16.0),
+        };
+        let mut picked: Option<Rgba> = None;
+        let mut chosen: Option<Paint> = None;
+        let shown_now = {
+            let c = g.stops[k].1;
+            if c.a <= 0.0 {
+                Rgba { a: 1.0, ..c }
+            } else {
+                c
+            }
+        };
+        let resp = egui::Area::new(egui::Id::new("grad-stop-card")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.line)).corner_radius(12).inner_margin(12).shadow(ui.style().visuals.popup_shadow).show(ui, |ui| {
-                ui.set_width(250.0);
+                ui.set_width(card_w - 24.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("Color {} de {}", k + 1, stops.len())).font(crate::theme::semibold(12.5)).color(pal.ink));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -411,12 +495,25 @@ impl App {
                         c.a = 0.0;
                     }
                 });
-                let shown = if none { Rgba { a: 1.0, ..*c } } else { *c };
-                if let Some(mut n) = crate::colorui::editor(ui, &pal, shown, &mut model) {
+                // The Color palette, with its two sections.
+                egui::ScrollArea::vertical().max_height((view.height() - 190.0).max(220.0)).auto_shrink([false, true]).show(ui, |ui| {
+                    crate::theme::fold_section(ui, &pal, "grad-sec-color", "Color", true, |ui| {
+                        picked = self.color_section(ui, shown_now, "grad");
+                    });
+                    crate::theme::fold_section(ui, &pal, "grad-sec-swatches", "Muestras", false, |ui| {
+                        chosen = self.swatches_section(ui, "grad", shown_now);
+                    });
+                });
+                if let Some(mut n) = picked {
                     if n.a <= 0.0 {
                         n.a = 1.0;
                     }
-                    *c = n;
+                    g.stops[k].1 = n;
+                }
+                match chosen.take() {
+                    Some(Paint::Solid(n)) => g.stops[k].1 = n,
+                    Some(Paint::None) => g.stops[k].1.a = 0.0,
+                    _ => {}
                 }
                 ui.add_space(4.0);
                 let mut t = g.stops[k].0 * 100.0;
@@ -435,7 +532,7 @@ impl App {
                 }
             });
         });
-        crate::colorui::set_model(ctx, model);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("grad-stop-card-h"), resp.response.rect.height()));
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.grad_stop = None;
         }

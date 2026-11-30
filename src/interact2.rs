@@ -19,6 +19,29 @@ fn fx_points(n: &Node, kind: u8) -> Vec<[f64; 2]> {
     }
 }
 
+/// The handle of a line's whole width: the object, its page, the point on the line and its normal
+/// there, the share of the width the line has there, how its units are scaled, and the handle on
+/// the page and on the screen.
+pub(crate) struct StrokeWidthHandle {
+    pub node: u64,
+    pub page: usize,
+    pub center: Point,
+    pub normal: Vec2,
+    pub local: f64,
+    pub scale: f64,
+    pub handle: Point,
+    pub handle_screen: Pos2,
+    pub center_screen: Pos2,
+}
+
+/// The «+» that adds something on the Lienzo (a width point, a colour of a gradient): a white
+/// circle with a plus in the accent colour.
+pub(crate) fn plus_button(painter: &egui::Painter, at: Pos2, accent: Color32) {
+    painter.circle(at, 6.5, Color32::WHITE, Stroke::new(1.2, accent));
+    painter.line_segment([at - egui::vec2(3.5, 0.0), at + egui::vec2(3.5, 0.0)], Stroke::new(1.6, accent));
+    painter.line_segment([at - egui::vec2(0.0, 3.5), at + egui::vec2(0.0, 3.5)], Stroke::new(1.6, accent));
+}
+
 /// The selected variable-width line as the canvas follows it: the line flattened in page points
 /// with the length run at each of its points, the stroke's width there (page points) and its
 /// width points.
@@ -84,7 +107,7 @@ impl App {
         let Kind::Shape(s) = &n.kind else { return None };
         let points = match s.stroke.width_points() {
             Some(p) => p,
-            None if any && s.stroke.visible() => vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)],
+            None if any && (s.stroke.visible() || s.stroke.motif.is_some()) => vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)],
             None => return None,
         };
         let page = tab.page_of(n.id)?;
@@ -216,13 +239,63 @@ impl App {
         let (t, d) = g.nearest(p);
         let zoom = tab.zoom.max(1e-6);
         let hw = width_at(&g.points, t) * g.width / 2.0;
-        if (d - hw) * zoom > 16.0 || self.width_handle_at(pos).is_some() {
+        // Only off the line (a press on the line itself moves the object), and clear of the
+        // handle of the whole width.
+        let out = (d - hw) * zoom;
+        if !(5.0..=34.0).contains(&out) || self.width_handle_at(pos).is_some() || self.stroke_width_handle().is_some_and(|h| h.handle_screen.distance(pos) <= 16.0) {
             return None;
         }
         let (c, nrm) = g.at(t);
         let side = if (p - c).dot(nrm) >= 0.0 { 1.0 } else { -1.0 };
-        let gp = c + nrm * side * (hw + 9.0 / zoom);
+        let gp = c + nrm * side * (hw + 20.0 / zoom);
         Some((g, t, pt(a * gp)))
+    }
+
+    /// The handle of the chosen line's whole width (every kind of stroke: plain, variable,
+    /// calligraphic, rough, motifs along it, brushes): a square on the line's edge at its middle
+    /// (or beside a width point there); dragged away from the line or towards it, the line is
+    /// wider or thinner everywhere.
+    pub(crate) fn stroke_width_handle(&self) -> Option<StrokeWidthHandle> {
+        if !matches!(self.tool(), Tool::Move | Tool::Outline) {
+            return None;
+        }
+        let tab = self.tab()?;
+        if tab.sel.len() != 1 {
+            return None;
+        }
+        let n = tab.first_selected()?;
+        let Kind::Shape(s) = &n.kind else { return None };
+        if matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_)) || s.frame || !(s.stroke.visible() || s.stroke.motif.is_some()) || n.locked {
+            return None;
+        }
+        let g = self.width_geo(true)?;
+        // At the middle, unless a width point is there.
+        let t = [0.5, 0.3, 0.7, 0.15, 0.85].into_iter().find(|t| g.points.iter().all(|q| (q.t - t).abs() > 0.06)).unwrap_or(0.5);
+        let local = width_at(&g.points, t).max(0.05);
+        let (c, nrm) = g.at(t);
+        let hw = local * g.width / 2.0;
+        let zoom = tab.zoom.max(1e-6);
+        // At least a little off the line's centre, so a hair line's handle can still be taken.
+        let h = c + nrm * hw.max(6.0 / zoom);
+        let a = xf_to_screen(tab, self.canvas_rect, g.page);
+        let scale = match &n.kind {
+            Kind::Shape(s) => s.xf.a().determinant().abs().sqrt().max(1e-9),
+            _ => 1.0,
+        };
+        Some(StrokeWidthHandle { node: n.id, page: g.page, center: c, normal: nrm, local, scale, handle: h, handle_screen: pt(a * h), center_screen: pt(a * c) })
+    }
+
+    /// A press on the whole-width handle starts dragging it.
+    fn press_stroke_width(&mut self, pos: Pos2) -> bool {
+        let Some(h) = self.stroke_width_handle() else { return false };
+        if h.handle_screen.distance(pos) > 7.5 {
+            return false;
+        }
+        if let Some(t) = self.tab_mut() {
+            t.snapshot("Grosor del trazado");
+        }
+        self.drag = Drag::StrokeWidth { node: h.node, page: h.page, center: h.center, normal: h.normal, local: h.local, scale: h.scale };
+        true
     }
 
     /// The top-level object under a point of page `page`.
@@ -277,6 +350,12 @@ impl App {
             return true;
         }
         // Selection: a line's width points, and the «+» beside it that adds one.
+        if matches!(tool, Tool::Move | Tool::Outline) {
+            let screen = crate::canvas::page_to_screen(&self.docs[self.active], self.canvas_rect, page, p);
+            if self.press_stroke_width(screen) {
+                return true;
+            }
+        }
         if tool == Tool::Move && self.press_width_in_move_mode(page, p) {
             return true;
         }
@@ -297,18 +376,8 @@ impl App {
                 self.drag = Drag::Create { page, tool, start: p, node: None };
                 true
             }
-            Tool::Table => {
-                // A click in a selected table picks a cell; otherwise drag out a new table.
-                if let Some(id) = self.object_at(page, p, tol) {
-                    if let Some(cell) = self.table_cell_at(id, p) {
-                        self.docs[ai].sel = vec![id];
-                        self.table_cell = Some((id, cell.0, cell.1));
-                        return true;
-                    }
-                }
-                self.drag = Drag::Create { page, tool, start: p, node: None };
-                true
-            }
+            // Tabla: a cell chosen (⇧: the cells up to it); dragging chooses more.
+            Tool::Cell => self.cell_press(page, p, mods.shift),
             Tool::Mesh => {
                 let Some(id) = self.object_at(page, p, tol) else { return true };
                 let base = self.fill.main_color().unwrap_or(Rgba::hex(0x7B5CFF));
@@ -423,6 +492,29 @@ impl App {
                 }
                 true
             }
+            Drag::CellRange { table, page } => {
+                let (table, page) = (*table, *page);
+                self.cell_drag(table, page, pos);
+                true
+            }
+            Drag::StrokeWidth { node, page, center, normal, local, scale } => {
+                // Half the new width where the handle is, and so the width everywhere.
+                let p = self.to_page(*page, pos);
+                let half = (p - *center).dot(*normal).max(0.02);
+                let w = (2.0 * half / local.max(0.05) / scale.max(1e-9)).clamp(0.05, 2000.0);
+                let node = *node;
+                if let Some(t) = self.tab_mut() {
+                    if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(node) {
+                        s.stroke.width = w;
+                    }
+                    t.dirty = true;
+                    t.touch();
+                }
+                let k = self.tab().map(|t| t.doc.unit.pts(t.doc.dpi)).unwrap_or(1.0);
+                let unit = self.tab().map(|t| t.doc.unit.short()).unwrap_or("pt");
+                self.hint = format!("Grosor del trazado: {:.2} {unit}", w / k.max(1e-9));
+                true
+            }
             Drag::ThreePt { page, p1, phase2: false, .. } => {
                 *p1 = self.to_page(*page, pos);
                 true
@@ -473,7 +565,7 @@ impl App {
                 true
             }
             Drag::Repeat { node, part, page, b, orig } => {
-                self.drag_repeat(*node, *part, *page, *b, orig, pos, mods.shift);
+                self.drag_repeat(*node, *part, *page, *b, orig, pos, mods);
                 true
             }
             Drag::GraphNode { .. } | Drag::GraphLink { .. } => {
@@ -546,6 +638,11 @@ impl App {
                 }
                 true
             }
+            Drag::StrokeWidth { .. } => {
+                self.hint.clear();
+                true
+            }
+            Drag::CellRange { .. } => true,
             Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } | Drag::Repeat { .. } => true,
             graph @ (Drag::GraphNode { .. } | Drag::GraphLink { .. }) => {
                 self.drag = graph;
@@ -582,7 +679,7 @@ impl App {
         let ang = d.y.atan2(d.x);
         let xf = Affine::translate(p0.to_vec2()) * Affine::rotate(ang) * if h < 0.0 { Affine::translate((0.0, h)) } else { Affine::IDENTITY };
         let (fill, stroke) = (self.fill.clone(), self.stroke.clone());
-        let geom = if tool == Tool::Rect3 { Geom::Rect { w, h: h.abs(), r: self.shape_opts.radius, rc: None } } else { Geom::Ellipse { w, h: h.abs() } };
+        let geom = if tool == Tool::Rect3 { Geom::Rect { w, h: h.abs(), r: self.shape_opts.radius, rc: None, ck: None } } else { Geom::Ellipse { w, h: h.abs() } };
         let name = if tool == Tool::Rect3 { "Rectángulo" } else { "Elipse" };
         let tab = &mut self.docs[self.active];
         tab.snapshot(crate::tools::info(tool).name);
@@ -592,14 +689,6 @@ impl App {
         tab.insert(page, Node::new(id, name, Kind::Shape(ShapeData { geom, fill, stroke, xf: x, frame: false })));
         // Chosen with the selection tool, ready to scale, turn or flip.
         self.set_tool(Tool::Move);
-    }
-
-    /// The table cell under a page point, when `id` is a table.
-    pub fn table_cell_at(&self, id: u64, p: Point) -> Option<(usize, usize)> {
-        let n = self.tab()?.doc.get(id)?;
-        let Kind::Shape(s) = &n.kind else { return None };
-        let Geom::Table(t) = &s.geom else { return None };
-        t.cell_at(s.xf.a().inverse() * p)
     }
 
     /// The mesh node nearest a page point (within `tol` page units).
@@ -639,9 +728,7 @@ impl App {
         if self.tool() == Tool::Outline || (self.tool() == Tool::Move && one && matches!(self.drag, Drag::None | Drag::Width { .. })) {
             // The «+» beside the line where a width point would be added.
             if let Some((_, _, ghost)) = painter.ctx().input(|i| i.pointer.hover_pos()).and_then(|h| self.width_ghost(h)) {
-                painter.circle(ghost, 6.5, Color32::WHITE, Stroke::new(1.2, accent));
-                painter.line_segment([ghost - egui::vec2(3.5, 0.0), ghost + egui::vec2(3.5, 0.0)], Stroke::new(1.6, accent));
-                painter.line_segment([ghost - egui::vec2(0.0, 3.5), ghost + egui::vec2(0.0, 3.5)], Stroke::new(1.6, accent));
+                plus_button(painter, ghost, accent);
             }
             if let Some(g) = self.width_geometry() {
                 let a = xf_to_screen(tab, view, g.page);
@@ -658,6 +745,17 @@ impl App {
                         painter.circle_filled(pt(a * c), 2.0, accent);
                     }
                 }
+            }
+        }
+        // The handle of a line's whole width: a square on its edge, joined to the line's middle.
+        if matches!(self.drag, Drag::None | Drag::StrokeWidth { .. }) {
+            if let Some(h) = self.stroke_width_handle() {
+                let hot = matches!(self.drag, Drag::StrokeWidth { .. }) || painter.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(h.handle_screen) <= 7.5);
+                painter.line_segment([h.center_screen, h.handle_screen], Stroke::new(1.0, accent));
+                painter.circle_filled(h.center_screen, 2.0, accent);
+                let r = egui::Rect::from_center_size(h.handle_screen, egui::Vec2::splat(if hot { 10.0 } else { 8.5 }));
+                painter.rect_filled(r, 2.0, if hot { accent } else { Color32::WHITE });
+                painter.rect_stroke(r, 2.0, Stroke::new(1.3, accent), egui::StrokeKind::Inside);
             }
         }
         match &self.drag {
@@ -736,17 +834,8 @@ impl App {
                 painter.text(r.left_top() + egui::vec2(0.0, -6.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.0), accent);
             }
         }
-        // The table cell being edited.
-        if let Some((id, r, c)) = self.table_cell {
-            if let Some(Node { kind: Kind::Shape(s), .. }) = tab.doc.get(id) {
-                if let (Geom::Table(t), Some(page)) = (&s.geom, tab.page_of(id)) {
-                    let a = xf_to_screen(tab, view, page) * s.xf.a();
-                    let cell = t.cell_rect(r.min(t.rows - 1), c.min(t.cols - 1));
-                    let q: Vec<Pos2> = [Point::new(cell.x0, cell.y0), Point::new(cell.x1, cell.y0), Point::new(cell.x1, cell.y1), Point::new(cell.x0, cell.y1)].iter().map(|p| pt(a * *p)).collect();
-                    painter.add(egui::Shape::closed_line(q, Stroke::new(2.0, accent)));
-                }
-            }
-        }
+        // Tabla: the chosen cells, tinted and framed.
+        self.paint_cells(painter, view);
     }
 }
 

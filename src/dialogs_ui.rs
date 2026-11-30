@@ -17,7 +17,7 @@ pub fn secondary(ui: &mut egui::Ui, text: &str) -> bool {
 pub fn unit_field(ui: &mut egui::Ui, v: &mut f64, unit: Unit, dpi: f64) -> bool {
     let k = unit.pts(dpi);
     let mut x = *v / k;
-    let r = ui.add(egui::DragValue::new(&mut x).speed(0.5).range(0.01..=100000.0).max_decimals(2).suffix(format!(" {}", unit.short())));
+    let r = crate::theme::num_field!(ui, &mut x, 0.01..=100000.0, ui.add(egui::DragValue::new(&mut x).speed(0.5).range(0.01..=100000.0).max_decimals(2).suffix(format!(" {}", unit.short()))));
     if r.changed() {
         *v = x * k;
     }
@@ -54,6 +54,7 @@ impl App {
                 ui.add_space(10.0);
             }
             close = self.dialog_doc(ui, &mut d, escape) || self.dialog_more(ui, &mut d, escape);
+            crate::theme::note_overflow(&format!("Ventana «{title}»"), ui.min_rect().width() - 580.0);
         });
         if !close && self.dialog.is_none() {
             self.dialog = Some(d);
@@ -69,6 +70,7 @@ impl App {
             // Drawn by `start_window`.
             Dialog::NewDocument(_) => {}
             Dialog::Arrowhead(ed) => close = self.dialog_arrowhead(ui, ed, escape),
+            Dialog::CreateTable(d) => close = self.table_dialog(ui, d, escape),
             Dialog::Export(st) => {
                 close = escape;
                 crate::theme::segmented(ui, &pal, &mut st.kind, &[(ExportKind::Pdf, "PDF"), (ExportKind::Png, "PNG"), (ExportKind::Jpeg, "JPEG"), (ExportKind::Svg, "SVG")], 320.0);
@@ -82,7 +84,7 @@ impl App {
                                     st.dpi = v;
                                 }
                             }
-                            ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).suffix(" ppp"));
+                            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).suffix(" ppp")));
                         });
                         ui.end_row();
                     }
@@ -135,7 +137,7 @@ impl App {
                         }
                     });
                     ui.label("Resolución");
-                    ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp"));
+                    crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
                     ui.end_row();
                     ui.label("Sangrado");
                     unit_field(ui, bleed, *unit, *dpi);
@@ -240,17 +242,17 @@ impl App {
                 close = escape;
                 egui::Grid::new("imgsize").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Ancho");
-                    if ui.add(egui::DragValue::new(w).range(1.0..=30000.0).suffix(" px")).changed() && *keep {
+                    if crate::theme::num_field!(ui, w, 1.0..=30000.0, ui.add(egui::DragValue::new(w).range(1.0..=30000.0).suffix(" px"))).changed() && *keep {
                         *h = (*w * *h0 / *w0).round();
                     }
                     ui.end_row();
                     ui.label("Alto");
-                    if ui.add(egui::DragValue::new(h).range(1.0..=30000.0).suffix(" px")).changed() && *keep {
+                    if crate::theme::num_field!(ui, h, 1.0..=30000.0, ui.add(egui::DragValue::new(h).range(1.0..=30000.0).suffix(" px"))).changed() && *keep {
                         *w = (*h * *w0 / *h0).round();
                     }
                     ui.end_row();
                     ui.label("Resolución");
-                    ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp"));
+                    crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
                     ui.end_row();
                     ui.label("");
                     ui.vertical(|ui| {
@@ -325,7 +327,7 @@ impl App {
                     unit_field(ui, &mut m[3], unit, rdpi);
                     ui.end_row();
                     ui.label("Columnas");
-                    ui.add(egui::DragValue::new(columns).range(1..=12));
+                    crate::theme::num_field!(ui, columns, 1..=12, ui.add(egui::DragValue::new(columns).range(1..=12)));
                     ui.label("Medianil");
                     unit_field(ui, gutter, unit, rdpi);
                     ui.end_row();
@@ -361,13 +363,13 @@ impl App {
                 close = escape;
                 egui::Grid::new("guides").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Filas");
-                    ui.add(egui::DragValue::new(rows).range(1..=50));
+                    crate::theme::num_field!(ui, rows, 1..=50, ui.add(egui::DragValue::new(rows).range(1..=50)));
                     ui.end_row();
                     ui.label("Columnas");
-                    ui.add(egui::DragValue::new(cols).range(1..=50));
+                    crate::theme::num_field!(ui, cols, 1..=50, ui.add(egui::DragValue::new(cols).range(1..=50)));
                     ui.end_row();
                     ui.label("Medianil");
-                    ui.add(egui::DragValue::new(gutter).range(0.0..=500.0).suffix(" pt"));
+                    crate::theme::num_field!(ui, gutter, 0.0..=500.0, ui.add(egui::DragValue::new(gutter).range(0.0..=500.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Ajustar a");
                     ui.horizontal(|ui| {

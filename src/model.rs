@@ -372,6 +372,55 @@ pub struct StrokeStyle {
     /// Motifs along the line (art, pattern and scatter brushes), vector or pixel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motif: Option<Motif>,
+    /// More lines beside the first (InDesign's striped strokes): up to three, each with its own
+    /// colour, width, dashes and gap to the next; together they sit inside, on or outside the
+    /// outline as the first one says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<StrokeLine>,
+    /// The gap between the first line and the next one.
+    #[serde(default = "default_line_gap")]
+    pub line_gap: f64,
+}
+
+fn default_line_gap() -> f64 {
+    2.0
+}
+
+/// One more line of a stroke of several lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StrokeLine {
+    pub color: Rgba,
+    pub width: f64,
+    /// Dash and gap lengths in multiples of its width (empty: solid).
+    pub dash: Vec<f64>,
+    /// The gap to the next line.
+    pub gap: f64,
+}
+
+impl Default for StrokeLine {
+    fn default() -> Self {
+        StrokeLine { color: Rgba::hex(0x1D1D1F), width: 1.0, dash: vec![], gap: 2.0 }
+    }
+}
+
+impl StrokeStyle {
+    /// The most lines a stroke has besides its first.
+    pub const MAX_LINES: usize = 3;
+    /// Every line of the stroke, the first one first: paint, width, dashes and gap to the next.
+    pub fn all_lines(&self) -> Vec<(Paint, f64, Vec<f64>, f64)> {
+        let mut v = vec![(self.paint.clone(), self.width, self.dash.clone(), self.line_gap.max(0.0))];
+        for l in self.lines.iter().take(Self::MAX_LINES) {
+            v.push((Paint::Solid(l.color), l.width.max(0.0), l.dash.clone(), l.gap.max(0.0)));
+        }
+        v
+    }
+    /// How wide all its lines are together, with their gaps.
+    pub fn band_width(&self) -> f64 {
+        let lines = self.all_lines();
+        let n = lines.len();
+        lines.iter().enumerate().map(|(i, l)| l.1 + if i + 1 < n { l.3 } else { 0.0 }).sum()
+    }
 }
 
 /// A control point of a variable-width line: where along it (0 its start, 1 its end) and how
@@ -543,7 +592,7 @@ pub fn builtin_motifs() -> Vec<Motif> {
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None }
+        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None, lines: vec![], line_gap: 2.0 }
     }
 }
 
@@ -1184,6 +1233,9 @@ pub enum Geom {
         r: f64,
         #[serde(default)]
         rc: Option<[f64; 4]>,
+        /// How each corner is cut (None: all rounded).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ck: Option<[CornerKind; 4]>,
     },
     Ellipse { w: f64, h: f64 },
     /// A regular polygon or star inside (0,0)-(w,h); `inner` is the star's inner radius ratio
@@ -1239,6 +1291,9 @@ impl Geom {
 
     fn to_bez_raw(&self) -> BezPath {
         match self {
+            Geom::Rect { w, h, ck: Some(kinds), .. } if kinds.iter().any(|k| *k != CornerKind::Rounded) && self.rect_radii().is_some_and(|r| r.iter().any(|v| *v > 0.0)) => {
+                cornered_rect(Rect::new(0.0, 0.0, *w, *h), self.rect_radii().unwrap_or([0.0; 4]), *kinds)
+            }
             Geom::Rect { w, h, .. } => {
                 let rect = Rect::new(0.0, 0.0, *w, *h);
                 let [tl, tr, br, bl] = self.rect_radii().unwrap_or([0.0; 4]);
@@ -1301,7 +1356,7 @@ impl Geom {
     /// A rectangle's corner radii (top left, top right, bottom right, bottom left), each no more
     /// than half the shorter side.
     pub fn rect_radii(&self) -> Option<[f64; 4]> {
-        let Geom::Rect { w, h, r, rc } = self else { return None };
+        let Geom::Rect { w, h, r, rc, .. } = self else { return None };
         let most = (w.abs() / 2.0).min(h.abs() / 2.0).max(0.0);
         Some(rc.unwrap_or([*r; 4]).map(|v| v.clamp(0.0, most)))
     }
@@ -2749,6 +2804,7 @@ impl Repeat {
                 let c = c0 + kurbo::Vec2::new(self.center[0], self.center[1]);
                 let full = self.sweep.abs() >= 359.99;
                 let div = if full { n } else { (n - 1).max(1) } as f64;
+                let k = (self.scale / 100.0).clamp(0.05, 4.0);
                 for i in 0..n {
                     let th = (self.sweep * i as f64 / div).to_radians();
                     let t = if self.rotate {
@@ -2758,26 +2814,33 @@ impl Repeat {
                         let r = Affine::rotate(th) * v.to_point();
                         Affine::translate(r.to_vec2() - v)
                     };
-                    out.push((t, 1.0));
+                    // Each copy scaled from the one before, round its own middle.
+                    let s = Affine::translate(c0.to_vec2()) * Affine::scale(k.powi(i as i32)) * Affine::translate(-c0.to_vec2());
+                    out.push((t * s, 1.0));
                 }
             }
             RepeatKind::Grid => {
                 let (cols, rows) = (self.cols.clamp(1, 100) as usize, self.rows.clamp(1, 100) as usize);
                 let (cw, ch) = (b.width() + self.gap[0], b.height() + self.gap[1]);
                 let flip = |sx: f64, sy: f64| Affine::translate(c0.to_vec2()) * Affine::scale_non_uniform(sx, sy) * Affine::translate(-c0.to_vec2());
+                let k = (self.scale / 100.0).clamp(0.05, 4.0);
                 for r in 0..rows {
                     for c in 0..cols {
                         let dx = c as f64 * cw + if r % 2 == 1 { self.shift * cw } else { 0.0 };
                         let dy = r as f64 * ch;
                         let sx = if self.flip_cols && c % 2 == 1 { -1.0 } else { 1.0 };
                         let sy = if self.flip_rows && r % 2 == 1 { -1.0 } else { 1.0 };
-                        out.push((Affine::translate((dx, dy)) * flip(sx, sy), 1.0));
+                        // Smaller (or larger) as they go along and down, each in its own cell.
+                        let g = k.powi((r + c) as i32);
+                        out.push((Affine::translate((dx, dy)) * flip(sx * g, sy * g), 1.0));
                     }
                 }
             }
             RepeatKind::Mirror => {
                 out.push((Affine::IDENTITY, 1.0));
-                out.push((self.mirror_map(b), 1.0));
+                // The reflection, scaled round its own middle.
+                let k = (self.scale / 100.0).clamp(0.05, 4.0);
+                out.push((self.mirror_map(b) * Affine::translate(c0.to_vec2()) * Affine::scale(k) * Affine::translate(-c0.to_vec2()), 1.0));
             }
             RepeatKind::Linear => {
                 let n = self.count.clamp(1, 500) as usize;

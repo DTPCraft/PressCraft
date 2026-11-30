@@ -188,7 +188,7 @@ impl App {
                     self.delete_selection();
                 }
             }
-            A::Duplicate => self.duplicate(10.0, 10.0, 1),
+            A::Duplicate => self.power_duplicate(),
             A::StepRepeat => self.dialog = Some(Dialog::StepRepeat { count: 3, dx: 20.0, dy: 20.0 }),
             A::SelectAll => self.select_all(),
             A::Deselect => {
@@ -708,6 +708,7 @@ impl App {
             }
             A::Insert(k) => self.insert_object(k),
             A::SetPersona(p) => self.set_persona(p),
+            A::CreateTable => self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft::default())),
             A::ToggleMode(p) => {
                 let mut v = self.settings.visible_modes();
                 if v.contains(&p) {

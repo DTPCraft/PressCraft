@@ -1029,7 +1029,8 @@ impl App {
         // The kind: six tiles with their pictures (Pixelmator's shape picker).
         section(ui, &pal, "Diagrama", None, |ui| {
             let kind_now = current.as_ref().map(|d| d.kind).unwrap_or(self.graph.kind);
-            let tile_w = ((w - 16.0) / 3.0).floor();
+            // Three to a row, as wide as the card's inside (two 4-point gaps between them).
+            let tile_w = ((ui.available_width() - 8.0) / 3.0).floor();
             let mut chosen = None;
             for row in DiagramKind::ALL.chunks(3) {
                 ui.horizontal(|ui| {

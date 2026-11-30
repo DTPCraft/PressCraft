@@ -244,6 +244,10 @@ impl App {
         if ai >= self.docs.len() {
             return;
         }
+        let uv = self.settings.ref_uv();
+        if self.docs[ai].ref_uv != uv {
+            self.docs[ai].ref_uv = uv;
+        }
         {
             let tab = &mut self.docs[ai];
             tab.view_rect = view;
@@ -506,6 +510,8 @@ impl App {
         self.tab_ruler(ui.ctx(), view);
         // Graph: the field over the node being typed in.
         self.graph_editor(ui.ctx());
+        // Tabla: the field over the cell being typed in.
+        self.cell_editor(ui.ctx());
         self.chart_data_window(ui.ctx());
         if rulers {
             self.rulers(ui, full, view);
@@ -726,11 +732,18 @@ impl App {
                 }
             }
         }
-        // Hover outline.
+        // The object under the pointer: its handles, faint (no halo round its outline).
         if let Some(h) = self.hover_id {
             if !tab.sel.contains(&h) {
                 if let (Some(n), Some(page)) = (tab.doc.get(h), tab.page_of(h)) {
-                    self.outline_node(painter, tab, view, page, n, Stroke::new(1.5, sel_c));
+                    if let Some((f, b)) = n.own_box().or_else(|| n.page_bounds().map(|b| (kurbo::Affine::IDENTITY, b))) {
+                        let corners = crate::tools::box_corners(xf_to_screen(tab, view, page) * f, b);
+                        for hp in crate::tools::quad_handles(&corners) {
+                            let hr = Rect::from_center_size(hp, Vec2::splat(6.0));
+                            painter.rect_filled(hr, CornerRadius::same(2), Color32::WHITE.gamma_multiply(0.9));
+                            painter.rect_stroke(hr, CornerRadius::same(2), Stroke::new(1.0, sel_c), egui::StrokeKind::Inside);
+                        }
+                    }
                 }
             }
         }
@@ -738,9 +751,26 @@ impl App {
         let pixel_tool = crate::tools::is_pixel_brush(tool) || matches!(tool, Tool::MarqueeRect | Tool::MarqueeEllipse | Tool::Lasso | Tool::PolyLasso | Tool::Wand | Tool::Crop | Tool::Bucket);
         if !pixel_tool && tab.text.is_none() {
             if let (Some((frame, b)), Some(page)) = (tab.sel_box(), tab.sel_page()) {
-                for id in &tab.sel {
-                    if let Some(n) = tab.doc.get(*id) {
-                        self.outline_node(painter, tab, view, page, n, thin);
+                // No halo round the chosen objects' outlines: the handles show them. With several
+                // chosen, each one's corners are marked.
+                if tab.sel.len() > 1 {
+                    for id in &tab.sel {
+                        let Some(n) = tab.doc.get(*id) else { continue };
+                        let Some((f, nb)) = n.own_box() else { continue };
+                        let c = crate::tools::box_corners(xf_to_screen(tab, view, page) * f, nb);
+                        for i in 0..4 {
+                            let (p, a, z) = (c[i], c[(i + 3) % 4], c[(i + 1) % 4]);
+                            let toward = |q: Pos2| {
+                                let d = q - p;
+                                if d.length() > 1e-3 {
+                                    d.normalized() * d.length().min(8.0)
+                                } else {
+                                    Vec2::ZERO
+                                }
+                            };
+                            painter.line_segment([p, p + toward(a)], thin);
+                            painter.line_segment([p, p + toward(z)], thin);
+                        }
                     }
                 }
                 // One object's own box (the limits it was made with) turns, slants and scales with
@@ -838,6 +868,40 @@ impl App {
                             }
                         }
                     }
+                }
+            }
+        }
+        // Threaded text frames: a line from each frame's out-port to the next one's in-port
+        // (InDesign's text threads), for the stories of the frames chosen.
+        {
+            let mut stories: Vec<u64> = vec![];
+            for id in &tab.sel {
+                if let Some(Node { kind: Kind::Text(t), .. }) = tab.doc.get(*id) {
+                    if t.kind == TextKind::Frame && !stories.contains(&t.story) {
+                        stories.push(t.story);
+                    }
+                }
+            }
+            let sel_c = self.pal.accent;
+            for sid in stories {
+                let Some(story) = tab.doc.story(sid) else { continue };
+                if story.frames.len() < 2 {
+                    continue;
+                }
+                let port = |fid: u64, out: bool| -> Option<Pos2> {
+                    let Some(Node { kind: Kind::Text(t), .. }) = tab.doc.get(fid) else { return None };
+                    let page = tab.page_of(fid)?;
+                    let a = xf_to_screen(tab, view, page) * t.xf.a();
+                    Some(pt(a * if out { Point::new(t.w, t.h) } else { Point::new(0.0, 0.0) }))
+                };
+                for w in story.frames.windows(2) {
+                    let (Some(a), Some(b)) = (port(w[0], true), port(w[1], false)) else { continue };
+                    // A gentle curve, as InDesign's threads, with a dot at each end.
+                    let bend = ((b.x - a.x).abs() * 0.35).max(24.0);
+                    let curve = egui::epaint::CubicBezierShape::from_points_stroke([a, a + Vec2::new(bend, 0.0), b - Vec2::new(bend, 0.0), b], false, Color32::TRANSPARENT, Stroke::new(1.4, sel_c));
+                    painter.add(curve);
+                    painter.circle_filled(a, 3.0, sel_c);
+                    painter.circle_filled(b, 3.0, sel_c);
                 }
             }
         }

@@ -472,7 +472,7 @@ impl App {
             if repeats {
                 rep.extend([MItem::Sep, a("Expandir", A::ExpandRepeat), a("Quitar", A::Repeat(None))]);
             }
-            items.push(sub("Repetición avanzada", rep));
+            items.push(sub("Matriz de repetición", rep));
             // Shapes and text become outlines to edit node by node (one command for both).
             if shapes >= 1 || has_text {
                 items.push(a("Crear contornos", A::CreateOutlines));
@@ -502,6 +502,23 @@ impl App {
                 use crate::booleans::BoolOp as B;
                 items.push(sub("Geometría", vec![a("Añadir", A::Boolean(B::Add)), a("Sustraer", A::Boolean(B::Subtract)), a("Formar intersección", A::Boolean(B::Intersect)), a("Excluir superposición", A::Boolean(B::Xor)), a("Dividir", A::Boolean(B::Divide))]));
             }
+            // A clipping mask: the shape on top cuts what's under it (Crear), or lets it go
+            // (Liberar).
+            let (can_make, can_release) = match self.tab() {
+                Some(t) => {
+                    let order = crate::ops::sel_in_order(t);
+                    let top_is_shape = order.last().and_then(|(id, _)| t.doc.get(*id)).is_some_and(|n| matches!(&n.kind, Kind::Shape(s) if !matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_))));
+                    (order.len() >= 2 && top_is_shape, t.selected().iter().any(|n| matches!(n.kind, Kind::Shape(_)) && !n.children.is_empty()))
+                }
+                None => (false, false),
+            };
+            items.push(sub(
+                "Máscara de recorte",
+                vec![
+                    MItem::Act { label: "Crear".into(), act: A::ClipMask, key: Some("Cmd+7".into()), checked: None, enabled: can_make },
+                    MItem::Act { label: "Liberar".into(), act: A::ReleaseClip, key: Some("Alt+Cmd+7".into()), checked: None, enabled: can_release },
+                ],
+            ));
             if has_frame || shapes == 1 {
                 items.push(a("Colocar imagen en el marco…", A::Place));
             }

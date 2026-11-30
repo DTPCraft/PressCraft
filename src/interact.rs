@@ -139,6 +139,25 @@ impl App {
         if !matches!(tool, Tool::ArtText | Tool::FrameText) {
             self.docs[self.active].text = None;
         }
+        // Graph's and Chart's tools pick any other object under them (chosen with the selection,
+        // ready to move, scale or edit), so everything on the page answers in these modes too.
+        let tool = if matches!(tool, Tool::Diagram | Tool::GraphLink | Tool::Chart | Tool::Cell) {
+            let hit = self.docs[self.active].pages().get(page).and_then(|pg| crate::tools::hit_test(pg, pt, tol, false));
+            let own = hit.and_then(|id| self.docs[self.active].doc.get(id)).is_some_and(|n| match (&n.kind, tool) {
+                (Kind::Shape(s), Tool::Chart) => matches!(s.geom, Geom::Chart(_)),
+                (Kind::Shape(s), Tool::Cell) => matches!(s.geom, Geom::Table(_)),
+                (Kind::Shape(s), _) => matches!(s.geom, Geom::Diagram(_)),
+                _ => false,
+            });
+            if hit.is_some() && !own {
+                self.set_tool(Tool::Move);
+                Tool::Move
+            } else {
+                tool
+            }
+        } else {
+            tool
+        };
         // The tools of interact2.rs (3-point shapes, connectors, tables, effects, pages...).
         if self.press_extra(tool, page, pt, mods) {
             return;
@@ -655,6 +674,22 @@ impl App {
             self.snap_node = node.map(|n| (page, n));
             self.snap_at = Some(page);
         }
+        q
+    }
+
+    /// A point snapped to guides, objects (their edges and middles) and their nodes, whatever
+    /// else the magnet's list has (for reference points: the repeat's centre and axis).
+    pub(crate) fn snapped_to_refs(&mut self, page: usize, p: Point, skip: &[u64], mods: egui::Modifiers) -> Point {
+        let saved = self.settings.snap_to;
+        let mut o = saved;
+        o.guides = true;
+        o.bounds = true;
+        o.centers = true;
+        o.nodes = true;
+        o.show = true;
+        self.settings.snap_to = o;
+        let q = self.snapped(page, p, skip, mods);
+        self.settings.snap_to = saved;
         q
     }
 
@@ -1375,6 +1410,10 @@ impl App {
         // Graph: typing into a node, or a line's label.
         if matches!(tool, Tool::Diagram | Tool::GraphLink) {
             self.graph_double_click(pos);
+            return;
+        }
+        // Tabla: a double click in a cell types into it (with Celdas or the selection).
+        if matches!(tool, Tool::Move | Tool::Cell) && self.cell_double_click(page, pt) {
             return;
         }
         // Chart: a double click on a chart opens its data table (with any tool that picks it).

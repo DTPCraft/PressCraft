@@ -182,7 +182,7 @@ fn insert_items() -> Vec<MItem> {
     vec![
         a("Texto", t(Tool::FrameText), None),
         sub("Formas y figuras", figure),
-        a("Tabla", t(Tool::Table), None),
+        a("Tabla…", Action::CreateTable, None),
         a("Gráfico", t(Tool::Chart), None),
         S(),
         a("Capa vacía", Action::NewLayer, None),
@@ -407,7 +407,18 @@ impl App {
             (Some("tabruler" | "tabdrag" | "tabhover" | "tabcarry" | "tabdrop"), 60) => self.test_tab_ruler(),
             // The handles of a pattern fill and of a gradient with the selection tool.
             (Some("fillgizmo"), 60) => self.test_fill_handles(false),
-            (Some("gradmove"), 60) => self.test_fill_handles(true),
+            (Some("gradmove" | "gradplus"), 60) => self.test_fill_handles(true),
+            // The «+» beside a gradient's line, with the pointer near it (a 0.3 of the way).
+            (Some("gradplus"), 80) => {
+                if let Some((_, s, e, _)) = self.grad_screen() {
+                    let at = s + (e - s) * 0.3;
+                    let dir = (e - s).normalized();
+                    self.pending_events.push(egui::Event::PointerMoved(at + egui::vec2(-dir.y, dir.x) * 14.0));
+                }
+            }
+            // A number field with the pointer over it: its arrows.
+            (Some("stepper"), 60) => self.test_corner_lines(),
+            (Some("stepper"), 80) => self.pending_events.push(egui::Event::PointerMoved(egui::pos2(160.0, 461.0))),
             // A line with arrowheads and node markers: the arrowhead editor, or Estilo.
             (Some("arrowedit"), 60) => self.test_arrow_line(true),
             (Some("strokepanel"), 60) => self.test_arrow_line(false),
@@ -431,6 +442,13 @@ impl App {
             // Chart: an example of every kind of chart; the sample with its data table open or a
             // series picked; a chart turned into objects, seen in Draw.
             (Some("chartkinds"), 60) => self.test_chart_kinds(),
+            (Some("tablemode"), 60) => self.test_table_mode(),
+            (Some("cornerlines"), 60) => self.test_corner_lines(),
+            (Some("threads"), 60) => self.test_threads(),
+            (Some(v @ ("tabledialog" | "tablestyles")), 60) => {
+                self.test_table_mode();
+                self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft { section: if v == "tablestyles" { 2 } else { 0 }, ..Default::default() }));
+            }
             (Some(v @ ("chartdata" | "chartsel")), 60) => self.test_chart_data(v == "chartdata"),
             (Some("chartexpand"), 60) => self.test_chart_data(false),
             (Some("chartexpand"), 70) => {
@@ -737,7 +755,6 @@ impl App {
         };
         let (w, h) = match tool {
             Tool::FrameText => (side * 1.8, side * 0.45),
-            Tool::Table => (side * 1.8, side * 0.9),
             Tool::Chart => (side * 2.1, side * 1.4),
             Tool::Line => (side * 1.4, 0.0),
             _ => (side, side),

@@ -14,6 +14,14 @@ pub fn draw(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, 
     if !st.visible() || local.elements().is_empty() {
         return;
     }
+    // Several lines side by side (a plain stroke's; motifs and brushes draw their own way).
+    if !st.lines.is_empty() && st.motif.is_none() {
+        for (path, sub) in multi_lines(local, st, closed) {
+            draw_line(target, &path, &sub, bbox, a, clip, closed);
+        }
+        draw_markers(target, local, st, a, clip, closed);
+        return;
+    }
     match &st.motif {
         Some(m) => {
             if m.keep_line {
@@ -87,6 +95,119 @@ fn draw_line(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect,
     let use_clip = own_clip.as_ref().or(clip);
     let paint_box = area.bounding_box().union(bbox);
     crate::paints::fill_path_rule(target, &area_sp, &area, &st.paint, paint_box, a, use_clip, FillRule::Winding);
+}
+
+/// The lines of a stroke of several lines, each as its own centred line: the outline moved across
+/// to where that line runs (the lines from the inside out, together inside, on or outside a closed
+/// outline as the stroke says; centred on an open one) and the line's own style.
+pub fn multi_lines(local: &BezPath, st: &StrokeStyle, closed: bool) -> Vec<(BezPath, StrokeStyle)> {
+    let lines = st.all_lines();
+    let total = st.band_width();
+    let start = if !closed {
+        -total / 2.0
+    } else {
+        match st.align {
+            StrokeAlign::Center => -total / 2.0,
+            StrokeAlign::Inside => -total,
+            StrokeAlign::Outside => 0.0,
+        }
+    };
+    // Which way is out: the side away from the largest loop's inside.
+    let subs = flat_subpaths(local);
+    let mut sign = 1.0;
+    if closed {
+        let biggest = subs.iter().map(|(p, _)| signed_area(p)).max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
+        sign = if biggest > 0.0 { -1.0 } else { 1.0 };
+    }
+    let mut out = vec![];
+    let mut pos = start;
+    for (paint, w, dash, gap) in lines {
+        let centre = pos + w / 2.0;
+        pos += w + gap;
+        if w <= 0.0 || paint.is_none() {
+            continue;
+        }
+        let mut path = BezPath::new();
+        for (pts, cl) in &subs {
+            let moved = offset_polyline(pts, *cl, centre * sign);
+            for (i, p) in moved.iter().enumerate() {
+                if i == 0 {
+                    path.move_to(*p);
+                } else {
+                    path.line_to(*p);
+                }
+            }
+            if *cl {
+                path.close_path();
+            }
+        }
+        let sub = StrokeStyle { paint, width: w, dash, cap: st.cap, join: st.join, miter: st.miter, align: StrokeAlign::Center, ..StrokeStyle::default() };
+        out.push((path, sub));
+    }
+    out
+}
+
+/// A path flattened into its sub-paths' points (and whether each is closed).
+fn flat_subpaths(path: &BezPath) -> Vec<(Vec<Point>, bool)> {
+    let mut subs: Vec<(Vec<Point>, bool)> = vec![];
+    kurbo::flatten(path.elements().iter().copied(), 0.05, |el| match el {
+        PathEl::MoveTo(p) => subs.push((vec![p], false)),
+        PathEl::LineTo(p) => {
+            if let Some((s, _)) = subs.last_mut() {
+                if s.last().is_none_or(|q| q.distance(p) > 1e-6) {
+                    s.push(p);
+                }
+            }
+        }
+        PathEl::ClosePath => {
+            if let Some((s, c)) = subs.last_mut() {
+                *c = true;
+                if s.len() > 1 && s.first().zip(s.last()).is_some_and(|(a, b)| a.distance(*b) < 1e-6) {
+                    s.pop();
+                }
+            }
+        }
+        _ => {}
+    });
+    subs.retain(|(s, _)| s.len() >= 2);
+    subs
+}
+
+fn signed_area(pts: &[Point]) -> f64 {
+    let n = pts.len();
+    (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum::<f64>() / 2.0
+}
+
+/// Points moved `d` along the right of their way (mitred at the corners, up to four times).
+fn offset_polyline(pts: &[Point], closed: bool, d: f64) -> Vec<Point> {
+    let n = pts.len();
+    if d.abs() < 1e-9 || n < 2 {
+        return pts.to_vec();
+    }
+    let seg_normal = |i: usize| -> Vec2 {
+        let (a, b) = (pts[i % n], pts[(i + 1) % n]);
+        let t = b - a;
+        let len = t.hypot();
+        if len < 1e-12 {
+            Vec2::ZERO
+        } else {
+            Vec2::new(-t.y / len, t.x / len)
+        }
+    };
+    (0..n)
+        .map(|i| {
+            let (np, nn) = if closed {
+                (seg_normal((i + n - 1) % n), seg_normal(i))
+            } else {
+                (seg_normal(if i == 0 { 0 } else { i - 1 }), seg_normal(if i + 1 < n { i } else { n - 2 }))
+            };
+            let m = np + nn;
+            let ml = m.hypot();
+            let dir = if ml < 1e-9 { nn } else { m / ml };
+            let cos = dir.dot(nn).max(0.25);
+            pts[i] + dir * (d / cos)
+        })
+        .collect()
 }
 
 /// The arrowheads at the ends (built-in or the line's own markers) and the markers on the nodes
@@ -712,7 +833,8 @@ pub fn stroke_bounds(path: &BezPath, st: &StrokeStyle) -> Rect {
     let closed = matches!(path.elements().last(), Some(PathEl::ClosePath));
     let points = st.width_points();
     let peak = points.as_ref().map(|p| p.iter().map(|w| w.w).fold(0.0f64, f64::max)).unwrap_or(1.0);
-    let w = st.width * peak.max(0.0);
+    // A stroke of several lines reaches as far as all of them together.
+    let w = if st.lines.is_empty() { st.width * peak.max(0.0) } else { st.band_width() };
     let reach = if closed {
         match st.align {
             StrokeAlign::Inside => 0.0,

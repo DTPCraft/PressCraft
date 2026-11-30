@@ -70,11 +70,11 @@ pub fn panel_name(id: u8) -> (&'static str, &'static str) {
 /// The panels of each card, per studio.
 pub fn cards(p: Persona) -> [Vec<u8>; 3] {
     match p {
-        Persona::Layout => [vec![P_COLOR, P_SWATCHES, P_STROKE], vec![P_LAYERS, P_STYLES, P_EFFECTS, P_GLYPHS], vec![P_CHARACTER, P_PARAGRAPH, P_TRANSFORM, P_ALIGN, P_WRAP, P_PREFLIGHT, P_HISTORY]],
-        Persona::Pixel => [vec![P_COLOR, P_SWATCHES, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
-        Persona::Vector => [vec![P_COLOR, P_SWATCHES, P_STROKE, P_GRADIENT], vec![P_LAYERS, P_EFFECTS, P_GLYPHS], vec![P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_NAVIGATOR, P_HISTORY]],
-        Persona::Trace => [vec![P_COLOR, P_SWATCHES], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
-        Persona::Graph | Persona::Chart => [vec![P_COLOR, P_SWATCHES], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
+        Persona::Layout => [vec![P_COLOR, P_STROKE], vec![P_LAYERS, P_STYLES, P_EFFECTS, P_GLYPHS], vec![P_CHARACTER, P_PARAGRAPH, P_TRANSFORM, P_ALIGN, P_WRAP, P_PREFLIGHT, P_HISTORY]],
+        Persona::Pixel => [vec![P_COLOR, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
+        Persona::Vector => [vec![P_COLOR, P_STROKE, P_GRADIENT], vec![P_LAYERS, P_EFFECTS, P_GLYPHS], vec![P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_NAVIGATOR, P_HISTORY]],
+        Persona::Trace => [vec![P_COLOR], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
+        Persona::Graph | Persona::Chart | Persona::Table => [vec![P_COLOR], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
     }
 }
 
@@ -150,6 +150,12 @@ impl App {
     }
 
     pub(crate) fn panel(&mut self, ui: &mut egui::Ui, id: u8) {
+        let right = ui.max_rect().right();
+        let r = ui.scope(|ui| self.panel_body(ui, id)).response.rect;
+        crate::theme::note_overflow(panel_name(id).0, r.right() - right);
+    }
+
+    fn panel_body(&mut self, ui: &mut egui::Ui, id: u8) {
         match id {
             P_COLOR => self.panel_color(ui),
             P_SWATCHES => self.panel_swatches(ui),
@@ -221,9 +227,23 @@ impl App {
                                     }
                                 }
                             }
-                            Kind::Text(tx) => {
-                                if !fill {
-                                    tx.stroke.paint = Paint::Solid(c);
+                            Kind::Text(_) => {
+                                // A text's colours go on its letters: the stroke on their own
+                                // stroke (made when it has none), the fill on a fill over them.
+                                if fill {
+                                    if let Some(Appearance::Fill(p)) = n.appearance.iter_mut().find(|a| a.is_fill()) {
+                                        *p = Paint::Solid(c);
+                                    }
+                                } else {
+                                    match n.appearance.iter_mut().find(|a| !a.is_fill()) {
+                                        Some(Appearance::Stroke(st)) => {
+                                            st.paint = Paint::Solid(c);
+                                            if st.width <= 0.0 {
+                                                st.width = stroke_w;
+                                            }
+                                        }
+                                        _ => n.appearance.push(Appearance::Stroke(StrokeStyle { paint: Paint::Solid(c), width: stroke_w.min(4.0), join: Join::Round, ..StrokeStyle::default() })),
+                                    }
                                 }
                             }
                             _ => {}
@@ -279,24 +299,47 @@ impl App {
                 }
             }
         });
+        // Two sections, as one palette: Color (the wheel, the sliders, the colour and its Hex,
+        // which «+» keeps in Muestras) and Muestras (the document's swatches).
         let c = self.edit_color();
-        if let Some(nc) = hsv_picker(ui, &pal, c) {
+        let mut picked: Option<Rgba> = None;
+        crate::theme::fold_section(ui, &pal, "color-sec-color", "Color", true, |ui| {
+            picked = self.color_section(ui, c, "panel");
+        });
+        if let Some(nc) = picked {
             self.set_edit_color(nc);
         }
-        // The colour model's sliders, Affinity's way (RGB, CMYK, HSB or grey: the one chosen
-        // last, at first the document's own), exact as typed.
         let c = self.edit_color();
+        let mut chosen: Option<Paint> = None;
+        crate::theme::fold_section(ui, &pal, "color-sec-swatches", "Muestras", true, |ui| {
+            chosen = self.swatches_section(ui, "panel", c);
+        });
+        if let Some(p) = chosen {
+            self.apply_swatch_pick(p);
+        }
+    }
+
+    /// The Color section: the colour wheel, the colour model's sliders (Affinity's way: RGB,
+    /// CMYK, HSB or grey, the one chosen last, at first the document's own), the colour itself
+    /// (to drag onto objects), its Hex and «+», which keeps it in Muestras. Returns a new colour.
+    pub(crate) fn color_section(&mut self, ui: &mut egui::Ui, c: Rgba, key: &str) -> Option<Rgba> {
+        let pal = self.pal;
+        let mut out = None;
+        if let Some(nc) = hsv_picker(ui, &pal, c) {
+            out = Some(nc);
+        }
+        let c = out.unwrap_or(c);
         let doc_model = self.tab().map(|t| crate::colorui::ColorModel::for_mode(t.doc.color_mode)).unwrap_or_default();
         let mut model = self.settings.color_model.unwrap_or(doc_model);
         if let Some(nc) = crate::colorui::editor(ui, &pal, c, &mut model) {
-            self.set_edit_color(nc);
+            out = Some(nc);
         }
         if Some(model) != self.settings.color_model && (self.settings.color_model.is_some() || model != doc_model) {
             self.settings.color_model = Some(model);
             self.settings.save();
         }
         crate::colorui::set_model(ui.ctx(), model);
-        let c = self.edit_color();
+        let c = out.unwrap_or(c);
         ui.horizontal(|ui| {
             // The colour itself, to drag onto any object.
             let (cr, cresp) = ui.allocate_exact_size(Vec2::new(30.0, 18.0), Sense::drag());
@@ -304,28 +347,143 @@ impl App {
             crate::dropstyle::source(&cresp, crate::dropstyle::StyleDrop::Color(c));
             cresp.on_hover_text(crate::keys::os("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo"));
             ui.label(RichText::new("Hex").size(11.5).color(pal.muted));
-            let key = ui.id().with("hex");
-            let mut s = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.to_hex());
-            let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(70.0));
+            let hex_key = egui::Id::new(("color-hex", key));
+            let mut s = ui.data(|d| d.get_temp::<String>(hex_key)).unwrap_or_else(|| c.to_hex());
+            let w = (ui.available_width() - 34.0).clamp(48.0, 76.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(w));
             if r.changed() {
                 if let Some(nc) = Rgba::parse_hex(&s) {
-                    self.set_edit_color(nc.with_a(c.a));
+                    out = Some(nc.with_a(c.a));
                 }
             }
             if r.has_focus() {
-                ui.data_mut(|d| d.insert_temp(key, s));
+                ui.data_mut(|d| d.insert_temp(hex_key, s));
             } else {
-                ui.data_mut(|d| d.remove::<String>(key));
+                ui.data_mut(|d| d.remove::<String>(hex_key));
+            }
+            // The colour mixed here, kept in Muestras.
+            if crate::theme::icon_button(ui, &pal, "plus", 22.0, false, "Añadir este color a Muestras").clicked() {
+                self.add_swatch(c);
             }
         });
+        out
+    }
+
+    /// Keeps a colour among the document's swatches (named after its Hex, or its CMYK values in
+    /// a print document).
+    pub(crate) fn add_swatch(&mut self, c: Rgba) {
+        let Some(tab) = self.tab() else { return };
+        let cmyk_doc = tab.doc.color_mode == ColorMode::Cmyk;
+        if tab.doc.swatches.iter().any(|s| s.color == c) {
+            let now = self.graph.now;
+            self.notify("Ese color ya está en Muestras.", now);
+            return;
+        }
+        let name = if cmyk_doc {
+            let [cc, m, y, k] = c.to_cmyk();
+            format!("C{:.0} M{:.0} Y{:.0} K{:.0}", cc * 100.0, m * 100.0, y * 100.0, k * 100.0)
+        } else {
+            format!("#{}", c.to_hex())
+        };
+        self.edit("Nueva muestra", |t| t.doc.swatches.push(Swatch { name, color: c, cmyk: cmyk_doc, spot: false }));
+    }
+
+    /// A swatch clicked: the fill's or the stroke's colour (or none).
+    fn apply_swatch_pick(&mut self, p: Paint) {
+        match p {
+            Paint::Solid(c) => self.set_edit_color(c),
+            Paint::None => {
+                if self.color_target == ColorTarget::Fill {
+                    self.fill = Paint::None;
+                } else {
+                    self.stroke.paint = Paint::None;
+                }
+                let fill = self.color_target == ColorTarget::Fill;
+                self.apply_paint_to_selection(fill);
+            }
+            _ => {}
+        }
+    }
+
+    /// Every colour the chosen objects use: fills, strokes, gradients' colours, mesh nodes,
+    /// letters (and what they hold).
+    pub(crate) fn colors_in_selection(&self) -> Vec<Rgba> {
+        let Some(tab) = self.tab() else { return vec![] };
+        let mut out: Vec<Rgba> = vec![];
+        fn paint(p: &Paint, out: &mut Vec<Rgba>) {
+            match p {
+                Paint::None => {}
+                Paint::Mesh(m) => out.extend(m.colors.iter().copied()),
+                p => {
+                    if let Some(g) = p.gradient() {
+                        out.extend(g.stops.iter().map(|s| s.1));
+                    } else if let Some(c) = p.main_color() {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        for n in tab.selected() {
+            n.walk(&mut |n| {
+                match &n.kind {
+                    Kind::Shape(s) => {
+                        paint(&s.fill, &mut out);
+                        if s.stroke.visible() {
+                            paint(&s.stroke.paint, &mut out);
+                        }
+                    }
+                    Kind::Text(t) => {
+                        paint(&t.fill, &mut out);
+                        if t.stroke.visible() {
+                            paint(&t.stroke.paint, &mut out);
+                        }
+                        if let Some(st) = tab.doc.story(t.story) {
+                            for p in &st.paras {
+                                for r in &p.runs {
+                                    out.push(r.fmt.color);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                for a in &n.appearance {
+                    match a {
+                        Appearance::Fill(p) => paint(p, &mut out),
+                        Appearance::Stroke(st) => paint(&st.paint, &mut out),
+                    }
+                }
+            });
+        }
+        out
     }
 
     fn panel_swatches(&mut self, ui: &mut egui::Ui) {
+        let c = self.edit_color();
+        if let Some(p) = self.swatches_section(ui, "panel", c) {
+            self.apply_swatch_pick(p);
+        }
+    }
+
+    /// The Muestras section: the document's swatches (those the chosen objects use marked),
+    /// dragged onto objects, clicked to pick (returned), double clicked to edit; «+ Color actual»
+    /// keeps `current`, «+ Tinta plana» names a spot ink.
+    pub(crate) fn swatches_section(&mut self, ui: &mut egui::Ui, key: &str, current: Rgba) -> Option<Paint> {
         let pal = self.pal;
-        let Some(tab) = self.tab() else { return };
+        let tab = self.tab()?;
         let swatches = tab.doc.swatches.clone();
         let cmyk_doc = tab.doc.color_mode == ColorMode::Cmyk;
-        let draft_id = egui::Id::new(SWATCH_DRAFT);
+        let used = self.colors_in_selection();
+        let is_used = |c: Rgba| c.a > 0.0 && used.iter().any(|u| (u.r - c.r).abs() < 0.003 && (u.g - c.g).abs() < 0.003 && (u.b - c.b).abs() < 0.003);
+        let used_count = swatches.iter().filter(|s| is_used(s.color)).count();
+        if used_count > 0 {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                used_mark(ui.painter(), r.center(), &pal);
+                ui.label(RichText::new(if used_count == 1 { "1 muestra en la selección".to_string() } else { format!("{used_count} muestras en la selección") }).size(11.0).color(pal.muted));
+            });
+        }
+        let draft_id = egui::Id::new((SWATCH_DRAFT, key));
         let mut draft: SwatchDraft = ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_default();
         let cell = 22.0;
         let per_row = ((ui.available_width() + 4.0) / (cell + 4.0)).floor().max(1.0) as usize;
@@ -348,6 +506,10 @@ impl App {
                     if s.spot {
                         spot_mark(ui.painter(), r);
                     }
+                    let in_sel = is_used(s.color);
+                    if in_sel {
+                        used_mark(ui.painter(), r.right_bottom() - Vec2::new(3.0, 3.0), &pal);
+                    }
                     if draft.open && draft.edit == Some(idx) {
                         ui.painter().rect_stroke(r.expand(2.0), 6.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
                     }
@@ -358,6 +520,7 @@ impl App {
                         format!("#{}", s.color.to_hex())
                     };
                     let tip = if s.spot { format!("{} — tinta plana · {values}", s.name) } else { format!("{} — {values}", s.name) };
+                    let tip = if in_sel { format!("{tip} · en la selección") } else { tip };
                     let resp = resp.on_hover_text(tip);
                     if resp.double_clicked() {
                         draft = SwatchDraft::of(idx, s);
@@ -385,13 +548,11 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button("+ Color actual").on_hover_text("Guarda el color actual como muestra del documento").clicked() {
-                let c = self.edit_color();
-                let n = swatches.len();
-                self.edit("Nueva muestra", |t| t.doc.swatches.push(Swatch { name: format!("Muestra {n}"), color: c, cmyk: cmyk_doc, spot: false }));
+                self.add_swatch(current);
             }
             if ui.button("+ Tinta plana").on_hover_text("Una tinta con nombre que se imprime en su propia plancha, con su lineatura (Imprimir ▸ Salida ▸ Tintas planas)").clicked() {
                 let n = swatches.iter().filter(|s| s.spot).count() + 1;
-                let c = self.edit_color();
+                let c = current;
                 draft = SwatchDraft { open: true, edit: None, name: format!("Tinta plana {n}"), color: [c.r, c.g, c.b, 1.0], spot: true };
             }
         });
@@ -404,7 +565,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(if draft.edit.is_some() { "Editar muestra" } else { "Nueva tinta plana" }).font(crate::theme::semibold(12.5)).color(pal.ink));
                 ui.add_space(2.0);
-                egui::Grid::new("swatch-draft-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                egui::Grid::new(("swatch-draft-grid", key)).num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label(RichText::new("Nombre").size(12.0).color(pal.muted));
                     let name = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width((ui.available_width() - 4.0).max(80.0)).hint_text("Nombre de la tinta"));
                     if name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -496,21 +657,6 @@ impl App {
                 }
             });
         }
-        if let Some(p) = pick {
-            match p {
-                Paint::Solid(c) => self.set_edit_color(c),
-                Paint::None => {
-                    if self.color_target == ColorTarget::Fill {
-                        self.fill = Paint::None;
-                    } else {
-                        self.stroke.paint = Paint::None;
-                    }
-                    let fill = self.color_target == ColorTarget::Fill;
-                    self.apply_paint_to_selection(fill);
-                }
-                _ => {}
-            }
-        }
         if let Some(i) = remove {
             self.edit("Eliminar muestra", |t| {
                 if i < t.doc.swatches.len() {
@@ -518,6 +664,7 @@ impl App {
                 }
             });
         }
+        pick
     }
 
     fn panel_stroke(&mut self, ui: &mut egui::Ui) {
@@ -532,7 +679,7 @@ impl App {
         let before = st.clone();
         ui.horizontal(|ui| {
             ui.label("Grosor");
-            ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).suffix(" pt"));
+            crate::theme::num_field!(ui, &mut st.width, 0.0..=500.0, ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).suffix(" pt")));
         });
         ui.horizontal(|ui| {
             ui.label("Extremo");
@@ -544,7 +691,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.label("Límite de inglete");
-            ui.add(egui::DragValue::new(&mut st.miter).range(1.0..=50.0));
+            crate::theme::num_field!(ui, &mut st.miter, 1.0..=50.0, ui.add(egui::DragValue::new(&mut st.miter).range(1.0..=50.0)));
         });
         ui.horizontal(|ui| {
             ui.label("Discontinua");
@@ -800,41 +947,36 @@ impl App {
         let Some(tab) = self.tab() else { return };
         let k = tab.doc.unit.pts(tab.doc.dpi);
         let u = tab.doc.unit.short();
-        egui::Grid::new("info").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
-            if let Some((pg, p)) = self.cursor_pt {
-                let z = tab.zero_of(pg);
-                ui.label(RichText::new("Puntero").color(pal.muted));
-                ui.label(format!("X {:.1}  Y {:.1} {u}", (p.x - z.x) / k, (p.y - z.y) / k));
-                ui.end_row();
+        // Each item's name over its value (Pixelmator's Info): the values wrap inside the
+        // palette, however long they are.
+        let item = |ui: &mut egui::Ui, name: &str, value: String| {
+            ui.label(RichText::new(name).size(11.0).color(pal.muted));
+            ui.add(egui::Label::new(RichText::new(value).size(12.5).color(pal.ink)).wrap());
+            ui.add_space(3.0);
+        };
+        if let Some((pg, p)) = self.cursor_pt {
+            let z = tab.zero_of(pg);
+            item(ui, "Puntero", format!("X {:.1}  Y {:.1} {u}", (p.x - z.x) / k, (p.y - z.y) / k));
+        }
+        if let Some(b) = tab.sel_bounds() {
+            item(ui, "Selección", format!("{:.1} × {:.1} {u}", b.width() / k, b.height() / k));
+        }
+        if let Some(s) = &tab.psel {
+            if let Some((x0, y0, x1, y1)) = s.bounds_px() {
+                let f = tab.doc.dpi / 72.0 / s.scale;
+                item(ui, "Píxeles seleccionados", format!("{:.0} × {:.0} px", (x1 - x0) as f64 * f, (y1 - y0) as f64 * f));
             }
-            if let Some(b) = tab.sel_bounds() {
-                ui.label(RichText::new("Selección").color(pal.muted));
-                ui.label(format!("{:.1} × {:.1} {u}", b.width() / k, b.height() / k));
-                ui.end_row();
-            }
-            if let Some(s) = &tab.psel {
-                if let Some((x0, y0, x1, y1)) = s.bounds_px() {
-                    let f = tab.doc.dpi / 72.0 / s.scale;
-                    ui.label(RichText::new("Píxeles seleccionados").color(pal.muted));
-                    ui.label(format!("{:.0} × {:.0} px", (x1 - x0) as f64 * f, (y1 - y0) as f64 * f));
-                    ui.end_row();
-                }
-            }
-            ui.label(RichText::new("Documento").color(pal.muted));
-            ui.label(format!("{} página{} · {:.0} ppp", tab.doc.pages.len(), if tab.doc.pages.len() == 1 { "" } else { "s" }, tab.doc.dpi));
-            ui.end_row();
-            let mut counts = (0, 0, 0, 0);
-            tab.doc.all_nodes(&mut |n| match n.kind {
-                Kind::Shape(_) => counts.0 += 1,
-                Kind::Text(_) => counts.1 += 1,
-                Kind::Pixel(_) => counts.2 += 1,
-                Kind::Adjust(_) => counts.3 += 1,
-                _ => {}
-            });
-            ui.label(RichText::new("Objetos").color(pal.muted));
-            ui.label(format!("{} formas · {} textos · {} píxeles · {} ajustes", counts.0, counts.1, counts.2, counts.3));
-            ui.end_row();
+        }
+        item(ui, "Documento", format!("{} página{} · {:.0} ppp", tab.doc.pages.len(), if tab.doc.pages.len() == 1 { "" } else { "s" }, tab.doc.dpi));
+        let mut counts = (0, 0, 0, 0);
+        tab.doc.all_nodes(&mut |n| match n.kind {
+            Kind::Shape(_) => counts.0 += 1,
+            Kind::Text(_) => counts.1 += 1,
+            Kind::Pixel(_) => counts.2 += 1,
+            Kind::Adjust(_) => counts.3 += 1,
+            _ => {}
         });
+        item(ui, "Objetos", format!("{} formas · {} textos · {} píxeles · {} ajustes", counts.0, counts.1, counts.2, counts.3));
     }
 
     fn panel_history(&mut self, ui: &mut egui::Ui) {
@@ -940,8 +1082,9 @@ pub fn hsv_picker(ui: &mut egui::Ui, pal: &Pal, c: Rgba) -> Option<Rgba> {
     out
 }
 
+/// A small muted note; it wraps at the room left (beside a control too), never past its card.
 pub fn small_label(ui: &mut egui::Ui, pal: &Pal, s: &str) {
-    ui.label(RichText::new(s).size(11.5).color(pal.muted));
+    ui.add(egui::Label::new(RichText::new(s).size(11.5).color(pal.muted)).wrap());
 }
 
 pub fn section(ui: &mut egui::Ui, pal: &Pal, s: &str) {
@@ -974,4 +1117,10 @@ fn spot_mark(p: &egui::Painter, r: Rect) {
     let c = egui::pos2(r.right() - 5.0, r.bottom() - 5.0);
     p.circle(c, 4.2, Color32::WHITE, Stroke::new(0.8, Color32::from_black_alpha(110)));
     p.circle_filled(c, 1.7, Color32::from_gray(30));
+}
+
+/// The mark on a swatch the chosen objects use: a small dot in the accent colour, ringed white.
+pub(crate) fn used_mark(p: &egui::Painter, at: egui::Pos2, pal: &crate::theme::Pal) {
+    p.circle_filled(at, 4.2, egui::Color32::WHITE);
+    p.circle_filled(at, 3.0, pal.accent);
 }

@@ -33,10 +33,14 @@ pub enum Persona {
     /// Keynote, Excel, LibreOffice). They are objects of any document; its new documents are
     /// Draw's.
     Chart,
+    /// Tables (InDesign's, Pages' and Numbers'): made from a dialog, with rows and columns
+    /// inserted, deleted, merged, split and sized; each cell holds text, a formula, a picture or a
+    /// graphic. Its new documents are Form's.
+    Table,
 }
 
 impl Persona {
-    pub const ALL: [Persona; 6] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Graph, Persona::Chart];
+    pub const ALL: [Persona; 7] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Graph, Persona::Chart, Persona::Table];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -47,6 +51,7 @@ impl Persona {
             Persona::Trace => "Trace",
             Persona::Graph => "Graph",
             Persona::Chart => "Chart",
+            Persona::Table => "Tabla",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -58,6 +63,7 @@ impl Persona {
             Persona::Trace => "mode-trace",
             Persona::Graph => "mode-graph",
             Persona::Chart => "mode-chart",
+            Persona::Table => "mode-table",
         }
     }
     pub fn idx(self) -> usize {
@@ -68,6 +74,7 @@ impl Persona {
             Persona::Trace => 3,
             Persona::Graph => 4,
             Persona::Chart => 5,
+            Persona::Table => 6,
         }
     }
     pub fn description(self) -> &'static str {
@@ -78,6 +85,7 @@ impl Persona {
             Persona::Trace => "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables, con vista previa al momento. Referencias: VectorAI 2, Vectorize 2 y PowerTRACE.",
             Persona::Graph => "Diagramas que se ordenan solos: mapas mentales, organigramas, diagramas de flujo, árboles, mapas radiales y redes, interactivos y reorganizables; desde un esquema de texto. Referencias: OmniGraffle, Lucidchart, MindNode y XMind.",
             Persona::Chart => "Gráficos de datos desde una tabla: columnas, barras, líneas, áreas, circulares y de anillo, dispersión, burbujas, radiales, mixtos, cascada, embudo, histograma, cajas, cotizaciones y rectángulos; con ejes, leyendas, etiquetas, tendencias y barras de error. Referencias: Numbers, Keynote, Excel, LibreOffice y OnlyOffice.",
+            Persona::Table => "Tablas que se crean con nombre, filas, columnas, cabecera y estilo: insertar y eliminar filas y columnas, combinar y dividir celdas, altura y ancho óptimos o iguales; cada celda guarda texto, fórmulas, imágenes o gráficos. Referencias: InDesign, Pages, Numbers, Affinity Publisher y CorelDRAW.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -90,7 +98,7 @@ impl Persona {
     pub fn doc_kind(self) -> DocKind {
         match self {
             Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => DocKind::Vector,
-            Persona::Layout => DocKind::Layout,
+            Persona::Layout | Persona::Table => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
     }
@@ -217,6 +225,9 @@ pub struct DocTab {
     /// within the selection's box (0..1 across and down, or beyond it), so it moves and grows
     /// with it; for another selection it's the box's middle again.
     pub pivot: Option<(Vec<u64>, kurbo::Point)>,
+    /// The reference point chosen in Transformar (0..1 across and down the selection's box):
+    /// where the centre point sits unless it was moved by hand.
+    pub ref_uv: kurbo::Point,
     /// An HDR document's view exposure in stops (colours brighter than white come in below 0).
     pub exposure: f32,
 }
@@ -250,6 +261,7 @@ impl DocTab {
             fit_state: None,
             last_view: Rect::NOTHING,
             pivot: None,
+            ref_uv: kurbo::Point::new(0.5, 0.5),
             exposure: 0.0,
         }
     }
@@ -264,7 +276,7 @@ impl DocTab {
     pub fn pivot_in_box(&self, f: kurbo::Affine, b: kurbo::Rect) -> kurbo::Point {
         let uv = match &self.pivot {
             Some((ids, uv)) if *ids == self.sel => *uv,
-            _ => kurbo::Point::new(0.5, 0.5),
+            _ => self.ref_uv,
         };
         f * kurbo::Point::new(b.x0 + uv.x * b.width(), b.y0 + uv.y * b.height())
     }
@@ -589,6 +601,18 @@ pub struct Settings {
     pub known_modes: Vec<Persona>,
     /// The Trace mode's options, as last used.
     pub trace: crate::trace::TraceOpts,
+    /// Transformar's reference point: 0..=8 across and down (top left … bottom right; 4 the
+    /// centre), and whether each object turns, flips and scales from its own one.
+    pub xf_ref: u8,
+    pub xf_each: bool,
+}
+
+impl Settings {
+    /// The reference point as a place in a box (0..1 across and down).
+    pub fn ref_uv(&self) -> kurbo::Point {
+        let k = self.xf_ref.min(8);
+        kurbo::Point::new((k % 3) as f64 / 2.0, (k / 3) as f64 / 2.0)
+    }
 }
 
 impl Default for Settings {
@@ -619,6 +643,8 @@ impl Default for Settings {
             tooltips: true,
             known_modes: Persona::ALL.to_vec(),
             trace: crate::trace::TraceOpts::default(),
+            xf_ref: 4,
+            xf_each: false,
         }
     }
 }
@@ -703,7 +729,7 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 6],
+    pub tools: [Tool; 7],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
     /// Graph: the chosen node or line of a diagram, and the text typed into it.
@@ -746,6 +772,10 @@ pub struct App {
     pub tab_keys: Vec<bool>,
     /// PRESSCRAFT_TEST=alltools: every tool tried on the canvas (src/tooltest.rs).
     pub tooltest: Option<crate::tooltest::ToolTest>,
+    /// PRESSCRAFT_TEST=overflow: the check that everything fits in its palette or window, and
+    /// what it is showing now.
+    pub overflowtest: Option<crate::overflowtest::OverflowTest>,
+    pub overflow_label: String,
     pub last_filter: Option<crate::filters::Filter>,
     pub composite_cache: Option<(u64, usize, Arc<tiny_skia::Pixmap>)>,
     pub cursor_pt: Option<(usize, kurbo::Point)>,
@@ -771,6 +801,11 @@ pub struct App {
     pub zero_drag: Option<kurbo::Point>,
     /// The last value dragged in a panel (one undo step per burst).
     pub last_live: Option<(String, std::time::Instant)>,
+    /// Duplicación avanzada: the last copies made and the transform of what they were copied
+    /// from (what was done to them since is the step the next copy repeats), and the palette's
+    /// settings.
+    pub dup_track: Option<(Vec<u64>, kurbo::Affine)>,
+    pub dup: crate::duplicate::DupParams,
     pub glyph_tex: Option<(egui::TextureHandle, Vec<char>, usize)>,
     pub font_search: String,
     /// A font shown on the text before it's chosen: the document, its text as it was, the family
@@ -795,6 +830,11 @@ pub struct App {
     pub look_sel: Option<(u64, crate::palettes::LookPick)>,
     /// The table cell being edited: object, row, column.
     pub table_cell: Option<(u64, usize, usize)>,
+    /// Tabla: the last cell of the chosen range, when more than one cell is chosen.
+    pub table_cell_end: Option<(usize, usize)>,
+    /// Tabla: the cell being typed into on the Lienzo, and the frames its field has been open.
+    pub cell_typing: Option<(u64, usize, usize)>,
+    pub cell_focus: u32,
     /// The palette sprung open from the Tools sidebar, and since when the pointer is off it.
     pub spring: Option<u8>,
     pub spring_left: Option<f64>,
@@ -846,7 +886,7 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell],
             trace: crate::traceui::TraceState::default(),
             graph: crate::graphui::GraphState::default(),
             chart: crate::chartui::ChartState::default(),
@@ -887,6 +927,8 @@ impl App {
             pending_events: vec![],
             tab_keys: vec![],
             tooltest: (std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("alltools")).then(crate::tooltest::ToolTest::new),
+            overflowtest: (std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("overflow")).then(crate::overflowtest::OverflowTest::new),
+            overflow_label: String::new(),
             last_filter: None,
             composite_cache: None,
             cursor_pt: None,
@@ -905,6 +947,8 @@ impl App {
             guide_drag: None,
             zero_drag: None,
             last_live: None,
+            dup_track: None,
+            dup: crate::duplicate::DupParams::default(),
             glyph_tex: None,
             font_search: String::new(),
             font_preview: None,
@@ -917,6 +961,9 @@ impl App {
             mesh_sel: None,
             look_sel: None,
             table_cell: None,
+            table_cell_end: None,
+            cell_typing: None,
+            cell_focus: 0,
             spring: None,
             spring_left: None,
             spring_sticky: false,
@@ -953,6 +1000,7 @@ impl App {
                     "trace" | "vectorizar" => Persona::Trace,
                     "graph" | "diagrama" | "diagramas" => Persona::Graph,
                     "chart" | "grafico" | "gráfico" | "graficos" | "gráficos" => Persona::Chart,
+                    "tabla" | "table" | "tablas" | "tables" => Persona::Table,
                     _ => Persona::Layout,
                 };
                 app.open_sample(which);
@@ -1000,6 +1048,12 @@ impl App {
             // Chart: a page with example charts, ready to edit.
             Persona::Chart => {
                 let tab = self.chart_sample_tab();
+                self.docs.push(tab);
+                self.active = self.docs.len() - 1;
+            }
+            // Tabla: a page with example tables (a formula, merged cells, a picture, a chart).
+            Persona::Table => {
+                let tab = self.table_sample_tab();
                 self.docs.push(tab);
                 self.active = self.docs.len() - 1;
             }
@@ -1255,6 +1309,7 @@ impl eframe::App for App {
         }
         self.screenshot_step(&ctx, now);
         self.tool_test_step(&ctx);
+        self.overflow_test_step(&ctx);
         // Trace: the picture to trace, the trace being made in the background and the finished
         // one shown over the picture.
         self.trace_step(&ctx);
@@ -1697,6 +1752,7 @@ impl App {
                         Persona::Trace => "Fotos y dibujos a curvas",
                         Persona::Graph => "Organigramas, flujos y mapas",
                         Persona::Chart => "Barras, sectores y líneas",
+                        Persona::Table => "Tablas con fórmulas e imágenes",
                     };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
                     if resp.on_hover_text(persona.description()).clicked() {

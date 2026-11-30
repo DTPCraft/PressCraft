@@ -19,6 +19,8 @@ use std::hash::{Hash, Hasher};
 const R1: kurbo::Rect = kurbo::Rect::new(60.0, 60.0, 200.0, 200.0);
 const R2: kurbo::Rect = kurbo::Rect::new(320.0, 60.0, 460.0, 200.0);
 const LINE: [Point; 3] = [Point::new(60.0, 300.0), Point::new(260.0, 300.0), Point::new(460.0, 300.0)];
+/// Where Tabla's test table is (its top-left corner, points).
+const TABLE_AT: Point = Point::new(60.0, 360.0);
 
 /// What a tool may change.
 #[derive(Clone, PartialEq)]
@@ -115,6 +117,8 @@ fn expected(tool: Tool, pixel: bool) -> &'static str {
         Tool::Gradient if pixel => "píxeles",
         // Trace: a click picks the picture to vectorize (and selects it).
         Tool::Trace => "selección",
+        // Tabla's cells: a drag over a table chooses cells.
+        Tool::Cell => "nodos o celdas",
         _ => "documento",
     }
 }
@@ -147,7 +151,7 @@ fn vector_tab() -> DocTab {
     let rect = |tab: &mut DocTab, r: kurbo::Rect, c: u32, name: &str| {
         let id = tab.doc.new_id();
         let fill = Paint::Solid(Rgba::hex(c));
-        tab.insert(0, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: r.width(), h: r.height(), r: 0.0, rc: None }, fill, stroke: StrokeStyle::default(), xf: Xf::translate(r.x0, r.y0), frame: false })));
+        tab.insert(0, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: r.width(), h: r.height(), r: 0.0, rc: None, ck: None }, fill, stroke: StrokeStyle::default(), xf: Xf::translate(r.x0, r.y0), frame: false })));
     };
     rect(&mut tab, R1, 0x888888, "Gris");
     rect(&mut tab, R2, 0x3366CC, "Azul");
@@ -164,7 +168,7 @@ fn photo_tab() -> DocTab {
     let mut tab = DocTab::new(crate::fileio::doc_from_pixmap(crate::raster::landscape(1200, 800, false), "Prueba de herramientas"), None);
     for (r, c, name) in [(R1, 0x888888, "Gris"), (R2, 0x3366CC, "Azul")] {
         let id = tab.doc.new_id();
-        tab.insert(0, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: r.width(), h: r.height(), r: 0.0, rc: None }, fill: Paint::Solid(Rgba::hex(c)), stroke: StrokeStyle::default(), xf: Xf::translate(r.x0, r.y0), frame: false })));
+        tab.insert(0, Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: r.width(), h: r.height(), r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::hex(c)), stroke: StrokeStyle::default(), xf: Xf::translate(r.x0, r.y0), frame: false })));
     }
     let id = tab.doc.new_id();
     let path = VPath { subs: vec![SubPath { nodes: LINE.iter().map(|p| PNode::corner(p.x, p.y)).collect(), closed: false }] };
@@ -240,6 +244,13 @@ impl App {
             tab.insert(0, node);
             tab.sel.clear();
         }
+        // Tabla's page also holds a table of 3 × 3 cells, below the line.
+        if persona == Persona::Table {
+            let id = tab.doc.new_id();
+            let t = TableData::new(300.0, 90.0, 3, 3);
+            tab.insert(0, Node::new(id, "Tabla", Kind::Shape(ShapeData { geom: Geom::Table(Box::new(t)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(TABLE_AT.x, TABLE_AT.y), frame: false })));
+            tab.sel.clear();
+        }
         self.docs = vec![tab];
         self.trace = crate::traceui::TraceState::default();
         self.graph = crate::graphui::GraphState::default();
@@ -252,6 +263,8 @@ impl App {
         self.node_more.clear();
         self.mesh_sel = None;
         self.table_cell = None;
+        self.table_cell_end = None;
+        self.cell_typing = None;
         self.threading = None;
         self.flyout = None;
         self.hide_ui = false;
@@ -380,6 +393,8 @@ impl App {
                     _ => drag(&mut plan, &mut f, a, b),
                 }
             }
+            // Tabla: from the first cell of the table's middle row to the last one.
+            Tool::Cell => drag(&mut plan, &mut f, TABLE_AT + kurbo::Vec2::new(50.0, 45.0), TABLE_AT + kurbo::Vec2::new(250.0, 75.0)),
             _ => drag(&mut plan, &mut f, a, b),
         }
         plan

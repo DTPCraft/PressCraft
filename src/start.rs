@@ -24,7 +24,7 @@ const IN: f64 = 72.0;
 pub fn categories(p: Persona) -> &'static [&'static str] {
     match p {
         Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => &["Todos", "Impresión", "Pantalla y web", "Redes sociales", "Dispositivos", "Iconos y logotipos", "Ilustración"],
-        Persona::Layout => &["Todos", "Impresión", "Libros", "Revistas", "Folletos y papelería", "Carteles", "Presentaciones"],
+        Persona::Layout | Persona::Table => &["Todos", "Impresión", "Libros", "Revistas", "Folletos y papelería", "Carteles", "Presentaciones"],
         Persona::Pixel => &["Todos", "Fotografía", "Pantalla", "Redes sociales", "Dispositivos", "Arte digital", "Texturas"],
     }
 }
@@ -70,7 +70,12 @@ pub fn presets(p: Persona, cat: usize) -> Vec<Preset> {
         return (1..categories(p).len()).flat_map(|c| presets(p, c)).collect();
     }
     // Trace's and Graph's new documents are Draw's.
-    let p = if matches!(p, Persona::Trace | Persona::Graph | Persona::Chart) { Persona::Vector } else { p };
+    let p = match p {
+        Persona::Trace | Persona::Graph | Persona::Chart => Persona::Vector,
+        // Tabla's new documents are Form's.
+        Persona::Table => Persona::Layout,
+        p => p,
+    };
     match (p, cat) {
         (Persona::Vector, 1) => vec![mm("A4", 210.0, 297.0), mm("A5", 148.0, 210.0), mm("A3", 297.0, 420.0), inch("Carta", 8.5, 11.0), inch("Tabloide", 11.0, 17.0), mm("Tarjeta de visita", 85.0, 55.0), mm("Postal", 148.0, 105.0), cm("Cartel 50 × 70 cm", 50.0, 70.0)],
         (Persona::Vector, 2) => vec![screen("Escritorio Full HD", 1920.0, 1080.0), screen("Web 1440", 1440.0, 900.0), screen("Web 1280", 1280.0, 800.0), screen("4K", 3840.0, 2160.0), screen("Banner horizontal", 728.0, 90.0), screen("Anuncio rectangular", 300.0, 250.0)],
@@ -89,7 +94,7 @@ pub fn presets(p: Persona, cat: usize) -> Vec<Preset> {
         (Persona::Pixel, 4) => vec![screen("iPhone", 1179.0, 2556.0), screen("iPhone Pro Max", 1290.0, 2796.0), screen("iPad Pro", 2048.0, 2732.0), screen("MacBook Pro", 3024.0, 1964.0), screen("Apple Watch", 410.0, 502.0)],
         (Persona::Pixel, 5) => vec![photo("Lienzo 3000 × 2000", 3000.0, 2000.0, 300.0), photo("Cuadrado 4096", 4096.0, 4096.0, 300.0), print_px("A3 a 300 ppp", 297.0, 420.0), photo("Panorámico", 6000.0, 2500.0, 300.0)],
         (Persona::Pixel, _) => vec![screen("Textura 512", 512.0, 512.0), screen("Textura 1024", 1024.0, 1024.0), screen("Textura 2048", 2048.0, 2048.0), screen("Textura 4096", 4096.0, 4096.0)],
-        (Persona::Trace | Persona::Graph | Persona::Chart, _) => vec![],
+        (Persona::Trace | Persona::Graph | Persona::Chart | Persona::Table, _) => vec![],
     }
 }
 
@@ -119,7 +124,7 @@ fn apply_preset(st: &mut NewDocState, p: &Preset) {
 pub fn apply_mode(st: &mut NewDocState, p: Persona) {
     st.kind = p.doc_kind();
     st.category = 0;
-    let layout = p == Persona::Layout;
+    let layout = matches!(p, Persona::Layout | Persona::Table);
     st.pages = if layout { 2 } else { 1 };
     st.facing = layout;
     st.margins = if layout { 12.7 * MM } else { 0.0 };
@@ -434,7 +439,7 @@ impl App {
             });
             ui.end_row();
             ui.label("Resolución");
-            ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).speed(1.0).suffix(" ppp"));
+            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).speed(1.0).suffix(" ppp")));
             ui.end_row();
             // The colour mode (RGB, CMYK, LAB, grey, HDR) and its profile, Affinity's way: the
             // profiles listed are the ones that suit the mode.
@@ -449,9 +454,9 @@ impl App {
             crate::colorui::profile_combo(ui, &pal, "start-profile", st.color, &mut st.profile, fw);
             ui.end_row();
             match mode {
-                Persona::Layout => {
+                Persona::Layout | Persona::Table => {
                     ui.label("Páginas");
-                    ui.add(egui::DragValue::new(&mut st.pages).range(1..=999));
+                    crate::theme::num_field!(ui, &mut st.pages, 1..=999, ui.add(egui::DragValue::new(&mut st.pages).range(1..=999)));
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut st.facing, "Páginas enfrentadas");
@@ -460,7 +465,7 @@ impl App {
                     crate::dialogs_ui::unit_field(ui, &mut st.margins, st.unit, st.dpi);
                     ui.end_row();
                     ui.label("Columnas");
-                    ui.add(egui::DragValue::new(&mut st.columns).range(1..=12));
+                    crate::theme::num_field!(ui, &mut st.columns, 1..=12, ui.add(egui::DragValue::new(&mut st.columns).range(1..=12)));
                     ui.end_row();
                     ui.label("Medianil");
                     crate::dialogs_ui::unit_field(ui, &mut st.gutter, st.unit, st.dpi);
@@ -471,7 +476,7 @@ impl App {
                 }
                 Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => {
                     ui.label("Lienzos");
-                    ui.add(egui::DragValue::new(&mut st.pages).range(1..=99));
+                    crate::theme::num_field!(ui, &mut st.pages, 1..=99, ui.add(egui::DragValue::new(&mut st.pages).range(1..=99)));
                     ui.end_row();
                     ui.label("Sangrado");
                     crate::dialogs_ui::unit_field(ui, &mut st.bleed, st.unit, st.dpi);

@@ -38,52 +38,91 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
         }
     };
     fill_rect(target, &mut paint, Rect::new(0.0, 0.0, t.w, t.h), t.fill);
+    let heads = t.header_count();
     for r in 0..t.rows {
         let row = Rect::new(0.0, t.row_y(r), t.w, t.row_y(r + 1));
-        if t.header && r == 0 {
+        if r < heads {
             fill_rect(target, &mut paint, row, t.header_fill);
         } else if let Some(s) = t.stripe {
-            let body = if t.header { r - 1 } else { r };
-            if body % 2 == 1 {
+            if (r - heads) % 2 == 1 {
                 fill_rect(target, &mut paint, row, s);
             }
         }
     }
-    // Cell text.
+    // A cell's own clip (its box, merged cells together).
+    let cell_mask = |target: &Pixmap, cell: Rect| -> Option<Mask> {
+        let mut m = Mask::new(target.width(), target.height())?;
+        let sp = to_skia_path(&kurbo::Shape::to_path(&cell, 0.1))?;
+        m.fill_path(&sp, FillRule::Winding, false, skia_xf(a));
+        if let Some(c0) = clip {
+            for (v, c) in m.data_mut().iter_mut().zip(c0.data()) {
+                *v = ((*v as u32 * *c as u32) / 255) as u8;
+            }
+        }
+        Some(m)
+    };
+    // Pictures and graphics, fitted whole into their cells.
+    for o in &t.objects {
+        if o.row >= t.rows || o.col >= t.cols || t.covered(o.row, o.col) {
+            continue;
+        }
+        let cell = t.span_rect(o.row, o.col);
+        let inner = cell.inset(-t.pad);
+        if inner.width() <= 1.0 || inner.height() <= 1.0 {
+            continue;
+        }
+        let m = cell_mask(target, cell);
+        match &o.content {
+            CellContent::Image(r) => {
+                let (pw, ph) = (r.w() as f64, r.h() as f64);
+                let k = (inner.width() / pw).min(inner.height() / ph);
+                let at = Affine::translate((inner.center().x - pw * k / 2.0, inner.center().y - ph * k / 2.0)) * Affine::scale(k);
+                target.draw_pixmap(0, 0, r.0.as_ref().as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, skia_xf(a * at), m.as_ref());
+            }
+            CellContent::Graphic(n) => {
+                let Some(b) = n.page_bounds() else { continue };
+                if b.width() <= 0.0 || b.height() <= 0.0 {
+                    continue;
+                }
+                let k = (inner.width() / b.width()).min(inner.height() / b.height());
+                let at = Affine::translate(inner.center().to_vec2()) * Affine::scale(k) * Affine::translate(-b.center().to_vec2());
+                crate::render::render_node(ctx, n, target, a * at, m.as_ref());
+            }
+        }
+    }
+    // Cell text (what formulas compute).
     let face = ctx.fonts.face(&t.family, &t.style).or_else(|| ctx.fonts.face("Helvetica", "Regular"));
     let bold = ctx.fonts.face(&t.family, "Bold").or_else(|| face.clone());
     if let Some(face) = face {
         for r in 0..t.rows {
             for c in 0..t.cols {
-                let text = t.cell(r, c);
+                if t.covered(r, c) {
+                    continue;
+                }
+                let text = t.display(r, c);
                 if text.is_empty() {
                     continue;
                 }
-                let head = t.header && r == 0;
+                let head = r < heads;
                 let font = if head { bold.clone().unwrap_or(face.clone()) } else { face.clone() };
-                let cell = t.cell_rect(r, c);
+                let cell = t.span_rect(r, c);
                 let inner = cell.inset(-t.pad);
                 if inner.width() <= 1.0 || inner.height() <= 1.0 {
                     continue;
                 }
-                let lines = wrap(&font, text, t.size, inner.width());
+                let lines = wrap(&font, &text, t.size, inner.width());
                 let lh = t.size * 1.2;
                 let total = lh * lines.len() as f64;
                 let mut y = inner.y0 + ((inner.height() - total) / 2.0).max(0.0) + t.size * font.ascent.max(0.6) * 0.95;
-                let mut cell_clip = Mask::new(target.width(), target.height());
-                if let (Some(m), Some(sp)) = (cell_clip.as_mut(), to_skia_path(&kurbo::Shape::to_path(&cell, 0.1))) {
-                    m.fill_path(&sp, FillRule::Winding, false, skia_xf(a));
-                    if let Some(c0) = clip {
-                        for (v, c) in m.data_mut().iter_mut().zip(c0.data()) {
-                            *v = ((*v as u32 * *c as u32) / 255) as u8;
-                        }
-                    }
-                }
+                let cell_clip = cell_mask(target, cell);
                 paint.set_color(skia_color(if head { t.header_color } else { t.color }));
+                // Numbers line up on the right in body cells (as spreadsheets do), unless centred.
+                let numeric = !head && t.align == Align::Left && crate::chart::parse_number(&text).is_some();
                 for (line, lw) in &lines {
                     let x0 = match t.align {
                         Align::Center | Align::Justify => inner.x0 + (inner.width() - lw) / 2.0,
                         Align::Right => inner.x1 - lw,
+                        _ if numeric => inner.x1 - lw,
                         _ => inner.x0,
                     };
                     let mut x = x0;
@@ -99,18 +138,24 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
             }
         }
     }
-    // Rules.
+    // Rules: each cell's right and bottom sides (merged cells as one), and the outline.
     if t.border_w > 0.0 {
         let mut b = kurbo::BezPath::new();
-        for c in 1..t.cols {
-            let x = t.col_x(c);
-            b.move_to((x, 0.0));
-            b.line_to((x, t.h));
-        }
-        for r in 1..t.rows {
-            let y = t.row_y(r);
-            b.move_to((0.0, y));
-            b.line_to((t.w, y));
+        for r in 0..t.rows {
+            for c in 0..t.cols {
+                if t.covered(r, c) {
+                    continue;
+                }
+                let cell = t.span_rect(r, c);
+                if cell.x1 < t.w - 1e-6 {
+                    b.move_to((cell.x1, cell.y0));
+                    b.line_to((cell.x1, cell.y1));
+                }
+                if cell.y1 < t.h - 1e-6 {
+                    b.move_to((cell.x0, cell.y1));
+                    b.line_to((cell.x1, cell.y1));
+                }
+            }
         }
         let outer = kurbo::Shape::to_path(&Rect::new(0.0, 0.0, t.w, t.h), 0.1);
         for el in outer.elements() {

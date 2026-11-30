@@ -40,7 +40,7 @@ impl App {
                     s.dark = v;
                     ui.end_row();
                     ui.label("Cuadrícula");
-                    ui.add(egui::DragValue::new(&mut s.grid_size).range(2.0..=500.0).suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut s.grid_size, 2.0..=500.0, ui.add(egui::DragValue::new(&mut s.grid_size).range(2.0..=500.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Lienzo");
                     ui.vertical(|ui| {
@@ -51,7 +51,7 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Historial");
-                    ui.add(egui::DragValue::new(&mut s.undo_levels).range(10..=500).suffix(" pasos"));
+                    crate::theme::num_field!(ui, &mut s.undo_levels, 10..=500, ui.add(egui::DragValue::new(&mut s.undo_levels).range(10..=500).suffix(" pasos")));
                     ui.end_row();
                     ui.label("Al abrir");
                     ui.checkbox(&mut s.show_start, "Mostrar la ventana de inicio");
@@ -195,13 +195,13 @@ impl App {
                 close = escape;
                 egui::Grid::new("steprep").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Copias");
-                    ui.add(egui::DragValue::new(count).range(1..=500));
+                    crate::theme::num_field!(ui, count, 1..=500, ui.add(egui::DragValue::new(count).range(1..=500)));
                     ui.end_row();
                     ui.label("Desplazamiento horizontal");
-                    ui.add(egui::DragValue::new(dx).speed(0.5).suffix(" pt"));
+                    crate::theme::num_field!(ui, dx, ui.add(egui::DragValue::new(dx).speed(0.5).suffix(" pt")));
                     ui.end_row();
                     ui.label("Desplazamiento vertical");
-                    ui.add(egui::DragValue::new(dy).speed(0.5).suffix(" pt"));
+                    crate::theme::num_field!(ui, dy, ui.add(egui::DragValue::new(dy).speed(0.5).suffix(" pt")));
                     ui.end_row();
                 });
                 ui.add_space(12.0);
@@ -250,7 +250,7 @@ impl App {
                 close = escape;
                 ui.horizontal(|ui| {
                     ui.label("Páginas");
-                    ui.add(egui::DragValue::new(count).range(1..=500));
+                    crate::theme::num_field!(ui, count, 1..=500, ui.add(egui::DragValue::new(count).range(1..=500)));
                     ui.label("después de la actual");
                 });
                 ui.add_space(12.0);
@@ -270,7 +270,7 @@ impl App {
                 let n = self.tab().map(|t| t.pages().len()).unwrap_or(1);
                 ui.horizontal(|ui| {
                     ui.label("Página");
-                    ui.add(egui::DragValue::new(page).range(1..=n));
+                    crate::theme::num_field!(ui, page, 1..=n, ui.add(egui::DragValue::new(page).range(1..=n)));
                     ui.label(format!("de {n}"));
                 });
                 ui.add_space(12.0);
@@ -292,7 +292,7 @@ impl App {
                 close = escape;
                 ui.horizontal(|ui| {
                     ui.label("Empezar en");
-                    ui.add(egui::DragValue::new(start).range(1..=9999));
+                    crate::theme::num_field!(ui, start, 1..=9999, ui.add(egui::DragValue::new(start).range(1..=9999)));
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -313,10 +313,10 @@ impl App {
                 // and a frame that grows with its text.
                 egui::Grid::new("tframe").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Columnas");
-                    ui.add(egui::DragValue::new(columns).range(1..=12));
+                    crate::theme::num_field!(ui, columns, 1..=12, ui.add(egui::DragValue::new(columns).range(1..=12)));
                     ui.end_row();
                     ui.label("Medianil");
-                    ui.add(egui::DragValue::new(gutter).range(0.0..=200.0).suffix(" pt"));
+                    crate::theme::num_field!(ui, gutter, 0.0..=200.0, ui.add(egui::DragValue::new(gutter).range(0.0..=200.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Filete entre columnas");
                     ui.horizontal(|ui| {
@@ -325,7 +325,7 @@ impl App {
                             opts.col_rule = on.then_some((0.5, Rgba::BLACK));
                         }
                         if let Some((w, c)) = &mut opts.col_rule {
-                            ui.add(egui::DragValue::new(w).range(0.1..=20.0).speed(0.1).suffix(" pt"));
+                            crate::theme::num_field!(ui, w, 0.1..=20.0, ui.add(egui::DragValue::new(w).range(0.1..=20.0).speed(0.1).suffix(" pt")));
                             crate::colorui::edit(ui, c);
                         }
                     });
@@ -334,7 +334,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let mut per_side = opts.insets.is_some();
                         if !per_side {
-                            ui.add(egui::DragValue::new(inset).range(0.0..=200.0).suffix(" pt"));
+                            crate::theme::num_field!(ui, inset, 0.0..=200.0, ui.add(egui::DragValue::new(inset).range(0.0..=200.0).suffix(" pt")));
                         }
                         if ui.checkbox(&mut per_side, "por lado").changed() {
                             opts.insets = per_side.then_some([*inset; 4]);
@@ -344,7 +344,7 @@ impl App {
                     if let Some(ins) = &mut opts.insets {
                         for (i, name) in ["Arriba", "Derecha", "Abajo", "Izquierda"].iter().enumerate() {
                             ui.label(*name);
-                            ui.add(egui::DragValue::new(&mut ins[i]).range(0.0..=200.0).suffix(" pt"));
+                            crate::theme::num_field!(ui, &mut ins[i], 0.0..=200.0, ui.add(egui::DragValue::new(&mut ins[i]).range(0.0..=200.0).suffix(" pt")));
                             ui.end_row();
                         }
                     }
@@ -360,7 +360,7 @@ impl App {
                             }
                         });
                         if let FirstBaseline::Fixed(v) = &mut opts.first_baseline {
-                            ui.add(egui::DragValue::new(v).range(0.0..=500.0).suffix(" pt"));
+                            crate::theme::num_field!(ui, v, 0.0..=500.0, ui.add(egui::DragValue::new(v).range(0.0..=500.0).suffix(" pt")));
                         }
                     });
                     ui.end_row();
@@ -398,16 +398,16 @@ impl App {
                 close = escape;
                 egui::Grid::new("transform").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Mover horizontal");
-                    ui.add(egui::DragValue::new(dx).speed(0.5).suffix(" pt"));
+                    crate::theme::num_field!(ui, dx, ui.add(egui::DragValue::new(dx).speed(0.5).suffix(" pt")));
                     ui.end_row();
                     ui.label("Mover vertical");
-                    ui.add(egui::DragValue::new(dy).speed(0.5).suffix(" pt"));
+                    crate::theme::num_field!(ui, dy, ui.add(egui::DragValue::new(dy).speed(0.5).suffix(" pt")));
                     ui.end_row();
                     ui.label("Escala");
-                    ui.add(egui::DragValue::new(scale).range(1.0..=5000.0).suffix(" %"));
+                    crate::theme::num_field!(ui, scale, 1.0..=5000.0, ui.add(egui::DragValue::new(scale).range(1.0..=5000.0).suffix(" %")));
                     ui.end_row();
                     ui.label("Rotar");
-                    ui.add(egui::DragValue::new(angle).range(-360.0..=360.0).suffix("°"));
+                    crate::theme::num_field!(ui, angle, -360.0..=360.0, ui.add(egui::DragValue::new(angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                 });
                 ui.add_space(12.0);
@@ -426,7 +426,7 @@ impl App {
                 close = escape;
                 ui.horizontal(|ui| {
                     ui.label(if *kind == 0 { "Radio" } else { "Píxeles" });
-                    ui.add(egui::DragValue::new(amount).range(0.5..=200.0).suffix(" px"));
+                    crate::theme::num_field!(ui, amount, 0.5..=200.0, ui.add(egui::DragValue::new(amount).range(0.5..=200.0).suffix(" px")));
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {

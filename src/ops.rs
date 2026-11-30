@@ -310,6 +310,26 @@ impl App {
     pub fn transform_selection(&mut self, label: &str, m: &dyn Fn(Point) -> Affine) {
         let Some(tab) = self.tab() else { return };
         let Some(b) = tab.sel_bounds() else { return };
+        // Each object round its own reference point (Transformar ▸ Cada objeto).
+        if self.settings.xf_each && tab.sel.len() > 1 {
+            let uv = self.settings.ref_uv();
+            let plans: Vec<(u64, Affine)> = tab
+                .selected()
+                .iter()
+                .filter_map(|n| {
+                    let (f, bx) = n.own_box()?;
+                    Some((n.id, m(f * Point::new(bx.x0 + uv.x * bx.width(), bx.y0 + uv.y * bx.height()))))
+                })
+                .collect();
+            self.edit(label, |t| {
+                for (id, a) in &plans {
+                    if let Some(n) = t.doc.get_mut(*id) {
+                        n.transform_by(*a);
+                    }
+                }
+            });
+            return;
+        }
         // Turned and flipped about the selection's centre point, which stays where it is.
         let c = tab.pivot_point().unwrap_or(b.center());
         let a = m(c);
@@ -576,21 +596,35 @@ impl App {
         });
     }
 
+    /// Liberar: the objects a clipping mask holds go back beside it, whole, and its shape stays as
+    /// an ordinary one (chosen with them).
     pub fn release_clip(&mut self) {
         let Some(tab) = self.tab() else { return };
         let ids = tab.sel.clone();
-        self.edit("Soltar máscara de recorte", |t| {
+        self.edit("Liberar máscara de recorte", |t| {
+            let mut chosen = vec![];
             for id in ids {
                 let Some(p) = t.doc.find(id) else { continue };
                 let kids = match t.doc.node_mut(&p) {
-                    Some(n) if !n.is_group() => std::mem::take(&mut n.children),
+                    Some(n) if !n.is_group() && !n.children.is_empty() => {
+                        if let Kind::Shape(s) = &mut n.kind {
+                            s.frame = false;
+                        }
+                        std::mem::take(&mut n.children)
+                    }
                     _ => continue,
                 };
+                chosen.push(id);
+                chosen.extend(kids.iter().map(|c| c.id));
+                // Under the shape (it was on top of them), in their order.
                 if let Some((list, i)) = t.doc.siblings_mut(&p) {
                     for (k, c) in kids.into_iter().enumerate() {
-                        list.insert(i + 1 + k, c);
+                        list.insert(i + k, c);
                     }
                 }
+            }
+            if !chosen.is_empty() {
+                t.sel = chosen;
             }
         });
     }

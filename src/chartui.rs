@@ -202,7 +202,7 @@ impl App {
             // Its background, as it was.
             if !bg.fill.is_none() || bg.stroke.visible() {
                 let bid = t.doc.new_id();
-                let geom = Geom::Rect { w, h, r: corner, rc: None };
+                let geom = Geom::Rect { w, h, r: corner, rc: None, ck: None };
                 group.children.push(Node::new(bid, "Fondo", Kind::Shape(ShapeData { geom, fill: bg.fill.clone(), stroke: bg.stroke.clone(), xf: bg.xf, frame: false })));
             }
             for p in &built.prims {
@@ -307,7 +307,8 @@ impl App {
         // The kind: sixteen tiles with their pictures (Numbers' chart types).
         section(ui, &pal, "Gráfico", None, |ui| {
             let kind_now = current.as_ref().map(|c| c.kind).unwrap_or(self.shape_opts.chart);
-            let tile_w = ((w - 16.0) / 4.0).floor();
+            // Four to a row, as wide as the card's inside (three 4-point gaps between them).
+            let tile_w = ((ui.available_width() - 12.0) / 4.0).floor();
             let mut chosen = None;
             for row in ChartKind::ALL.chunks(4) {
                 ui.horizontal(|ui| {
@@ -737,7 +738,7 @@ impl App {
                     ui.label(RichText::new(label).size(12.0));
                     match v {
                         Some(x) => {
-                            changed |= ui.add(egui::DragValue::new(x).speed(0.5)).changed();
+                            changed |= crate::theme::num_field!(ui, x, ui.add(egui::DragValue::new(x).speed(0.5))).changed();
                         }
                         None => {
                             ui.label(RichText::new("Automático").size(11.5).color(pal.muted));
@@ -830,7 +831,7 @@ impl App {
                 changed = true;
             }
             if let Some(d) = f.decimals.as_mut() {
-                changed |= ui.add(egui::DragValue::new(d).range(0..=8)).changed();
+                changed |= crate::theme::num_field!(ui, d, 0..=8, ui.add(egui::DragValue::new(d).range(0..=8))).changed();
             }
         });
         changed |= ui.checkbox(&mut f.thousands, "Separador de miles").changed();

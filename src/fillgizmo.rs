@@ -163,7 +163,7 @@ impl App {
         pat.scale = 24.0;
         pat.angle = 20.0;
         let rect = tab.doc.new_id();
-        tab.insert(page, Node::new(rect, "Patrón", Kind::Shape(ShapeData { geom: Geom::Rect { w: 260.0, h: 200.0, r: 12.0, rc: None }, fill: Paint::Pattern(pat), stroke: StrokeStyle::solid(Rgba::hex(0x1C3D6E), 1.0), xf: Xf::translate(250.0, 90.0), frame: false })));
+        tab.insert(page, Node::new(rect, "Patrón", Kind::Shape(ShapeData { geom: Geom::Rect { w: 260.0, h: 200.0, r: 12.0, rc: None, ck: None }, fill: Paint::Pattern(pat), stroke: StrokeStyle::solid(Rgba::hex(0x1C3D6E), 1.0), xf: Xf::translate(250.0, 90.0), frame: false })));
         let mut g = Gradient::linear(Rgba::hex(0xFF9F0A), Rgba::hex(0x7A3FE0));
         g.stops.insert(1, (0.45, Rgba::hex(0xFF375F)));
         g.start = [0.1, 0.2];
@@ -203,7 +203,7 @@ impl App {
         for (i, (name, f)) in fx_list.iter().enumerate() {
             let id = tab.doc.new_id();
             let (x, y) = (230.0 + (i % 3) as f64 * 120.0, 80.0 + (i / 3) as f64 * 130.0);
-            let mut n = Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: 96.0, h: 96.0, r: 18.0, rc: None }, fill: Paint::Solid(Rgba::hex(0x3A6FD8)), stroke: StrokeStyle::default(), xf: Xf::translate(x, y), frame: false }));
+            let mut n = Node::new(id, name, Kind::Shape(ShapeData { geom: Geom::Rect { w: 96.0, h: 96.0, r: 18.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::hex(0x3A6FD8)), stroke: StrokeStyle::default(), xf: Xf::translate(x, y), frame: false }));
             f(&mut n.effects);
             tab.insert(page, n);
         }
@@ -212,7 +212,7 @@ impl App {
         let mut m = Node::new(mask, "Máscara", Kind::Shape(ShapeData { geom: Geom::Ellipse { w: 60.0, h: 60.0 }, fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(20.0, 20.0), frame: true }));
         for k in 0..4 {
             let sid = tab.doc.new_id();
-            m.children.push(Node::new(sid, "Raya", Kind::Shape(ShapeData { geom: Geom::Rect { w: 140.0, h: 8.0, r: 0.0, rc: None }, fill: Paint::Solid(Rgba::hex([0xE4572E, 0xF3A712, 0x29335C, 0x669BBC][k])), stroke: StrokeStyle::default(), xf: Xf::translate(-20.0, 22.0 + k as f64 * 14.0), frame: false })));
+            m.children.push(Node::new(sid, "Raya", Kind::Shape(ShapeData { geom: Geom::Rect { w: 140.0, h: 8.0, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::hex([0xE4572E, 0xF3A712, 0x29335C, 0x669BBC][k])), stroke: StrokeStyle::default(), xf: Xf::translate(-20.0, 22.0 + k as f64 * 14.0), frame: false })));
         }
         tab.insert(page, m);
         tab.sel = vec![mask];
@@ -224,7 +224,7 @@ impl App {
             let mut pf = PatternFill::new(PatternKind::Checker, Rgba::BLACK, Rgba::CLEAR);
             pf.tile = Some(tile);
             pf.scale = 40.0;
-            tab.insert(page, Node::new(id, "Patrón de máscara", Kind::Shape(ShapeData { geom: Geom::Rect { w: 340.0, h: 180.0, r: 10.0, rc: None }, fill: Paint::Pattern(pf), stroke: StrokeStyle::solid(Rgba::hex(0x1C3D6E), 1.0), xf: Xf::translate(230.0, 360.0), frame: false })));
+            tab.insert(page, Node::new(id, "Patrón de máscara", Kind::Shape(ShapeData { geom: Geom::Rect { w: 340.0, h: 180.0, r: 10.0, rc: None, ck: None }, fill: Paint::Pattern(pf), stroke: StrokeStyle::solid(Rgba::hex(0x1C3D6E), 1.0), xf: Xf::translate(230.0, 360.0), frame: false })));
             tab.sel = vec![id];
         }
         tab.touch();

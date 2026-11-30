@@ -380,6 +380,30 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, opt
     changed
 }
 
+/// What the overflow check (PRESSCRAFT_TEST=overflow) is looking at: the mode and what's open.
+pub static OVERFLOW_AT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Cards, palettes and windows whose content ran past their right edge: where, which, and by
+/// how many points (the most seen).
+pub static OVERFLOWS: std::sync::Mutex<Vec<(String, String, f32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that `what` (a card, a palette, a window) holds content `over` points wider than its
+/// room: a row of buttons or a label that doesn't wrap. Only the overflow check reads the list.
+pub fn note_overflow(what: &str, over: f32) {
+    if over <= 1.5 {
+        return;
+    }
+    let at = OVERFLOW_AT.lock().map(|s| s.clone()).unwrap_or_default();
+    if at.is_empty() {
+        return;
+    }
+    if let Ok(mut v) = OVERFLOWS.lock() {
+        match v.iter_mut().find(|(a, w, _)| *a == at && w == what) {
+            Some(e) => e.2 = e.2.max(over),
+            None => v.push((at, what.to_string(), over)),
+        }
+    }
+}
+
 /// A group of options set apart as Pixelmator Pro does in its tool options: a rounded card a
 /// shade lighter than the panel, its title (and, when given, an on/off switch) at the top.
 /// Returns what `add` returns, or None when the switch is off (the content is then hidden).
@@ -388,6 +412,7 @@ pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>
     section_frame(pal)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let right = ui.max_rect().right();
             let mut on = true;
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(title).font(semibold(12.0)).color(pal.ink));
@@ -400,7 +425,9 @@ pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>
             });
             if on {
                 ui.add_space(3.0);
-                Some(add(ui))
+                let out = add(ui);
+                note_overflow(title, ui.min_rect().right() - right);
+                Some(out)
             } else {
                 None
             }
@@ -425,6 +452,7 @@ pub fn fold_section<R>(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_op
     section_frame(pal)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let right = ui.max_rect().right();
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click());
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
             chevron(ui.painter(), Pos2::new(r.right() - 6.0, r.center().y), 8.0, if open { Dir::Down } else { Dir::Right }, if resp.hovered() { pal.ink } else { pal.muted });
@@ -434,7 +462,9 @@ pub fn fold_section<R>(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_op
             }
             if open {
                 ui.add_space(5.0);
-                Some(add(ui))
+                let out = add(ui);
+                note_overflow(title, ui.min_rect().right() - right);
+                Some(out)
             } else {
                 None
             }
@@ -544,7 +574,10 @@ fn pslider_body<N: egui::emath::Numeric>(ui: &mut Ui, w: f32, label: &str, v: &m
             wv.inactive.bg_stroke = Stroke::NONE;
             let speed = (hi - lo) / 400.0;
             let dv = egui::DragValue::new(v).range(range.clone()).suffix(suffix).speed(if N::INTEGRAL { speed.max(0.05) } else { speed }).max_decimals(if N::INTEGRAL { 0 } else { decimals });
-            if ui.add(dv).changed() {
+            let pad = stepper_room(ui);
+            let r = ui.add(dv);
+            ui.spacing_mut().button_padding = pad;
+            if stepper_after(ui, v, r, lo, hi).changed() {
                 changed = true;
             }
         });
@@ -680,4 +713,136 @@ pub fn paint_chip(p: &egui::Painter, r: Rect, paint: &crate::model::Paint, radiu
         }
     }
     // No border: the chip is its colour alone (the person asked for chips without an edge).
+}
+
+/// A number field with its stepper (see [`stepper_after`]): `$add` adds the field (an
+/// `egui::DragValue` of `$v`), then `$v` is borrowed again for the arrows; `$range` its limits.
+macro_rules! num_field {
+    ($ui:expr, $v:expr, $range:expr, $add:expr) => {{
+        let __pad = $crate::theme::stepper_room($ui);
+        let __r = $add;
+        $ui.spacing_mut().button_padding = __pad;
+        let __rg = $range;
+        $crate::theme::stepper_after($ui, $v, __r, eframe::egui::emath::Numeric::to_f64(*__rg.start()), eframe::egui::emath::Numeric::to_f64(*__rg.end()))
+    }};
+    ($ui:expr, $v:expr, $add:expr) => {{
+        let __pad = $crate::theme::stepper_room($ui);
+        let __r = $add;
+        $ui.spacing_mut().button_padding = __pad;
+        $crate::theme::stepper_after($ui, $v, __r, f64::NEG_INFINITY, f64::INFINITY)
+    }};
+}
+pub(crate) use num_field;
+
+/// Makes room inside the right edge of the next number field for the stepper's arrows (they
+/// never cover the value); returns the padding to put back after it.
+pub fn stepper_room(ui: &mut Ui) -> Vec2 {
+    let pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding.x = pad.x + STEPPER_W / 2.0;
+    pad
+}
+
+/// The width of a number field's stepper.
+const STEPPER_W: f32 = 9.0;
+
+/// How much a stepper's arrow adds: a whole one for counts and wide ranges, less for narrow
+/// ones (×10 with ⇧, ÷10 with ⌥).
+pub fn step_for(integral: bool, lo: f64, hi: f64, mods: egui::Modifiers) -> f64 {
+    let base = if integral {
+        1.0
+    } else {
+        let span = if lo.is_finite() && hi.is_finite() { hi - lo } else { f64::INFINITY };
+        if span <= 1.0 {
+            0.01
+        } else if span <= 5.0 {
+            0.05
+        } else if span <= 20.0 {
+            0.1
+        } else {
+            1.0
+        }
+    };
+    let k = if mods.shift {
+        10.0
+    } else if mods.alt && !integral {
+        0.1
+    } else {
+        1.0
+    };
+    base * k
+}
+
+/// The stepper of a number field, as the Mac's (Pixelmator's fields): with the pointer over the
+/// field, a little ▲ ▼ shows inside its right edge; a click on ▲ adds a step, on ▼ takes one
+/// (held down, it keeps going), ⇧ makes the step ten times larger and ⌥ ten times smaller. The
+/// field still drags, takes typing and steps with the arrow keys. Returns the field's response,
+/// marked changed when an arrow changed the value.
+pub fn stepper_after<N: egui::emath::Numeric>(ui: &mut Ui, v: &mut N, r: Response, lo: f64, hi: f64) -> Response {
+    let rect = r.rect;
+    if rect.width() < 30.0 || rect.height() < 12.0 || !ui.is_enabled() {
+        return r;
+    }
+    let sr = Rect::from_min_max(egui::pos2(rect.right() - 1.0 - STEPPER_W, rect.top() + 1.0), egui::pos2(rect.right() - 1.0, rect.bottom() - 1.0));
+    let id = r.id.with("stepper");
+    let resp = ui.interact(sr, id, Sense::click_and_drag());
+    let mut r = r;
+    let editing = r.has_focus();
+    let show = (r.hovered() || resp.hovered() || resp.is_pointer_button_down_on()) && !editing;
+    if !show {
+        return r;
+    }
+    let vis = ui.visuals().clone();
+    let p = ui.painter();
+    p.rect_filled(sr, 3.0, vis.widgets.inactive.weak_bg_fill.gamma_multiply(1.2));
+    let hover = resp.hover_pos();
+    let up_half = |y: f32| y < sr.center().y;
+    let ink = vis.text_color();
+    let hot = vis.selection.bg_fill;
+    let tri = |up: bool| {
+        let c = egui::pos2(sr.center().x, if up { sr.top() + sr.height() * 0.3 } else { sr.top() + sr.height() * 0.7 });
+        let (w, h) = (3.2, 2.4);
+        let on = hover.is_some_and(|q| up_half(q.y) == up);
+        let col = if on { hot } else { ink.gamma_multiply(0.75) };
+        let pts = if up { vec![c + Vec2::new(-w, h / 2.0), c + Vec2::new(w, h / 2.0), c + Vec2::new(0.0, -h / 2.0)] } else { vec![c + Vec2::new(-w, -h / 2.0), c + Vec2::new(w, -h / 2.0), c + Vec2::new(0.0, h / 2.0)] };
+        p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    };
+    tri(true);
+    tri(false);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // A press steps once; held down, it keeps stepping.
+    let held_key = id.with("held");
+    let now = ui.input(|i| i.time);
+    let mut fire = resp.clicked();
+    if resp.is_pointer_button_down_on() {
+        let since: f64 = ui.data(|d| d.get_temp(held_key)).unwrap_or(now);
+        if !ui.data(|d| d.get_temp::<f64>(held_key).is_some()) {
+            ui.data_mut(|d| d.insert_temp(held_key, now));
+        } else if now - since > 0.45 {
+            fire = true;
+            ui.data_mut(|d| d.insert_temp(held_key, now - 0.37));
+        }
+        ui.ctx().request_repaint();
+    } else {
+        ui.data_mut(|d| d.remove::<f64>(held_key));
+    }
+    if fire {
+        if let Some(q) = resp.interact_pointer_pos().or(hover) {
+            let mods = ui.input(|i| i.modifiers);
+            let step = step_for(N::INTEGRAL, lo, hi, mods);
+            let cur = v.to_f64();
+            let mut nv = if up_half(q.y) { cur + step } else { cur - step };
+            // Onto the step's grid, so the numbers stay round.
+            if !N::INTEGRAL {
+                nv = (nv / step).round() * step;
+            }
+            let nv = nv.clamp(lo, hi);
+            if (nv - cur).abs() > 1e-12 {
+                *v = N::from_f64(nv);
+                r.mark_changed();
+            }
+        }
+    }
+    r
 }

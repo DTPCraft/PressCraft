@@ -349,6 +349,45 @@ fn convert(p: &Paint, kind: usize) -> Paint {
 }
 
 /// A colour button: it opens the colour editor (colorui.rs) with the colour model chosen last.
+/// The corner types as tiles, each with a little rectangle cut that way (Pixelmator's shape
+/// tiles); `current` None when the corners differ. Returns the one clicked.
+pub(crate) fn corner_picker(ui: &mut egui::Ui, pal: &crate::theme::Pal, current: Option<CornerKind>) -> Option<CornerKind> {
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        let w = ((ui.available_width() - 5.0 * 4.0) / 6.0).clamp(28.0, 40.0);
+        for k in CornerKind::ALL {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
+            let on = current == Some(k);
+            let fill = if on {
+                pal.sel
+            } else if resp.hovered() {
+                pal.hover
+            } else {
+                pal.field
+            };
+            ui.painter().rect_filled(r, 6.0, fill);
+            if on {
+                ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+            }
+            // A little rectangle with its corners cut this way.
+            let g = kurbo::Rect::new(0.0, 0.0, (w - 12.0) as f64, 16.0);
+            let path = cornered_rect(g, [5.5; 4], [k; 4]);
+            let o = r.center() - Vec2::new((w - 12.0) / 2.0, 8.0);
+            let mut pts: Vec<egui::Pos2> = vec![];
+            kurbo::flatten(path.elements().iter().copied(), 0.2, |el| match el {
+                kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => pts.push(o + Vec2::new(p.x as f32, p.y as f32)),
+                _ => {}
+            });
+            ui.painter().add(egui::Shape::closed_line(pts, egui::Stroke::new(1.4, if on { pal.accent } else { pal.ink })));
+            if resp.on_hover_text(k.name()).clicked() {
+                out = Some(k);
+            }
+        }
+    });
+    out
+}
+
 fn color_button(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
     crate::colorui::edit(ui, c)
 }
@@ -438,7 +477,37 @@ impl App {
             }
             resp
         };
+        // Text: its letters' own fill and stroke first (every kind of fill: gradients, patterns,
+        // textures, mesh...; every stroke option: dashes, variable width, calligraphy, rough
+        // edge, motifs, several lines), then what's added over them, then the frame's.
+        let letter_fill = if text { n.appearance.iter().position(|a| a.is_fill()) } else { None };
+        let letter_stroke = if text { n.appearance.iter().position(|a| !a.is_fill()) } else { None };
+        if let Kind::Text(t) = &n.kind {
+            let ink = self.tab().and_then(|tb| tb.doc.story(t.story)).and_then(|s| s.paras.first()).and_then(|p| p.runs.first()).map(|r| r.fmt.color).unwrap_or(Rgba::BLACK);
+            let lf = letter_fill.and_then(|k| match &n.appearance[k] {
+                Appearance::Fill(p) => Some(p.clone()),
+                _ => None,
+            });
+            let ls = letter_stroke.and_then(|k| match &n.appearance[k] {
+                Appearance::Stroke(s) => Some(s.clone()),
+                _ => None,
+            });
+            let shown_fill = lf.clone().unwrap_or(Paint::Solid(ink));
+            let fr = row(ui, LookPick::Extra(letter_fill.unwrap_or(usize::MAX - 1)), "Relleno de las letras".into(), if lf.is_some() { paint_name(&shown_fill).to_string() } else { "Color del texto".into() }, &|p, r| crate::theme::paint_chip(p, r, &shown_fill, 4.0));
+            if fr.clicked() && letter_fill.is_none() {
+                add = Some(Appearance::Fill(Paint::Solid(ink)));
+            }
+            let shown_stroke = ls.clone().unwrap_or_default();
+            let sr = row(ui, LookPick::Extra(letter_stroke.unwrap_or(usize::MAX - 2)), "Trazado de las letras".into(), if ls.as_ref().is_some_and(|s| s.visible()) { format!("{:.1} pt", shown_stroke.width) } else { "Ninguno".into() }, &|p, r| stroke_chip(p, r, &shown_stroke, bg));
+            if sr.clicked() && letter_stroke.is_none() {
+                add = Some(Appearance::Stroke(StrokeStyle { paint: Paint::Solid(Rgba::hex(0x1D1D1F)), width: 1.0, join: Join::Round, ..StrokeStyle::default() }));
+            }
+            ui.add_space(2.0);
+        }
         for k in (0..n.appearance.len()).rev() {
+            if Some(k) == letter_fill || Some(k) == letter_stroke {
+                continue;
+            }
             let a = n.appearance[k].clone();
             let (title, detail) = match &a {
                 Appearance::Fill(p) => ("Relleno".to_string(), paint_name(p).to_string()),
@@ -602,7 +671,7 @@ impl App {
                     ui.label("Color");
                     color_button(ui, c);
                     let mut a = c.a * 100.0;
-                    if ui.add(egui::DragValue::new(&mut a).range(0.0..=100.0).suffix(" %")).changed() {
+                    if crate::theme::num_field!(ui, &mut a, 0.0..=100.0, ui.add(egui::DragValue::new(&mut a).range(0.0..=100.0).suffix(" %"))).changed() {
                         c.a = a / 100.0;
                     }
                 });
@@ -611,7 +680,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (mut c, mut r) = (m.cols, m.rows);
                     ui.label("Nodos");
-                    let ch = ui.add(egui::DragValue::new(&mut c).range(2..=8).prefix("↔ ")).changed() | ui.add(egui::DragValue::new(&mut r).range(2..=8).prefix("↕ ")).changed();
+                    let ch = crate::theme::num_field!(ui, &mut c, 2..=8, ui.add(egui::DragValue::new(&mut c).range(2..=8).prefix("↔ "))).changed() | crate::theme::num_field!(ui, &mut r, 2..=8, ui.add(egui::DragValue::new(&mut r).range(2..=8).prefix("↕ "))).changed();
                     if ch {
                         *m = m.resized(c, r);
                     }
@@ -667,10 +736,10 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Tamaño");
-                    ui.add(egui::DragValue::new(&mut pf.scale).range(1.0..=1000.0).suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut pf.scale, 1.0..=1000.0, ui.add(egui::DragValue::new(&mut pf.scale).range(1.0..=1000.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Ángulo");
-                    ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°"));
+                    crate::theme::num_field!(ui, &mut pf.angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                 });
             }
@@ -690,10 +759,10 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Grano");
-                    ui.add(egui::DragValue::new(&mut tf.scale).range(2.0..=2000.0).suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut tf.scale, 2.0..=2000.0, ui.add(egui::DragValue::new(&mut tf.scale).range(2.0..=2000.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Variante");
-                    ui.add(egui::DragValue::new(&mut tf.seed).range(0..=9999));
+                    crate::theme::num_field!(ui, &mut tf.seed, 0..=9999, ui.add(egui::DragValue::new(&mut tf.seed).range(0..=9999)));
                     ui.end_row();
                 });
             }
@@ -713,13 +782,13 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Tamaño");
-                    ui.add(egui::DragValue::new(&mut d.size).range(0.1..=500.0).speed(0.1).suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut d.size, 0.1..=500.0, ui.add(egui::DragValue::new(&mut d.size).range(0.1..=500.0).speed(0.1).suffix(" pt")));
                     ui.end_row();
                     ui.label("Separación");
-                    ui.add(egui::DragValue::new(&mut d.spacing).range(0.5..=500.0).speed(0.1).suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut d.spacing, 0.5..=500.0, ui.add(egui::DragValue::new(&mut d.spacing).range(0.5..=500.0).speed(0.1).suffix(" pt")));
                     ui.end_row();
                     ui.label("Ángulo");
-                    ui.add(egui::DragValue::new(&mut d.angle).range(-360.0..=360.0).suffix("°"));
+                    crate::theme::num_field!(ui, &mut d.angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut d.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                 });
                 ui.checkbox(&mut d.stagger, "Filas alternas (al tresbolillo)");
@@ -730,7 +799,7 @@ impl App {
                 if d.fade > 0.0 {
                     ui.horizontal(|ui| {
                         ui.label("Dirección");
-                        ui.add(egui::DragValue::new(&mut d.fade_angle).range(-360.0..=360.0).suffix("°"));
+                        crate::theme::num_field!(ui, &mut d.fade_angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut d.fade_angle).range(-360.0..=360.0).suffix("°")));
                     });
                 }
             }
@@ -744,16 +813,16 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Escala");
-                    ui.add(egui::DragValue::new(&mut pf.scale).range(2.0..=5000.0).speed(0.5).suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut pf.scale, 2.0..=5000.0, ui.add(egui::DragValue::new(&mut pf.scale).range(2.0..=5000.0).speed(0.5).suffix(" pt")));
                     ui.end_row();
                     ui.label("Detalle");
-                    ui.add(egui::DragValue::new(&mut pf.detail).range(1..=8));
+                    crate::theme::num_field!(ui, &mut pf.detail, 1..=8, ui.add(egui::DragValue::new(&mut pf.detail).range(1..=8)));
                     ui.end_row();
                     ui.label("Ángulo");
-                    ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°"));
+                    crate::theme::num_field!(ui, &mut pf.angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                     ui.label("Variante");
-                    ui.add(egui::DragValue::new(&mut pf.seed).range(0..=99999));
+                    crate::theme::num_field!(ui, &mut pf.seed, 0..=99999, ui.add(egui::DragValue::new(&mut pf.seed).range(0..=99999)));
                     ui.end_row();
                 });
                 let mut c = pf.contrast * 100.0;
@@ -873,7 +942,7 @@ impl App {
             });
             ui.end_row();
             ui.label("Grosor");
-            ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).max_decimals(2).suffix(" pt"));
+            crate::theme::num_field!(ui, &mut st.width, 0.0..=500.0, ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).max_decimals(2).suffix(" pt")));
             ui.end_row();
             ui.label("Estilo");
             // Each style with a picture of it; the document's own ones can be taken away.
@@ -911,8 +980,8 @@ impl App {
                 egui::Grid::new("dash-pairs").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
                     for (i, (d, g)) in pairs.iter_mut().enumerate() {
                         ui.label(format!("{}", i + 1));
-                        edited |= ui.add(egui::DragValue::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×")).changed();
-                        edited |= ui.add(egui::DragValue::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×")).changed();
+                        edited |= crate::theme::num_field!(ui, d, 0.0..=100.0, ui.add(egui::DragValue::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×"))).changed();
+                        edited |= crate::theme::num_field!(ui, g, 0.0..=100.0, ui.add(egui::DragValue::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×"))).changed();
                         ui.end_row();
                     }
                 });
@@ -945,6 +1014,89 @@ impl App {
             crate::theme::segmented(ui, &pal, &mut st.align, &[(StrokeAlign::Inside, "Dentro"), (StrokeAlign::Center, "Centro"), (StrokeAlign::Outside, "Fuera")], 180.0);
             ui.end_row();
         });
+        // Several lines side by side (InDesign's striped strokes): up to three more, each with its
+        // colour, width, dashes and gap to the next; all together inside, on or outside.
+        if crate::theme::fold_header(ui, &pal, "stroke-lines", "Varias líneas", !st.lines.is_empty()) {
+            let dash_name = |d: &Vec<f64>| dashes.iter().find(|x| x.dash == *d).map(|x| x.name.clone()).unwrap_or_else(|| "Personalizado".into());
+            ui.label(RichText::new("La primera línea es la del trazo (color, grosor y estilo de arriba).").size(11.0).color(pal.muted));
+            if !st.lines.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Línea 1 · separación").size(11.5));
+                    crate::theme::num_field!(ui, &mut st.line_gap, 0.0..=200.0, ui.add(egui::DragValue::new(&mut st.line_gap).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
+                });
+            }
+            let mut remove: Option<usize> = None;
+            let n = st.lines.len();
+            for (i, l) in st.lines.iter_mut().enumerate() {
+                egui::Frame::new().fill(pal.field).corner_radius(8).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Línea {}", i + 2)).font(crate::theme::semibold(11.5)));
+                        color_button(ui, &mut l.color);
+                        crate::theme::num_field!(ui, &mut l.width, 0.0..=200.0, ui.add(egui::DragValue::new(&mut l.width).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Quitar esta línea").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        crate::theme::combo(("stroke-line-dash", i)).width((ui.available_width() * 0.55).max(90.0)).selected_text(dash_name(&l.dash)).show_ui(ui, |ui| {
+                            for d in dashes.iter() {
+                                ui.horizontal(|ui| {
+                                    let pic = crate::widths::dash_preview(ui, &pal, &d.dash, Vec2::new(48.0, 14.0));
+                                    if ui.selectable_label(l.dash == d.dash, &d.name).clicked() || pic.clicked() {
+                                        l.dash = d.dash.clone();
+                                    }
+                                });
+                            }
+                        });
+                        if i + 1 < n {
+                            crate::theme::num_field!(ui, &mut l.gap, 0.0..=200.0, ui.add(egui::DragValue::new(&mut l.gap).range(0.0..=200.0).speed(0.1).max_decimals(2).prefix("sep. ").suffix(" pt")));
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                st.lines.remove(i);
+            }
+            ui.add_enabled_ui(st.lines.len() < StrokeStyle::MAX_LINES, |ui| {
+                if ui.button("+ Añadir línea").on_hover_text("Hasta tres líneas más junto a la del trazo").clicked() {
+                    let c = st.paint.main_color().unwrap_or(Rgba::hex(0x1D1D1F));
+                    st.lines.push(StrokeLine { color: c, width: st.width.max(0.5), dash: vec![], gap: 2.0 });
+                }
+            });
+            if !st.lines.is_empty() {
+                // The lines as they will sit, side by side.
+                let w = ui.available_width();
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 6.0, pal.field);
+                let total = st.band_width().max(1e-6);
+                let k = ((r.height() - 8.0) as f64 / total).min(6.0);
+                let mut y = r.center().y as f64 - total * k / 2.0;
+                for (paint, lw, dash, gap) in st.all_lines() {
+                    let h = (lw * k).max(1.0) as f32;
+                    let c = paint.main_color().unwrap_or(Rgba::CLEAR);
+                    let [cr, cg, cb, ca] = c.to_u8();
+                    let col = egui::Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
+                    if dash.len() >= 2 {
+                        let mut x = r.left() + 8.0;
+                        let mut j = 0;
+                        while x < r.right() - 8.0 {
+                            let seg = (dash[j % dash.len()] * lw * k).max(1.0) as f32;
+                            if j % 2 == 0 {
+                                ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, y as f32), Vec2::new(seg.min(r.right() - 8.0 - x), h)), 0.0, col);
+                            }
+                            x += seg;
+                            j += 1;
+                        }
+                    } else {
+                        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, y as f32), egui::pos2(r.right() - 8.0, y as f32 + h)), 0.0, col);
+                    }
+                    y += (lw + gap) * k;
+                }
+            }
+        }
         ui.add_space(4.0);
         // Arrowheads and node markers (with their editor), the rough edge and the motifs.
         let ask = self.stroke_more(ui, &mut st, &lib);
@@ -956,10 +1108,10 @@ impl App {
         if let Some(nb) = &mut st.nib {
             ui.horizontal(|ui| {
                 ui.label("Ángulo");
-                ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°"));
+                crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°")));
                 ui.label("Estirar");
                 let mut t = nb.thin * 100.0;
-                if ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %")).changed() {
+                if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %"))).changed() {
                     nb.thin = t / 100.0;
                 }
             });
@@ -981,11 +1133,11 @@ impl App {
                     let mut t = pts[i].t * 100.0;
                     let mut w = pts[i].w * 100.0;
                     ui.label("Punto");
-                    if ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %")).changed() {
+                    if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %"))).changed() {
                         pts[i].t = t / 100.0;
                         edited = true;
                     }
-                    if ui.add(egui::DragValue::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %")).changed() {
+                    if crate::theme::num_field!(ui, &mut w, 0.0..=crate::widths::MAX_W * 100.0, ui.add(egui::DragValue::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %"))).changed() {
                         pts[i].w = w / 100.0;
                         edited = true;
                     }
@@ -1140,7 +1292,7 @@ impl App {
             crate::icons::paint(ui, "sparkles", egui::Rect::from_center_size(r.center(), Vec2::splat(14.0)), pal.accent);
             crate::dropstyle::source(&resp, crate::dropstyle::StyleDrop::Effects(Box::new((n.effects.clone(), n.vfx.fade.clone(), n.vfx.extrude.clone()))));
             resp.on_hover_text("Arrastra los efectos a otro objeto");
-            ui.label(RichText::new("Arrastra para copiar los efectos a otro objeto.").size(11.0).color(pal.muted));
+            ui.add(egui::Label::new(RichText::new("Arrastra para copiar los efectos a otro objeto.").size(11.0).color(pal.muted)).wrap());
         });
         let key = ui.id().with(("vfx-order", n.id));
         let down = ui.input(|i| i.pointer.any_down());
@@ -1154,7 +1306,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Opacidad");
                     let mut o = n.opacity * 100.0;
-                    if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                    if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                         n.opacity = o / 100.0;
                     }
                 });
@@ -1176,7 +1328,7 @@ impl App {
                         for (l, val) in [("Desde", &mut f.from), ("Hasta", &mut f.to)] {
                             ui.label(l);
                             let mut t = *val * 100.0;
-                            if ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).suffix(" %")).changed() {
+                            if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).suffix(" %"))).changed() {
                                 *val = t / 100.0;
                             }
                         }
@@ -1189,14 +1341,14 @@ impl App {
                     let s = &mut n.effects.drop_shadow;
                     ui.checkbox(&mut s.on, "");
                     color_button(ui, &mut s.color);
-                    ui.add(egui::DragValue::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut s.blur, 0.0..=200.0, ui.add(egui::DragValue::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt")));
                 });
                 ui.horizontal(|ui| {
                     let s = &mut n.effects.drop_shadow;
-                    ui.add(egui::DragValue::new(&mut s.dx).range(-500.0..=500.0).prefix("X ").suffix(" pt"));
-                    ui.add(egui::DragValue::new(&mut s.dy).range(-500.0..=500.0).prefix("Y ").suffix(" pt"));
+                    crate::theme::num_field!(ui, &mut s.dx, -500.0..=500.0, ui.add(egui::DragValue::new(&mut s.dx).range(-500.0..=500.0).prefix("X ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut s.dy, -500.0..=500.0, ui.add(egui::DragValue::new(&mut s.dy).range(-500.0..=500.0).prefix("Y ").suffix(" pt")));
                     let mut o = s.opacity * 100.0;
-                    if ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")).changed() {
+                    if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                         s.opacity = o / 100.0;
                     }
                 });
@@ -1209,14 +1361,14 @@ impl App {
                 }
                 if let Some(e) = &mut n.vfx.extrude {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut e.depth).range(0.0..=1000.0).prefix("Prof. ").suffix(" pt"));
-                        ui.add(egui::DragValue::new(&mut e.angle).range(-180.0..=180.0).suffix("°"));
+                        crate::theme::num_field!(ui, &mut e.depth, 0.0..=1000.0, ui.add(egui::DragValue::new(&mut e.depth).range(0.0..=1000.0).prefix("Prof. ").suffix(" pt")));
+                        crate::theme::num_field!(ui, &mut e.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut e.angle).range(-180.0..=180.0).suffix("°")));
                         color_button(ui, &mut e.color);
                     });
                     ui.horizontal(|ui| {
                         ui.label("Sombreado");
                         let mut s = e.shade * 100.0;
-                        if ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix(" %")).changed() {
+                        if crate::theme::num_field!(ui, &mut s, 0.0..=100.0, ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix(" %"))).changed() {
                             e.shade = s / 100.0;
                         }
                     });
@@ -1267,9 +1419,29 @@ impl App {
         let pal = self.pal;
         let mut g = geom.clone();
         match &mut g {
-            Geom::Rect { r, rc, .. } => {
+            Geom::Rect { r, rc, ck, .. } => {
                 let radii = geom.rect_radii().unwrap_or([0.0; 4]);
                 let mut each = rc.is_some();
+                // The corner type: for every corner, or (each one, some chosen) for those.
+                let kinds = ck.unwrap_or([CornerKind::Rounded; 4]);
+                let chosen_k: Vec<usize> = self.corner_sel.iter().filter(|k| k.0 == id).map(|k| k.1).collect();
+                let shown = if each && !chosen_k.is_empty() {
+                    Some(kinds[chosen_k[0]]).filter(|k0| chosen_k.iter().all(|i| kinds[*i] == *k0))
+                } else {
+                    Some(kinds[0]).filter(|k0| kinds.iter().all(|x| x == k0))
+                };
+                ui.label(RichText::new("Tipo de esquina").size(11.5).color(pal.muted));
+                if let Some(k) = corner_picker(ui, &pal, shown) {
+                    let mut nk = kinds;
+                    if each && !chosen_k.is_empty() {
+                        for i in &chosen_k {
+                            nk[*i] = k;
+                        }
+                    } else {
+                        nk = [k; 4];
+                    }
+                    *ck = if nk.iter().all(|x| *x == CornerKind::Rounded) { None } else { Some(nk) };
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Esquinas").font(crate::theme::semibold(12.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1290,7 +1462,7 @@ impl App {
                                 let on = chosen.contains(&i);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(name).size(11.5).color(if on { pal.accent } else { pal.muted }));
-                                    ui.add(egui::DragValue::new(&mut c[i]).range(0.0..=10000.0).speed(0.5).max_decimals(1).suffix(" pt"));
+                                    crate::theme::num_field!(ui, &mut c[i], 0.0..=10000.0, ui.add(egui::DragValue::new(&mut c[i]).range(0.0..=10000.0).speed(0.5).max_decimals(1).suffix(" pt")));
                                 });
                             }
                             ui.end_row();
@@ -1406,7 +1578,7 @@ impl App {
             if let Some((nd, xf)) = node {
                 let pp = xf * kurbo::Point::new(nd.p[0], nd.p[1]);
                 let (mut x, mut y) = (pp.x, pp.y);
-                let ch = ui.horizontal(|ui| ui.add(egui::DragValue::new(&mut x).prefix("X ").suffix(" pt")).changed() | ui.add(egui::DragValue::new(&mut y).prefix("Y ").suffix(" pt")).changed()).inner;
+                let ch = ui.horizontal(|ui| crate::theme::num_field!(ui, &mut x, ui.add(egui::DragValue::new(&mut x).prefix("X ").suffix(" pt"))).changed() | crate::theme::num_field!(ui, &mut y, ui.add(egui::DragValue::new(&mut y).prefix("Y ").suffix(" pt"))).changed()).inner;
                 if ch {
                     let l = xf.inverse() * kurbo::Point::new(x, y);
                     let d = [l.x - nd.p[0], l.y - nd.p[1]];
@@ -1422,101 +1594,6 @@ impl App {
                     });
                 }
             }
-        }
-    }
-
-    /// Tables: rows, columns, the cell being written, type and colours.
-    fn table_options(&mut self, ui: &mut egui::Ui, id: u64) {
-        let pal = self.pal;
-        let Some(t0) = self.tab().and_then(|t| t.doc.get(id)).and_then(|n| if let Kind::Shape(ShapeData { geom: Geom::Table(t), .. }) = &n.kind { Some((**t).clone()) } else { None }) else { return };
-        let mut t = t0.clone();
-        let cell = self.table_cell.filter(|(tid, _, _)| *tid == id).map(|(_, r, c)| (r.min(t.rows - 1), c.min(t.cols - 1)));
-        ui.horizontal(|ui| {
-            let (mut r, mut c) = (t.rows, t.cols);
-            ui.label("Filas");
-            let a = ui.add(egui::DragValue::new(&mut r).range(1..=200)).changed();
-            ui.label("Columnas");
-            let b = ui.add(egui::DragValue::new(&mut c).range(1..=50)).changed();
-            if a || b {
-                t.resize_grid(r, c);
-            }
-        });
-        if let Some((r, c)) = cell {
-            ui.label(RichText::new(format!("Celda {} · {}", r + 1, c + 1)).font(crate::theme::semibold(12.0)));
-            let mut text = t.cell(r, c).to_string();
-            if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY)).changed() {
-                t.set_cell(r, c, &text);
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Fila encima").clicked() {
-                    t.insert_row(r);
-                }
-                if ui.button("Fila debajo").clicked() {
-                    t.insert_row(r + 1);
-                }
-                if ui.button("Columna antes").clicked() {
-                    t.insert_col(c);
-                }
-                if ui.button("Columna después").clicked() {
-                    t.insert_col(c + 1);
-                }
-                if ui.button("Borrar fila").clicked() {
-                    t.delete_row(r);
-                }
-                if ui.button("Borrar columna").clicked() {
-                    t.delete_col(c);
-                }
-            });
-        } else {
-            ui.label(RichText::new("Haz clic en una celda con la herramienta Tabla para escribir en ella.").size(11.5).color(pal.muted));
-        }
-        egui::Grid::new("table-style").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Tamaño");
-            ui.add(egui::DragValue::new(&mut t.size).range(4.0..=96.0).suffix(" pt"));
-            ui.end_row();
-            ui.label("Alineación");
-            crate::theme::segmented(ui, &pal, &mut t.align, &[(Align::Left, "icon:text-align-start"), (Align::Center, "icon:text-align-center"), (Align::Right, "icon:text-align-end")], 120.0);
-            ui.end_row();
-            ui.label("Texto");
-            color_button(ui, &mut t.color);
-            ui.end_row();
-            ui.label("Encabezado");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut t.header, "");
-                color_button(ui, &mut t.header_fill);
-                color_button(ui, &mut t.header_color);
-            });
-            ui.end_row();
-            ui.label("Filas alternas");
-            ui.horizontal(|ui| {
-                let mut on = t.stripe.is_some();
-                if ui.checkbox(&mut on, "").changed() {
-                    t.stripe = on.then_some(Rgba::hex(0xF1ECFB));
-                }
-                if let Some(s) = &mut t.stripe {
-                    color_button(ui, s);
-                }
-            });
-            ui.end_row();
-            ui.label("Fondo");
-            color_button(ui, &mut t.fill);
-            ui.end_row();
-            ui.label("Líneas");
-            ui.horizontal(|ui| {
-                color_button(ui, &mut t.border);
-                ui.add(egui::DragValue::new(&mut t.border_w).range(0.0..=20.0).speed(0.05).suffix(" pt"));
-            });
-            ui.end_row();
-            ui.label("Margen interno");
-            ui.add(egui::DragValue::new(&mut t.pad).range(0.0..=60.0).suffix(" pt"));
-            ui.end_row();
-        });
-        if t != t0 {
-            self.live_edit("Tabla", |tab| {
-                if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Table(tt), .. }), .. }) = tab.doc.get_mut(id) {
-                    **tt = t;
-                }
-            });
         }
     }
 
@@ -1641,9 +1718,9 @@ impl App {
             let (mut x, mut y) = (z.x / k, z.y / k);
             let changed = ui.horizontal(|ui| {
                 ui.label("X");
-                let a = ui.add(egui::DragValue::new(&mut x).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short()))).changed();
+                let a = crate::theme::num_field!(ui, &mut x, ui.add(egui::DragValue::new(&mut x).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short())))).changed();
                 ui.label("Y");
-                a | ui.add(egui::DragValue::new(&mut y).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short()))).changed()
+                a | crate::theme::num_field!(ui, &mut y, ui.add(egui::DragValue::new(&mut y).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short())))).changed()
             });
             if changed.inner {
                 self.live_edit("Punto cero", |t| {
@@ -1678,7 +1755,8 @@ impl App {
                 if color_button(ui, &mut col) {
                     *c = col.to_u8();
                 }
-                ui.label(label);
+                // Beside the swatch, wrapping when the card is narrow.
+                ui.add(egui::Label::new(label).wrap());
             });
         };
         section(ui, &pal, "Guías", None, |ui| {
@@ -1718,21 +1796,25 @@ impl App {
             let (mut m, mut cols, mut gut) = (pg.margins.map(|v| v / k), pg.columns, pg.gutter / k);
             let mut changed = false;
             let suffix = format!(" {}", unit.short());
-            egui::Grid::new("page-margins").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                let facing = self.tab().map(|t| t.doc.facing).unwrap_or(false);
-                let names = if facing { ["Superior", "Interior", "Inferior", "Exterior"] } else { ["Superior", "Izquierdo", "Inferior", "Derecho"] };
+            let facing = self.tab().map(|t| t.doc.facing).unwrap_or(false);
+            let names = if facing { ["Superior", "Interior", "Inferior", "Exterior"] } else { ["Superior", "Izquierdo", "Inferior", "Derecho"] };
+            let muted = pal.muted;
+            ui.columns(2, |c| {
                 for (i, name) in names.iter().enumerate() {
-                    ui.label(*name);
-                    changed |= ui.add(egui::DragValue::new(&mut m[i]).range(0.0..=10000.0).speed(0.5).max_decimals(2).suffix(suffix.clone())).changed();
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
+                    let ui = &mut c[i % 2];
+                    ui.label(RichText::new(*name).size(11.0).color(muted));
+                    changed |= crate::theme::num_field!(ui, &mut m[i], 0.0..=10000.0, ui.add(egui::DragValue::new(&mut m[i]).range(0.0..=10000.0).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
                 }
-                ui.label("Columnas");
-                changed |= ui.add(egui::DragValue::new(&mut cols).range(1..=24)).changed();
-                ui.label("Medianil");
-                changed |= ui.add(egui::DragValue::new(&mut gut).range(0.0..=10000.0).speed(0.2).max_decimals(2).suffix(suffix.clone())).changed();
-                ui.end_row();
+                {
+                    let ui = &mut c[0];
+                    ui.label(RichText::new("Columnas").size(11.0).color(muted));
+                    changed |= crate::theme::num_field!(ui, &mut cols, 1..=24, ui.add(egui::DragValue::new(&mut cols).range(1..=24))).changed();
+                }
+                {
+                    let ui = &mut c[1];
+                    ui.label(RichText::new("Medianil").size(11.0).color(muted));
+                    changed |= crate::theme::num_field!(ui, &mut gut, 0.0..=10000.0, ui.add(egui::DragValue::new(&mut gut).range(0.0..=10000.0).speed(0.2).max_decimals(2).suffix(suffix.clone()))).changed();
+                }
             });
             if changed {
                 self.live_edit("Márgenes y columnas", |t| {
@@ -1758,12 +1840,12 @@ impl App {
             egui::Grid::new("grid-opts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("Tamaño");
                 let mut s = look.grid_size / k;
-                if ui.add(egui::DragValue::new(&mut s).range(0.01..=10000.0).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.short()))).changed() {
+                if crate::theme::num_field!(ui, &mut s, 0.01..=10000.0, ui.add(egui::DragValue::new(&mut s).range(0.01..=10000.0).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.short())))).changed() {
                     look.grid_size = (s * k).max(0.5);
                 }
                 ui.end_row();
                 ui.label("Línea principal cada");
-                ui.add(egui::DragValue::new(&mut look.grid_major).range(0..=50).custom_formatter(|v, _| if v < 2.0 { "ninguna".into() } else { format!("{v:.0}") }));
+                crate::theme::num_field!(ui, &mut look.grid_major, 0..=50, ui.add(egui::DragValue::new(&mut look.grid_major).range(0..=50).custom_formatter(|v, _| if v < 2.0 { "ninguna".into() } else { format!("{v:.0}") })));
                 ui.end_row();
             });
             color(ui, "Color de la cuadrícula", &mut look.grid);
@@ -1842,15 +1924,18 @@ impl App {
                 section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
                 fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
-            Tool::Table if table.is_some() => {
-                section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
-            }
+            // Tabla's cells: the table's cards (the table, rows and columns, cells, size, options
+            // and style).
+            Tool::Cell => self.table_palette(ui),
             _ if matches!(tool, Tool::ArtText | Tool::FrameText) || editing_text => {
                 section(ui, &pal, "Carácter", None, |ui| self.panel_character(ui));
                 section(ui, &pal, "Párrafo", None, |ui| self.panel_paragraph(ui));
             }
-            Tool::Move if table.is_some() => {
-                section(ui, &pal, "Tabla", None, |ui| self.table_options(ui, table.unwrap()));
+            // A table chosen with the selection: Tabla's cards, then its place and effects.
+            Tool::Move if table.is_some() && sel.len() == 1 => {
+                self.table_palette(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
             Tool::Move if !sel.is_empty() => {
                 // Pixelmator's Arrange, with the style below.
@@ -1890,19 +1975,11 @@ impl App {
             }
             _ => {
                 // The tools whose bar has nothing to show get no empty card.
-                if !matches!(tool, Tool::Calligraphic | Tool::Table) {
+                if tool != Tool::Calligraphic {
                     section(ui, &pal, "Ajustes", None, |ui| self.context_bar(ui));
                 }
                 if tool == Tool::Calligraphic {
                     fold_section(ui, &pal, "cal-style", "Trazado", true, |ui| self.panel_outline(ui));
-                }
-                if tool == Tool::Table {
-                    section(ui, &pal, "Tablas nuevas", None, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::DragValue::new(&mut self.shape_opts.table_rows).range(1..=200).suffix(" filas"));
-                            ui.add(egui::DragValue::new(&mut self.shape_opts.table_cols).range(1..=50).suffix(" columnas"));
-                        });
-                    });
                 }
             }
         }

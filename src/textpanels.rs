@@ -159,7 +159,7 @@ impl App {
             if sets.is_empty() {
                 small_label(ui, &pal, "Esta fuente no tiene conjuntos estilísticos.");
             } else {
-                ui.label(RichText::new("Conjuntos estilísticos").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Conjuntos estilísticos").size(11.0).color(pal.muted));
                 ui.horizontal_wrapped(|ui| {
                     for i in sets {
                         let mut on = v.ot.ss & (1 << i) != 0;
@@ -208,7 +208,7 @@ impl App {
         });
         if matches!(v.align, Align::Justify | Align::JustifyAll | Align::JustifyCenter | Align::JustifyRight) {
             let w = ui.available_width();
-            ui.label(RichText::new("Última línea").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Última línea").size(11.0).color(pal.muted));
             crate::theme::segmented(ui, &pal, &mut v.align, &[(Align::Justify, "Izquierda"), (Align::JustifyCenter, "Centro"), (Align::JustifyRight, "Derecha"), (Align::JustifyAll, "Justificada")], w);
         }
         row(ui, "Sangría izquierda", |ui| {

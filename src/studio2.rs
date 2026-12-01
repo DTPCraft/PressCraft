@@ -8,6 +8,24 @@ use crate::studio::small_label;
 use crate::theme::icon_button;
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Vec2};
 
+/// The Glyphs palette's sets of characters: Unicode blocks by what they hold.
+const GLYPH_SUBSETS: [(&str, &[(u32, u32)]); 14] = [
+    ("Todos", &[(0, 0x10FFFF)]),
+    ("Latino básico", &[(0x20, 0x7F)]),
+    ("Latín-1 (acentos)", &[(0xA0, 0xFF)]),
+    ("Latín extendido", &[(0x100, 0x24F), (0x1E00, 0x1EFF)]),
+    ("Griego", &[(0x370, 0x3FF), (0x1F00, 0x1FFF)]),
+    ("Cirílico", &[(0x400, 0x52F)]),
+    ("Puntuación", &[(0x2000, 0x206F), (0x2E00, 0x2E7F), (0x3000, 0x303F)]),
+    ("Monedas", &[(0x20A0, 0x20CF)]),
+    ("Números y fracciones", &[(0x2070, 0x209F), (0x2150, 0x218F), (0x2460, 0x24FF)]),
+    ("Flechas", &[(0x2190, 0x21FF), (0x27F0, 0x27FF), (0x2900, 0x297F), (0x2B00, 0x2B2F)]),
+    ("Matemáticas", &[(0x2200, 0x22FF), (0x27C0, 0x27EF), (0x2980, 0x2AFF)]),
+    ("Formas geométricas", &[(0x25A0, 0x25FF), (0x2B30, 0x2BFF)]),
+    ("Símbolos y dingbats", &[(0x2600, 0x27BF), (0x1F300, 0x1FAFF)]),
+    ("Ligaduras y formas", &[(0xFB00, 0xFB4F), (0xE000, 0xF8FF)]),
+];
+
 impl App {
     pub(crate) fn panel_layers(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
@@ -35,6 +53,35 @@ impl App {
                     });
                 }
             });
+            // A shape's fill and stroke blend on their own too.
+            if matches!(n.kind, Kind::Shape(_)) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let half = ((ui.available_width() - 84.0) / 2.0).max(48.0);
+                    let (mut fb, mut sb) = (n.fill_blend, n.stroke_blend);
+                    ui.label(RichText::new("Relleno").size(11.0).color(pal.muted));
+                    crate::theme::combo("blend-fill").width(half).selected_text(fb.name()).show_ui(ui, |ui| {
+                        for m in Blend::ALL {
+                            ui.selectable_value(&mut fb, m, m.name());
+                        }
+                    });
+                    ui.label(RichText::new("Trazo").size(11.0).color(pal.muted));
+                    crate::theme::combo("blend-stroke").width(half).selected_text(sb.name()).show_ui(ui, |ui| {
+                        for m in Blend::ALL {
+                            ui.selectable_value(&mut sb, m, m.name());
+                        }
+                    });
+                    if fb != n.fill_blend || sb != n.stroke_blend {
+                        let id = n.id;
+                        self.live_edit("Modo de fusión", |t| {
+                            if let Some(x) = t.doc.get_mut(id) {
+                                x.fill_blend = fb;
+                                x.stroke_blend = sb;
+                            }
+                        });
+                    }
+                });
+            }
         }
         let Some(tab) = self.tab() else { return };
         let page = tab.page;
@@ -296,9 +343,9 @@ impl App {
                             b.depth = d / 100.0;
                         }
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Luz").size(11.5));
+                            ui.label(RichText::new("Luz").size(12.0));
                             crate::colorui::edit(ui, &mut b.highlight);
-                            ui.label(RichText::new("Sombra").size(11.5));
+                            ui.label(RichText::new("Sombra").size(12.0));
                             crate::colorui::edit(ui, &mut b.shadow);
                         });
                     }
@@ -439,7 +486,7 @@ impl App {
                 }
             }
             ui.vertical(|ui| {
-                ui.label(RichText::new("Punto de referencia").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Punto de referencia").size(11.0).color(pal.muted));
                 ui.label(RichText::new(REF_NAMES[self.settings.xf_ref.min(8) as usize]).size(12.0).color(pal.ink));
                 let mut each = self.settings.xf_each;
                 let w = ui.available_width().min(170.0);
@@ -857,7 +904,46 @@ impl App {
 
     pub(crate) fn panel_glyphs(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        let fam = self.current_char_fmt().family;
+        // Its own font (or the text's) and a set of characters (Unicode blocks).
+        let key_font = egui::Id::new("glyphs-font");
+        let key_sub = egui::Id::new("glyphs-subset");
+        let chosen: Option<String> = ui.data(|d| d.get_temp::<Option<String>>(key_font)).flatten();
+        let old_sub: usize = ui.data(|d| d.get_temp(key_sub)).unwrap_or(0);
+        let mut subset = old_sub;
+        let mut pick = chosen.clone();
+        let text_fam = self.current_char_fmt().family;
+        let families = self.fonts.family_names();
+        let w = ui.available_width();
+        egui::Grid::new("glyphs-pick").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
+            ui.label(RichText::new("Fuente").size(12.0));
+            let shown = pick.clone().unwrap_or_else(|| format!("{text_fam} (la del texto)"));
+            crate::theme::combo("glyphs-font").width((w - 80.0).max(100.0)).selected_text(shown).show_ui(ui, |ui| {
+                if ui.selectable_label(pick.is_none(), "La del texto").clicked() {
+                    pick = None;
+                }
+                for f in &families {
+                    if ui.selectable_label(pick.as_deref() == Some(f.as_str()), f).clicked() {
+                        pick = Some(f.clone());
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label(RichText::new("Subconjunto").size(12.0));
+            crate::theme::combo("glyphs-subset").width((w - 80.0).max(100.0)).selected_text(GLYPH_SUBSETS[subset.min(GLYPH_SUBSETS.len() - 1)].0).show_ui(ui, |ui| {
+                for (i, (name, _)) in GLYPH_SUBSETS.iter().enumerate() {
+                    ui.selectable_value(&mut subset, i, *name);
+                }
+            });
+            ui.end_row();
+        });
+        if pick != chosen {
+            ui.data_mut(|d| d.insert_temp::<Option<String>>(key_font, pick.clone()));
+        }
+        if subset != old_sub {
+            ui.data_mut(|d| d.insert_temp(key_sub, subset));
+            self.glyph_tex = None;
+        }
+        let fam = pick.unwrap_or(text_fam);
         if fam != self.glyph_family {
             self.glyph_family = fam.clone();
             self.glyph_tex = None;
@@ -867,7 +953,8 @@ impl App {
         let cols = ((ui.available_width()) / cell).floor().max(1.0) as usize;
         if self.glyph_tex.as_ref().map(|g| g.2 != cols).unwrap_or(true) {
             if let Some(font) = self.fonts.face(&self.glyph_family, "Regular") {
-                let chars = font.chars(240);
+                let ranges = GLYPH_SUBSETS[subset.min(GLYPH_SUBSETS.len() - 1)].1;
+                let chars: Vec<char> = font.chars(20_000).into_iter().filter(|c| ranges.iter().any(|(a, b)| (*a..=*b).contains(&(*c as u32)))).take(if subset == 0 { 400 } else { 900 }).collect();
                 let rows = chars.len().div_ceil(cols);
                 let ppp = ui.ctx().pixels_per_point();
                 let (w, h) = (((cols as f32 * cell) * ppp) as u32, ((rows as f32 * cell) * ppp) as u32);
@@ -990,7 +1077,7 @@ impl App {
                         ui.label(egui::RichText::new(ch.to_string()).size(18.0).color(pal.ink));
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(format!("U+{:04X}", ch as u32)).font(crate::theme::semibold(12.0)).color(pal.ink));
-                            ui.label(egui::RichText::new(family).size(10.5).color(pal.muted));
+                            ui.label(egui::RichText::new(family).size(11.0).color(pal.muted));
                         });
                     });
                 });

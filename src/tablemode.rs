@@ -619,7 +619,7 @@ impl App {
                 }
                 if text.starts_with('=') {
                     let shown = t0.display(r, c);
-                    ui.label(RichText::new(format!("Resultado: {shown}")).size(11.5).color(if shown.starts_with('#') { pal.warn } else { pal.accent }));
+                    ui.label(RichText::new(format!("Resultado: {shown}")).size(12.0).color(if shown.starts_with('#') { pal.warn } else { pal.accent }));
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Imagen…").on_hover_text("Una imagen dentro de la celda, entera").clicked() {
@@ -653,9 +653,16 @@ impl App {
                         self.table_edit(id, "Quitar de la celda", |tb| tb.set_object(r, c, None));
                     }
                 });
-                ui.label(RichText::new("Fórmulas: =A1+B2, =SUMA(A1:A5), =PROMEDIO, MIN, MAX, CONTAR, PRODUCTO, REDONDEAR, SI… separadas con «;».").size(10.5).color(pal.muted));
+                ui.label(RichText::new("Fórmulas: =A1+B2, =SUMA(A1:A5), =PROMEDIO, MIN, MAX, CONTAR, PRODUCTO, REDONDEAR, SI… separadas con «;».").size(11.0).color(pal.muted));
             }
         });
+        // The chosen cell's picture or graphic: its fit, size, turn, slant, flips, place and mask.
+        if let Some((r, c, _, _)) = range {
+            let (r, c) = t0.anchor(r, c);
+            if let Some(o) = t0.object_at(r, c).cloned() {
+                self.cell_object_card(ui, id, r, c, &o);
+            }
+        }
         // Size: rows' height and columns' width.
         section(ui, &pal, "Tamaño", None, |ui| {
             ui.add_enabled_ui(range.is_some(), |ui| {
@@ -760,6 +767,71 @@ impl App {
                 self.table_edit(id, "Estilo de tabla", |tb| TABLE_STYLES[i].apply(tb));
             }
             self.table_look(ui, id, &t0);
+        });
+    }
+
+    /// A cell's picture or graphic: how it fits, its size, turn, slant, flips, where it sits and
+    /// what of it shows (⌥-drag moves it in the cell on the Lienzo).
+    fn cell_object_card(&mut self, ui: &mut egui::Ui, id: u64, r: usize, c: usize, o0: &CellObject) {
+        let pal = self.pal;
+        crate::theme::section(ui, &pal, "Contenido de la celda", None, |ui| {
+            let mut o = o0.clone();
+            let mut fit = o.fit;
+            crate::theme::segmented(ui, &pal, &mut fit, &[(CellFit::Fit, "Encajar"), (CellFit::Fill, "Rellenar"), (CellFit::Original, "Original")], ui.available_width());
+            o.fit = fit;
+            egui::Grid::new("cell-object").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Escala");
+                let mut pct = o.scale * 100.0;
+                if crate::theme::num_field!(ui, &mut pct, 1.0..=2000.0, ui.add(egui::DragValue::new(&mut pct).range(1.0..=2000.0).speed(0.5).suffix(" %"))).changed() {
+                    o.scale = pct / 100.0;
+                }
+                ui.end_row();
+                ui.label("Rotación");
+                crate::theme::num_field!(ui, &mut o.rotate, -360.0..=360.0, ui.add(egui::DragValue::new(&mut o.rotate).range(-360.0..=360.0).speed(0.5).suffix("°")));
+                ui.end_row();
+                ui.label("Inclinación");
+                crate::theme::num_field!(ui, &mut o.skew, -80.0..=80.0, ui.add(egui::DragValue::new(&mut o.skew).range(-80.0..=80.0).speed(0.5).suffix("°")));
+                ui.end_row();
+                ui.label("Mover");
+                ui.horizontal(|ui| {
+                    crate::theme::num_field!(ui, &mut o.dx, ui.add(egui::DragValue::new(&mut o.dx).speed(0.5).max_decimals(1).prefix("X ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut o.dy, ui.add(egui::DragValue::new(&mut o.dy).speed(0.5).max_decimals(1).prefix("Y ").suffix(" pt")));
+                });
+                ui.end_row();
+                ui.label("Reflejar");
+                ui.horizontal(|ui| {
+                    ui.toggle_value(&mut o.flip_h, "Horizontal");
+                    ui.toggle_value(&mut o.flip_v, "Vertical");
+                });
+                ui.end_row();
+            });
+            ui.label(egui::RichText::new("Máscara: lo que se oculta de cada lado").size(11.0).color(pal.muted));
+            egui::Grid::new("cell-crop").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
+                for (k, name) in ["Izq.", "Arriba", "Der.", "Abajo"].iter().enumerate() {
+                    ui.label(*name);
+                    let mut pct = o.crop[k] * 100.0;
+                    if crate::theme::num_field!(ui, &mut pct, 0.0..=49.0, ui.add(egui::DragValue::new(&mut pct).range(0.0..=49.0).speed(0.3).max_decimals(0).suffix(" %"))).changed() {
+                        o.crop[k] = pct / 100.0;
+                    }
+                    if k % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Restablecer").on_hover_text("Encajado, sin girar, mover ni recortar").clicked() {
+                    let content = o.content.clone();
+                    o = CellObject::new(r, c, content);
+                }
+            });
+            ui.add(egui::Label::new(egui::RichText::new("En el Lienzo, ⌥ y arrastrar mueve el contenido dentro de la celda.").size(11.0).color(pal.muted)).wrap());
+            if o != *o0 {
+                self.table_live(id, "Contenido de la celda", |tb| {
+                    if let Some(x) = tb.objects.iter_mut().find(|x| x.row == r && x.col == c) {
+                        *x = o;
+                    }
+                });
+            }
         });
     }
 

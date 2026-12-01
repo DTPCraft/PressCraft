@@ -138,7 +138,7 @@ pub fn forms_list(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16
         if let Some(li) = filter.and_then(|f| f.checked_sub(COLLECTIONS.len())) {
             let Some(lib) = libs.get(li) else { return };
             if lib.shapes.is_empty() {
-                ui.label(RichText::new("Esta biblioteca no tiene formas todavía: elige una forma en el Lienzo y pulsa «Añadir la selección» en «Mis formas».").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Esta biblioteca no tiene formas todavía: elige una forma en el Lienzo y pulsa «Añadir la selección» en «Mis formas».").size(11.0).color(pal.muted));
             }
             for (si, s) in lib.shapes.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
@@ -303,7 +303,7 @@ impl App {
         match tool {
             Tool::Rect | Tool::Rect3 => {
                 // How the corners are cut, for new rectangles and the chosen ones.
-                ui.label(egui::RichText::new("Tipo de esquina").size(11.5).color(pal.muted));
+                ui.label(egui::RichText::new("Tipo de esquina").size(11.0).color(pal.muted));
                 if let Some(k) = crate::palettes::corner_picker(ui, &pal, Some(self.shape_opts.corner)) {
                     self.shape_opts.corner = k;
                     self.live_edit("Tipo de esquina", |t| {
@@ -351,11 +351,11 @@ impl App {
                         });
                     }
                 } else {
-                    ui.label(RichText::new("Esta figura no tiene ajustes: arrástrala para darle tamaño.").size(11.5).color(pal.muted));
+                    ui.label(RichText::new("Esta figura no tiene ajustes: arrástrala para darle tamaño.").size(11.0).color(pal.muted));
                 }
             }
             _ => {
-                ui.label(RichText::new("Arrastra para dibujarla; con Mayús guarda las proporciones.").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Arrastra para dibujarla; con Mayús guarda las proporciones.").size(11.0).color(pal.muted));
             }
         }
         let mut w = self.stroke.width;

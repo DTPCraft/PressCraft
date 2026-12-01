@@ -380,10 +380,59 @@ pub struct StrokeStyle {
     /// The gap between the first line and the next one.
     #[serde(default = "default_line_gap")]
     pub line_gap: f64,
+    /// The line drawn as a pattern: waves, zigzag, saw teeth, diamonds or slanted bars.
+    #[serde(default)]
+    pub pattern: LinePattern,
+    /// How far apart its dashes, dots or pattern repeats are (1: as designed; 2: twice as far).
+    #[serde(default = "default_spacing")]
+    pub spacing: f64,
 }
 
 fn default_line_gap() -> f64 {
     2.0
+}
+
+fn default_spacing() -> f64 {
+    1.0
+}
+
+/// A line drawn as a pattern along its path (CorelDRAW's and Illustrator's decorated lines).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LinePattern {
+    #[default]
+    None,
+    Wave,
+    Zigzag,
+    Saw,
+    Diamonds,
+    SlashRight,
+    SlashLeft,
+    Scallops,
+}
+
+impl LinePattern {
+    pub const ALL: [LinePattern; 8] = [LinePattern::None, LinePattern::Wave, LinePattern::Zigzag, LinePattern::Saw, LinePattern::Diamonds, LinePattern::SlashRight, LinePattern::SlashLeft, LinePattern::Scallops];
+    pub fn name(self) -> &'static str {
+        match self {
+            LinePattern::None => "Línea",
+            LinePattern::Wave => "Ondas",
+            LinePattern::Zigzag => "Zigzag",
+            LinePattern::Saw => "Sierra",
+            LinePattern::Diamonds => "Diamantes",
+            LinePattern::SlashRight => "Barras a la derecha",
+            LinePattern::SlashLeft => "Barras a la izquierda",
+            LinePattern::Scallops => "Festones",
+        }
+    }
+    /// How far the pattern reaches across the line, in line widths (each side).
+    pub fn reach(self) -> f64 {
+        match self {
+            LinePattern::None => 0.5,
+            LinePattern::Wave | LinePattern::Zigzag | LinePattern::Saw | LinePattern::Scallops => 3.0,
+            LinePattern::Diamonds => 1.6,
+            LinePattern::SlashRight | LinePattern::SlashLeft => 3.0,
+        }
+    }
 }
 
 /// One more line of a stroke of several lines.
@@ -592,7 +641,7 @@ pub fn builtin_motifs() -> Vec<Motif> {
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None, lines: vec![], line_gap: 2.0 }
+        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None, lines: vec![], line_gap: 2.0, pattern: LinePattern::None, spacing: 1.0 }
     }
 }
 
@@ -602,6 +651,11 @@ impl StrokeStyle {
     }
     pub fn visible(&self) -> bool {
         !self.paint.is_none() && self.width > 0.0
+    }
+    /// Its dashes with their gaps spaced out as `spacing` says (line widths).
+    pub fn dash_spaced(&self) -> Vec<f64> {
+        let k = if self.spacing.is_finite() { self.spacing.clamp(0.1, 10.0) } else { 1.0 };
+        self.dash.iter().enumerate().map(|(i, d)| if i % 2 == 1 { d * k } else { *d }).collect()
     }
 }
 
@@ -2592,6 +2646,12 @@ impl Effects {
 // ---------------------------------------------------------------------------------------------
 // Layers
 
+impl Default for Blend {
+    fn default() -> Self {
+        Blend::Normal
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum Blend {
     Normal,
@@ -2637,17 +2697,17 @@ impl Blend {
         match self {
             Blend::Normal => "Normal",
             Blend::Multiply => "Multiplicar",
-            Blend::Screen => "Trama",
-            Blend::Overlay => "Superponer",
+            Blend::Screen => "Pantalla",
+            Blend::Overlay => "Cubrir",
             Blend::Darken => "Oscurecer",
             Blend::Lighten => "Aclarar",
-            Blend::ColorDodge => "Sobreexponer color",
-            Blend::ColorBurn => "Subexponer color",
-            Blend::HardLight => "Luz fuerte",
+            Blend::ColorDodge => "Sobreexponer (Dodge)",
+            Blend::ColorBurn => "Quemar (Burn)",
+            Blend::HardLight => "Luz dura",
             Blend::SoftLight => "Luz suave",
             Blend::Difference => "Diferencia",
             Blend::Exclusion => "Exclusión",
-            Blend::Hue => "Tono",
+            Blend::Hue => "Matiz",
             Blend::Saturation => "Saturación",
             Blend::Color => "Color",
             Blend::Luminosity => "Luminosidad",
@@ -2705,6 +2765,11 @@ pub struct Node {
     pub locked: bool,
     pub opacity: f32,
     pub blend: Blend,
+    /// The blend mode of its fill alone and of its stroke alone, over what's under the object.
+    #[serde(default)]
+    pub fill_blend: Blend,
+    #[serde(default)]
+    pub stroke_blend: Blend,
     pub kind: Kind,
     /// Groups: their members. Shapes and pixels: content clipped to them (a picture in a frame).
     pub children: Vec<Node>,
@@ -2773,6 +2838,12 @@ pub struct Repeat {
     /// (pt; a gap between the object and its reflection).
     pub axis_angle: f64,
     pub axis_offset: f64,
+    /// Mirror: both axes at once (upright and level: four copies), the level one this far under
+    /// the object.
+    #[serde(default)]
+    pub both: bool,
+    #[serde(default)]
+    pub offset2: f64,
     /// Linear: each copy's step (pt), turn (degrees) and scale (%), and how much opacity the last
     /// copy has lost (0..1).
     pub step: [f64; 2],
@@ -2797,6 +2868,8 @@ impl Default for Repeat {
             flip_rows: false,
             axis_angle: 90.0,
             axis_offset: 0.0,
+            both: false,
+            offset2: 0.0,
             step: [40.0, 0.0],
             turn: 0.0,
             scale: 100.0,
@@ -2860,9 +2933,19 @@ impl Repeat {
             }
             RepeatKind::Mirror => {
                 out.push((Affine::IDENTITY, 1.0));
-                // The reflection, scaled round its own middle.
+                // The reflection, scaled round its own middle; both axes: across each and across
+                // both.
                 let k = (self.scale / 100.0).clamp(0.05, 4.0);
-                out.push((self.mirror_map(b) * Affine::translate(c0.to_vec2()) * Affine::scale(k) * Affine::translate(-c0.to_vec2()), 1.0));
+                let about = Affine::translate(c0.to_vec2()) * Affine::scale(k) * Affine::translate(-c0.to_vec2());
+                if self.both {
+                    let mv = mirror_across(b, 90.0, self.axis_offset);
+                    let mh = mirror_across(b, 0.0, self.offset2);
+                    out.push((mv * about, 1.0));
+                    out.push((mh * about, 1.0));
+                    out.push((mv * mh * about, 1.0));
+                } else {
+                    out.push((self.mirror_map(b) * about, 1.0));
+                }
             }
             RepeatKind::Linear => {
                 let n = self.count.clamp(1, 500) as usize;
@@ -2879,20 +2962,33 @@ impl Repeat {
     }
     /// Mirror: the axis, as a point it goes through and its direction.
     pub fn mirror_axis(&self, b: Rect) -> (Point, kurbo::Vec2) {
-        let p = Point::new(b.x1 + self.axis_offset, b.center().y);
-        let a = self.axis_angle.to_radians();
-        (p, kurbo::Vec2::new(a.cos(), -a.sin()))
+        axis_of(b, self.axis_angle, self.axis_offset)
     }
     /// Mirror: the reflection across the axis.
     pub fn mirror_map(&self, b: Rect) -> Affine {
-        let (p, d) = self.mirror_axis(b);
-        let (c, s) = (d.x * d.x - d.y * d.y, 2.0 * d.x * d.y);
-        Affine::translate(p.to_vec2()) * Affine::new([c, s, s, -c, 0.0, 0.0]) * Affine::translate(-p.to_vec2())
+        mirror_across(b, self.axis_angle, self.axis_offset)
     }
     /// The page box all the copies cover, for an object whose box is `b`.
     pub fn extent(&self, b: Rect) -> Rect {
         self.instances(b).iter().map(|(t, _)| t.transform_rect_bbox(b)).reduce(|a, c| a.union(c)).unwrap_or(b)
     }
+}
+
+/// A mirror axis at `angle` (90: upright) beside the box `b`, `offset` away from its edge on the
+/// side its normal points to (right of it when upright, under it when level): a point it goes
+/// through and its direction.
+pub fn axis_of(b: Rect, angle: f64, offset: f64) -> (Point, kurbo::Vec2) {
+    let a = angle.to_radians();
+    let n = kurbo::Vec2::new(a.sin(), a.cos());
+    let half = n.x.abs() * b.width() / 2.0 + n.y.abs() * b.height() / 2.0;
+    (b.center() + n * (half + offset), kurbo::Vec2::new(a.cos(), -a.sin()))
+}
+
+/// The reflection across that axis.
+pub fn mirror_across(b: Rect, angle: f64, offset: f64) -> Affine {
+    let (p, d) = axis_of(b, angle, offset);
+    let (c, s) = (d.x * d.x - d.y * d.y, 2.0 * d.x * d.y);
+    Affine::translate(p.to_vec2()) * Affine::new([c, s, s, -c, 0.0, 0.0]) * Affine::translate(-p.to_vec2())
 }
 
 /// One more fill or stroke of a shape or a text (its letters).
@@ -2917,6 +3013,8 @@ impl Node {
             locked: false,
             opacity: 1.0,
             blend: Blend::Normal,
+            fill_blend: Blend::Normal,
+            stroke_blend: Blend::Normal,
             kind,
             children: vec![],
             effects: Effects::default(),
@@ -3315,6 +3413,16 @@ pub struct Document {
     /// Symbols: objects kept once and placed as instances that follow them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<Symbol>,
+    /// Colour schemes made with the colour wheel (harmonies), for Graph's and Chart's colours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<ColorScheme>,
+}
+
+/// A named set of colours (a harmony from the colour wheel).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorScheme {
+    pub name: String,
+    pub colors: Vec<Rgba>,
 }
 
 /// A colour with the values it was defined with.

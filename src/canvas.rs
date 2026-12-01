@@ -511,6 +511,7 @@ impl App {
         self.tab_ruler(ui.ctx(), view);
         // Graph: the field over the node being typed in.
         self.graph_editor(ui.ctx());
+        self.harmony_window(ui.ctx());
         // Tabla: the field over the cell being typed in.
         self.cell_editor(ui.ctx());
         self.chart_data_window(ui.ctx());
@@ -1187,29 +1188,6 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         let _ = Persona::Layout;
-    }
-
-    fn outline_node(&self, painter: &egui::Painter, tab: &DocTab, view: Rect, page: usize, n: &Node, stroke: Stroke) {
-        let a = xf_to_screen(tab, view, page);
-        match &n.kind {
-            Kind::Shape(s) => {
-                for line in bez_to_screen(a * s.xf.a(), &s.geom.to_bez()) {
-                    painter.add(Shape::line(line, stroke));
-                }
-            }
-            Kind::Text(t) => {
-                painter.add(Shape::closed_line(quad(a * t.xf.a(), kurbo::Rect::new(0.0, 0.0, t.w, t.h)), stroke));
-            }
-            Kind::Pixel(p) => {
-                painter.add(Shape::closed_line(quad(a * p.xf.a(), p.local_bounds()), stroke));
-            }
-            Kind::Group => {
-                if let Some(b) = n.page_bounds() {
-                    painter.add(Shape::closed_line(quad(a, b), stroke));
-                }
-            }
-            _ => {}
-        }
     }
 
     fn rulers(&mut self, ui: &mut egui::Ui, full: Rect, view: Rect) {

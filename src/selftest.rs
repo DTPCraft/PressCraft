@@ -50,7 +50,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "chartframe" | "graphframe") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline" | "graphmove" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "linepatterns" | "fxwarp" | "stylecolor" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "chartframe" | "graphframe") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
         // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
         // and drags it to the right, still held for the picture; =tabhover rests on the left
         // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
@@ -493,7 +493,11 @@ pub fn run() -> bool {
         let ok = crate::fileio::export(&tab, &fonts, &st, &out).is_ok() && std::fs::metadata(&out).map(|m| m.len() > 1000).unwrap_or(false);
         check(&format!("exportar {ext}"), ok, &mut r);
     }
-    check("un PDF exportado sin edición no se abre como documento", crate::fileio::open_any(&dir.join("prueba.pdf")).is_err(), &mut r);
+    // A PDF without PressCraft's data (exported, or from another program) opens with its
+    // objects editable: here, the exported page's shapes and text come back as objects.
+    let reopened = crate::fileio::open_any(&dir.join("prueba.pdf"));
+    let objects = reopened.as_ref().map(|d| d.pages.iter().flat_map(|p| p.layers.iter()).map(|l| l.children.len()).sum::<usize>()).unwrap_or(0);
+    check(&format!("un PDF ajeno se abre con sus objetos editables ({objects} objetos)"), objects > 0, &mut r);
     // SVG back in.
     let svg_in = crate::fileio::import_svg(&dir.join("prueba.svg"));
     check("importar SVG", svg_in.map(|(n, w, _)| !n.is_empty() && w > 100.0).unwrap_or(false), &mut r);
@@ -1524,7 +1528,7 @@ fn chart_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     let mut flow = crate::graph::example(crate::graph::DiagramKind::Flow);
     let target = flow.nodes.iter().find(|n| n.parent.is_some()).map(|n| n.id).unwrap_or(0);
     if let Some(n) = flow.node_mut(target) {
-        n.look = crate::graph::LineLook { route: Some(crate::graph::LinkStyle::Elbow), start: Some(ArrowHead::Circle), end: Some(ArrowHead::None), dash: crate::graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(3.0) };
+        n.look = crate::graph::LineLook { route: Some(crate::graph::LinkStyle::Elbow), start: Some(ArrowHead::Circle), end: Some(ArrowHead::None), dash: crate::graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(3.0), mid: None };
     }
     let l = crate::graph::layout(&flow, fonts);
     let looked = l.edges.iter().find(|e| e.to == target && e.link.is_none()).is_some_and(|e| e.arrow.is_none() && e.tail.is_some() && e.tail_head == ArrowHead::Circle && e.dotted && (e.width - 3.0).abs() < 1e-9 && e.path.elements().len() >= 3);
@@ -1600,7 +1604,8 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
         let even = v.row_heights().iter().all(|h| (h - 30.0).abs() < 1e-6) && (v.h - 90.0).abs() < 1e-6;
         check(&format!("tablas: fórmulas, celdas combinadas que siguen en su sitio al insertar y borrar filas, dividir y distribuir (fórmulas {computed}, combinar {merged}, insertar {moved}, borrar {shrunk}, dividir {split}, distribuir {even})"), computed && merged && moved && shrunk && split && even, r);
     }
-    // Corner kinds: every one stays inside the rectangle and cuts its corners (except Ninguna).
+    // Corner kinds: every one changes its corners — cut into the rectangle, or (Punta and Pétalo,
+    // decorative) out past it — Ninguna keeps it whole.
     {
         use crate::model::CornerKind as K;
         let rect = kurbo::Rect::new(0.0, 0.0, 100.0, 60.0);
@@ -1610,14 +1615,74 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
         for k in K::ALL {
             let b = crate::model_ext::cornered_rect(rect, [12.0; 4], [k; 4]);
             let bb = kurbo::Shape::bounding_box(&b);
-            let inside = bb.x0 > -0.01 && bb.y0 > -0.01 && bb.x1 < 100.01 && bb.y1 < 60.01;
-            let cut = if k == K::None { (area(&b) - 6000.0).abs() < 0.5 } else { area(&b) < 6000.0 - 1.0 };
+            let outward = matches!(k, K::Spike | K::Petal);
+            let inside = outward || (bb.x0 > -0.01 && bb.y0 > -0.01 && bb.x1 < 100.01 && bb.y1 < 60.01);
+            let cut = if k == K::None { (area(&b) - 6000.0).abs() < 0.5 } else if outward { bb.x0 < -0.5 && (area(&b) - 6000.0).abs() > 1.0 } else { area(&b) < 6000.0 - 1.0 };
             if !(inside && cut) {
                 ok = false;
                 bad.push(format!("{k:?}"));
             }
         }
-        check(&format!("esquinas de rectángulo: ninguna, redondeada, festoneada, biselada, inserción y elegante{}", if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), ok, r);
+        check(&format!("esquinas de rectángulo: los {} tipos, también los decorativos{}", K::ALL.len(), if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), ok, r);
+    }
+    // Line patterns: each draws an outline along the line; dashes spread with their spacing.
+    {
+        use crate::model::*;
+        let mut line = kurbo::BezPath::new();
+        line.move_to((0.0, 0.0));
+        line.line_to((200.0, 0.0));
+        let drawn = LinePattern::ALL.iter().skip(1).all(|p| crate::strokes::pattern_area(&line, *p, 2.0, 1.0, Cap::Butt, 1.0).is_some_and(|a| kurbo::Shape::bounding_box(&a).width() > 150.0));
+        let st = StrokeStyle { dash: vec![4.0, 2.0], spacing: 2.0, ..StrokeStyle::default() };
+        check("dibujos de línea (ondas, zigzag, sierra, diamantes, barras, festones) y espaciado de guiones", drawn && st.dash_spaced() == vec![4.0, 4.0], r);
+    }
+    // Warps and extrusion: a warp of no bend leaves the box; the extrusion of a stroked square
+    // starts at the stroke's outer edge.
+    {
+        use crate::model::*;
+        let still = WarpKind::ALL.iter().filter(|k| !matches!(k, WarpKind::Flag | WarpKind::Wave)).all(|k| {
+            let w = Warp { kind: *k, bend: 0.0, hdist: 0.0, vdist: 0.0 };
+            let (x, y) = w.map(0.25, 0.75);
+            (x - 0.25).abs() < 1e-9 && (y - 0.75).abs() < 1e-9
+        });
+        let sq = kurbo::Shape::to_path(&kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), 0.1);
+        let prof = crate::vfx::extrusion_profile(&sq, Some(&StrokeStyle::solid(Rgba::BLACK, 10.0)), 0.1);
+        let reach = prof.iter().flatten().map(|p| p.x).fold(f64::MIN, f64::max);
+        check(&format!("deformaciones ({} tipos) y extrusión desde el borde del trazo (llega a {reach:.1})", WarpKind::ALL.len()), still && (reach - 105.0).abs() < 0.5, r);
+    }
+    // Graph: a node moved by hand takes what hangs from it along; an org chart's assistant
+    // sits between its parent and its team, joined by a dashed line.
+    {
+        use crate::graph::*;
+        let fonts = crate::text::FontDb::quick();
+        let mut d = example(DiagramKind::OrgChart);
+        let root = d.roots()[0];
+        let kid = d.kids(root)[0];
+        let grand = d.kids(kid).first().copied();
+        let before = layout(&d, &fonts);
+        if let Some(n) = d.node_mut(kid) {
+            n.offset = Some([40.0, 30.0]);
+        }
+        let a = d.add_assistant(root);
+        let after = layout(&d, &fonts);
+        let moved = |id: u32| after.node(id).zip(before.node(id)).map(|(x, y)| x.rect.center() - y.rect.center());
+        let along = grand.is_none_or(|g| moved(g).is_some_and(|v| (v.x - 40.0).abs() < 1e-6 && (v.y - 30.0).abs() < 1e-6 + 200.0));
+        let kid_moved = moved(kid).is_some_and(|v| (v.x - 40.0).abs() < 1e-6);
+        let rr = after.node(root).map(|n| n.rect);
+        let ar = after.node(a).map(|n| n.rect);
+        let between = rr.zip(ar).is_some_and(|(r0, ra)| ra.y0 > r0.y1);
+        let dashed = after.edges.iter().any(|e| e.to == a && e.dashed);
+        check("Graph: nodo movido con su rama, conectores que lo siguen y asesoría con línea discontinua", along && kid_moved && between && dashed, r);
+    }
+    // Colour: the harmonies give their colours; blend modes by name; schemes on charts.
+    {
+        use crate::harmony::Harmony;
+        let base = crate::model::Rgba::hex(0x3366CC);
+        let counts: Vec<usize> = Harmony::ALL.iter().map(|h| h.colors(base, h.default_angle()).len()).collect();
+        let mut ch = crate::chart::Chart::new(crate::chart::ChartKind::Column);
+        ch.colors = vec![crate::model::Rgba::hex(0xFF0000), crate::model::Rgba::hex(0x00FF00)];
+        let schemed = ch.series_color(1) == crate::model::Rgba::hex(0x00FF00);
+        let blend = crate::foreign::blend_named("ColorDodge") == crate::model::Blend::ColorDodge && crate::foreign::blend_named("multiply") == crate::model::Blend::Multiply;
+        check(&format!("rueda de colores: armonías {counts:?}, esquemas en gráficos y modos de fusión por nombre"), counts.iter().all(|c| *c >= 3) && schemed && blend, r);
     }
     // Strokes of several lines: three lines, each with its width and gap; the band they make.
     {

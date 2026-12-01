@@ -104,7 +104,7 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         });
         // Every ink at once: a lineature and a dot shape for all of them.
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Para todas").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Para todas").size(11.0).color(pal.muted));
             crate::theme::combo("print-lpi-all").width(96.0).selected_text("Lineatura…").show_ui(ui, |ui| {
                 for l in LPIS {
                     if ui.selectable_label(false, format!("{l:.0} lpp")).clicked() {
@@ -399,7 +399,7 @@ impl App {
                             st.sheet += 1;
                         }
                     });
-                    ui.label(RichText::new(&st.message).size(11.5).color(pal.muted));
+                    ui.label(RichText::new(&st.message).size(11.0).color(pal.muted));
                 });
             });
             ui.add_space(10.0);

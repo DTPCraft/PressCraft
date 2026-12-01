@@ -120,12 +120,16 @@ pub fn pdf_document_bytes(pdf: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// A PDF saved by PressCraft, opened again for editing.
+/// A PDF: one saved by PressCraft opens again as it was; any other (and Illustrator's files)
+/// opens with its objects editable (foreign.rs).
 pub fn load_pdf_document(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     match pdf_document_bytes(&bytes) {
         Some(d) => document_from_bytes(&d),
-        None => Err("este PDF no lleva los datos de edición de PressCraft (solo se abren para editar los PDF que guarda PressCraft)".into()),
+        None => {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Documento".into());
+            crate::foreign::import_pdf(&bytes, &stem)
+        }
     }
 }
 
@@ -181,6 +185,11 @@ pub fn open_any(path: &Path) -> Result<Document, String> {
     match ext.as_str() {
         "pdf" => load_pdf_document(path),
         "presscraft" => load_document(path),
+        // Other programs' drawings: Illustrator, VectorCraft, TraceDraw (and CorelDRAW's note).
+        "ai" | "vectorcraft" | "tdraw" | "cdr" | "cdt" | "cmx" => {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            crate::foreign::open_foreign(path, &bytes, &stem)
+        }
         "svg" => {
             let (nodes, w, h) = import_svg(path)?;
             let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
@@ -248,6 +257,15 @@ fn walk_svg(g: &resvg::usvg::Group, out: &mut Vec<Node>, next: &mut u64) {
                 *next += 1;
                 let mut gn = Node::new(*next, if sub.id().is_empty() { "Grupo" } else { sub.id() }, Kind::Group);
                 gn.opacity = sub.opacity().get();
+                // Its blend mode and blur come along (mix-blend-mode, feGaussianBlur).
+                gn.blend = crate::foreign::blend_named(&format!("{:?}", sub.blend_mode()));
+                for f in sub.filters() {
+                    for p in f.primitives() {
+                        if let resvg::usvg::filter::Kind::GaussianBlur(b) = p.kind() {
+                            gn.effects.gaussian_blur = (b.std_dev_x().get() as f64).max(gn.effects.gaussian_blur);
+                        }
+                    }
+                }
                 gn.children = kids;
                 out.push(gn);
             }
@@ -345,10 +363,11 @@ pub fn ask_open() -> FileAnswer {
     {
         let d = rfd::AsyncFileDialog::new()
             .set_title("Abrir")
-            .add_filter("Documentos e imágenes", &["pdf", "presscraft", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
+            .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
             .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
             .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
-            .add_filter("SVG", &["svg"]);
+            .add_filter("SVG", &["svg"])
+            .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"]);
         Box::pin(async move { d.pick_files().await.map(|v| v.into_iter().map(|h| h.path().to_path_buf()).collect()) })
     }
     #[cfg(not(target_os = "macos"))]
@@ -376,10 +395,11 @@ pub fn ask_place() -> FileAnswer {
 pub fn pick_open() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .set_title("Abrir")
-        .add_filter("Documentos e imágenes", &["pdf", "presscraft", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
+        .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
         .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
         .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
         .add_filter("SVG", &["svg"])
+        .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"])
         .pick_files()
 }
 

@@ -164,7 +164,7 @@ impl App {
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(12.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
             bar_ui.add_space(crate::topbar::leading_inset());
             bar_ui.label(RichText::new("Ajuste avanzado").font(crate::theme::semibold(14.0)).color(pal.ink));
-            bar_ui.label(RichText::new(self.docs[tab_i].title()).size(12.5).color(pal.muted));
+            bar_ui.label(RichText::new(self.docs[tab_i].title()).size(12.0).color(pal.muted));
             bar_ui.add_space(14.0);
             // Sheets, in a capsule with the system's chevrons.
             capsule(&pal).show(&mut bar_ui, |ui| {
@@ -172,7 +172,7 @@ impl App {
                     if crate::print_ui::nav_button(ui, &pal, Dir::Left, st.sheet > 0, "Hoja anterior (←)") {
                         st.sheet -= 1;
                     }
-                    ui.label(RichText::new(format!("Hoja {} de {}", st.sheet + 1, n.max(1))).size(12.5).color(pal.ink));
+                    ui.label(RichText::new(format!("Hoja {} de {}", st.sheet + 1, n.max(1))).size(12.0).color(pal.ink));
                     if crate::print_ui::nav_button(ui, &pal, Dir::Right, st.sheet + 1 < n, "Hoja siguiente (→)") {
                         st.sheet += 1;
                     }
@@ -528,7 +528,7 @@ impl App {
 fn picked_page(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState, shown: Option<&SheetPlan>, pages: usize) {
     section(ui, pal, "Página en la imposición", None, |ui| {
         let Some((g, s)) = st.pick else {
-            ui.label(RichText::new("Con el puntero (V), haz clic en una página de la hoja para girarla o elegir qué página va en esa casilla; arrástrala a otra casilla para cambiarlas de sitio.").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Con el puntero (V), haz clic en una página de la hoja para girarla o elegir qué página va en esa casilla; arrástrala a otra casilla para cambiarlas de sitio.").size(11.0).color(pal.muted));
             return;
         };
         let Some(cell) = shown.and_then(|sp| sp.cells.iter().find(|c| c.slot == s)).cloned() else {

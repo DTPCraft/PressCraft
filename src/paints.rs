@@ -936,16 +936,3 @@ fn dot(pb: &mut tiny_skia::PathBuilder, shape: DotShape, c: kurbo::Point, r: f64
         }
     }
 }
-
-/// A small square preview of a paint (fill palette swatches).
-pub fn preview(p: &Paint, px: u32) -> Pixmap {
-    let px = px.clamp(4, 256);
-    let bbox = Rect::new(0.0, 0.0, 100.0, 100.0);
-    let mut pm = Pixmap::new(px, px).unwrap();
-    let path = kurbo::Shape::to_path(&bbox, 0.1);
-    let k = px as f64 / 100.0;
-    if let Some(sp) = to_skia_path(&kurbo::Shape::to_path(&bbox, 0.1)) {
-        fill_path(&mut pm, &sp, &path, p, bbox, Affine::scale(k), None);
-    }
-    pm
-}

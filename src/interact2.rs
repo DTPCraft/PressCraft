@@ -312,6 +312,27 @@ impl App {
         if matches!(n.kind, Kind::Group | Kind::Pixel(_)) {
             return vec![];
         }
+        // A warp's handles: its bend at the top's middle, its distortion across at the right's
+        // middle and down at the bottom's middle (where the warped box puts them).
+        if kind == 2 {
+            let Some(_) = n.vfx.warp else { return vec![] };
+            let at = |u: f64, v: f64| {
+                let (x, y) = n.vfx.warp_uv(u, v);
+                own * Point::new(bx.x0 + x * bx.width(), bx.y0 + y * bx.height())
+            };
+            return vec![(n.id, 0, at(0.5, 0.0)), (n.id, 1, at(1.0, 0.5)), (n.id, 2, at(0.5, 1.0))];
+        }
+        // An extrusion's handles: its depth and way (the far face's middle) and its far face's
+        // size (its corner).
+        if kind == 3 {
+            let Some(e) = &n.vfx.extrude else { return vec![] };
+            let (s, c) = e.angle.to_radians().sin_cos();
+            let d = Vec2::new(c * e.depth, s * e.depth);
+            let k = e.base / 100.0;
+            let ctr = bx.center();
+            let corner = Point::new(bx.x1, bx.y1);
+            return vec![(n.id, 0, own * (ctr + d)), (n.id, 1, own * (ctr + (corner - ctr) * k + d))];
+        }
         fx_points(n, kind)
             .iter()
             .enumerate()
@@ -337,7 +358,54 @@ impl App {
         vec![(3, Point::new(p.w, p.h / 2.0)), (4, Point::new(p.w, p.h)), (5, Point::new(p.w / 2.0, p.h))]
     }
 
+    /// The nib dial of a calligraphic stroke (one object chosen): the object, the dial's centre
+    /// on the screen, its size and the nib.
+    pub(crate) fn nib_gizmo(&self) -> Option<(u64, Pos2, f32, Nib)> {
+        if !matches!(self.tool(), Tool::Move | Tool::Outline | Tool::Calligraphic) {
+            return None;
+        }
+        let tab = self.tab()?;
+        if tab.sel.len() != 1 {
+            return None;
+        }
+        let n = tab.first_selected()?;
+        let Kind::Shape(s) = &n.kind else { return None };
+        let nib = s.stroke.nib?;
+        if n.locked {
+            return None;
+        }
+        let page = tab.page_of(n.id)?;
+        let b = n.page_bounds()?;
+        let a = xf_to_screen(tab, self.canvas_rect, page);
+        let tr = pt(a * Point::new(b.x1, b.y0));
+        let r = self.canvas_rect;
+        let c = Pos2::new((tr.x + 34.0).clamp(r.left() + 40.0, r.right() - 40.0), (tr.y - 34.0).clamp(r.top() + 40.0, r.bottom() - 40.0));
+        Some((n.id, c, 18.0, nib))
+    }
+
+    /// The nib dial's two handles on the screen: the angle's (at the end of the nib's edge) and
+    /// the flatness's (across it).
+    fn nib_handles(c: Pos2, major: f32, nib: Nib) -> [Pos2; 2] {
+        let a = nib.angle.to_radians() as f32;
+        let u = egui::vec2(a.cos(), a.sin());
+        let v = egui::vec2(-u.y, u.x);
+        [c + u * (major + 6.0), c + v * (major * nib.thin.clamp(0.02, 1.0) as f32 + 7.0)]
+    }
+
     pub fn press_extra(&mut self, tool: Tool, page: usize, p: Point, mods: egui::Modifiers) -> bool {
+        // A calligraphic stroke's nib dial: its angle and how flat it is, on the Lienzo.
+        if let Some((id, c, major, nib)) = self.nib_gizmo() {
+            if let Some(tab) = self.tab() {
+                let sp = crate::canvas::page_to_screen(tab, self.canvas_rect, page, p);
+                if let Some(part) = Self::nib_handles(c, major, nib).iter().position(|h| h.distance(sp) <= 7.0) {
+                    if let Some(t) = self.tab_mut() {
+                        t.snapshot("Plumilla");
+                    }
+                    self.drag = Drag::Nib { node: id, part: part as u8, center: c, major };
+                    return true;
+                }
+            }
+        }
         // Graph: diagrams and their nodes (src/graphui.rs).
         if matches!(tool, Tool::Diagram | Tool::GraphLink) {
             return self.graph_press(tool, page, p, mods);
@@ -377,7 +445,15 @@ impl App {
                 true
             }
             // Tabla: a cell chosen (⇧: the cells up to it); dragging chooses more.
-            Tool::Cell => self.cell_press(page, p, mods.shift),
+            Tool::Cell => {
+                // The chosen table's tabs and lines first, then its cells.
+                let pos = self.tab().map(|t| crate::canvas::page_to_screen(t, self.canvas_rect, page, p)).unwrap_or_default();
+                if self.table_press(page, p, pos, mods) {
+                    true
+                } else {
+                    self.cell_press(page, p, mods.shift)
+                }
+            }
             // Pack: a package where clicked (or the one clicked), then the selection tool.
             Tool::Pack => self.pack_press(page, p),
             // Stitch: the object clicked becomes embroidery (a picture is digitized).
@@ -433,6 +509,18 @@ impl App {
                 true
             }
             Tool::Transparency | Tool::Shadow | Tool::Extrude => {
+                // An extrusion's handles first: its depth and way, its far face's size; a double
+                // click on the first puts it in front of the object or behind it.
+                if tool == Tool::Extrude {
+                    if let Some((id, idx, _)) = self.fx_handles(3).into_iter().find(|(_, _, q)| q.distance(p) <= 8.0 / zoom) {
+                        let tab = &mut self.docs[ai];
+                        if let Some(orig) = tab.doc.get(id).cloned() {
+                            tab.snapshot("Extrusión");
+                            self.drag = Drag::FxHandle { node: id, kind: 3, idx, orig };
+                        }
+                        return true;
+                    }
+                }
                 if let Some(id) = self.object_at(page, p, tol) {
                     let label = crate::tools::info(tool).name;
                     let tab = &mut self.docs[ai];
@@ -449,6 +537,16 @@ impl App {
             }
             Tool::Envelope | Tool::Perspective => {
                 let kind = if tool == Tool::Envelope { 0 } else { 1 };
+                // A warp's handles come before the envelope's.
+                let warp_hit = if tool == Tool::Envelope { self.fx_handles(2).into_iter().find(|(_, _, q)| q.distance(p) <= 8.0 / zoom) } else { None };
+                if let Some((id, idx, _)) = warp_hit {
+                    let tab = &mut self.docs[ai];
+                    if let Some(orig) = tab.doc.get(id).cloned() {
+                        tab.snapshot("Deformación");
+                        self.drag = Drag::FxHandle { node: id, kind: 2, idx, orig };
+                    }
+                    return true;
+                }
                 let hit = self.fx_handles(kind).into_iter().find(|(_, _, q)| q.distance(p) <= 8.0 / zoom);
                 if let Some((id, idx, _)) = hit {
                     let tab = &mut self.docs[ai];
@@ -479,6 +577,9 @@ impl App {
     }
 
     pub fn drag_extra(&mut self, pos: Pos2, mods: egui::Modifiers) -> bool {
+        if self.table_pointer_drag(pos) {
+            return true;
+        }
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         let handled = match &mut drag {
             Drag::Width { node, idx } => {
@@ -534,6 +635,30 @@ impl App {
                 }
                 true
             }
+            Drag::Nib { node, part, center, major } => {
+                let (node, part, c, major) = (*node, *part, *center, *major);
+                let d = pos - c;
+                if let Some(t) = self.tab_mut() {
+                    if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(node) {
+                        if let Some(nb) = &mut s.stroke.nib {
+                            if part == 0 {
+                                let mut ang = (d.y as f64).atan2(d.x as f64).to_degrees();
+                                if mods.shift {
+                                    ang = (ang / 15.0).round() * 15.0;
+                                }
+                                nb.angle = ang.round();
+                            } else {
+                                let a = nb.angle.to_radians() as f32;
+                                let v = egui::vec2(-a.sin(), a.cos());
+                                nb.thin = (((d.dot(v)).abs() - 7.0).max(0.0) / major).clamp(0.02, 1.0) as f64;
+                            }
+                        }
+                    }
+                    t.touch();
+                }
+                self.hint = self.tab().and_then(|t| t.doc.get(node)).and_then(|n| if let Kind::Shape(s) = &n.kind { s.stroke.nib } else { None }).map(|nb| format!("Plumilla: ángulo {:.0}° · estiramiento {:.0} %", nb.angle, nb.thin * 100.0)).unwrap_or_default();
+                true
+            }
             Drag::FxHandle { node, kind, idx, orig } => {
                 let (node, kind, idx) = (*node, *kind, *idx);
                 let tab = &self.docs[self.active];
@@ -543,7 +668,34 @@ impl App {
                 if let Some((bx, own)) = crate::render::node_frame(&n) {
                     let l = own.inverse() * p;
                     let uv = [(l.x - bx.x0) / bx.width().max(1e-9), (l.y - bx.y0) / bx.height().max(1e-9)];
-                    if kind == 0 {
+                    if kind == 2 {
+                        // The warp: the top's middle bends it, the right's middle distorts it
+                        // across, the bottom's middle down.
+                        let mut w = n.vfx.warp.unwrap_or_default();
+                        match idx {
+                            0 => w.bend = (-uv[1] / 0.4).clamp(-1.0, 1.0),
+                            1 => w.hdist = ((uv[1] - 0.5) * -2.5).clamp(-1.0, 1.0),
+                            _ => w.vdist = ((uv[0] - 0.5) * -2.5).clamp(-1.0, 1.0),
+                        }
+                        n.vfx.warp = Some(w);
+                    } else if kind == 3 {
+                        // The extrusion: its far face's middle sets its depth and way, its corner
+                        // the far face's size.
+                        let mut e = n.vfx.extrude.clone().unwrap_or_default();
+                        let ctr = bx.center();
+                        if idx == 0 {
+                            let d = l - ctr;
+                            e.depth = d.hypot().round();
+                            e.angle = d.y.atan2(d.x).to_degrees().round();
+                        } else {
+                            let (s, c) = e.angle.to_radians().sin_cos();
+                            let d = Vec2::new(c * e.depth, s * e.depth);
+                            let corner = Point::new(bx.x1, bx.y1) - ctr;
+                            let v = l - d - ctr;
+                            e.base = ((v.dot(corner) / corner.hypot2().max(1e-9)) * 100.0).clamp(0.0, 400.0).round();
+                        }
+                        n.vfx.extrude = Some(e);
+                    } else if kind == 0 {
                         let mut e = n.vfx.envelope.unwrap_or(ENVELOPE_IDENTITY);
                         e[idx] = uv;
                         n.vfx.envelope = Some(e);
@@ -574,7 +726,7 @@ impl App {
             }
             Drag::GraphNode { .. } | Drag::GraphLink { .. } => {
                 self.drag = std::mem::replace(&mut drag, Drag::None);
-                self.graph_drag(pos);
+                self.graph_drag(pos, mods);
                 drag = std::mem::replace(&mut self.drag, Drag::None);
                 true
             }
@@ -647,6 +799,15 @@ impl App {
                 true
             }
             Drag::CellRange { .. } => true,
+            Drag::TableTabs { .. } | Drag::CellObject { .. } => true,
+            Drag::Nib { .. } => {
+                self.hint.clear();
+                true
+            }
+            Drag::TableLine { .. } => {
+                self.hint.clear();
+                true
+            }
             Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } | Drag::Repeat { .. } => true,
             graph @ (Drag::GraphNode { .. } | Drag::GraphLink { .. }) => {
                 self.drag = graph;
@@ -720,6 +881,30 @@ impl App {
         let Some(tab) = self.tab() else { return };
         let pal = self.pal;
         let accent = pal.accent;
+        // The Text tools: an insertion bar where the text would start (snapped as it will be),
+        // as tall as the text, with its baseline — the reference to start the box from.
+        if matches!(self.tool(), Tool::ArtText | Tool::FrameText) && matches!(self.drag, Drag::None) && tab.text.is_none() {
+            if let Some(h) = painter.ctx().input(|i| i.pointer.hover_pos()).filter(|h| self.canvas_rect.contains(*h)) {
+                let (page, p) = self.page_point(tab, h);
+                let o = self.settings.snap_to;
+                let q = if self.settings.snap && !painter.ctx().input(|i| i.modifiers.command) {
+                    crate::tools::snap_targets(tab, page, &[], &o, self.settings.grid).point(p, o.radius as f64 / tab.zoom).0
+                } else {
+                    p
+                };
+                let over_text = tab.pages().get(page).and_then(|pg| crate::tools::hit_test(pg, p, 4.0 / tab.zoom, true)).is_some_and(|id| matches!(tab.doc.get(id).map(|n| &n.kind), Some(Kind::Text(_))));
+                if !over_text {
+                    let s = crate::canvas::page_to_screen(tab, self.canvas_rect, page, q);
+                    let size = (self.text_fmt.size * tab.zoom) as f32;
+                    let (top, bottom) = (s.y - size * 0.9, s.y + size * 0.25);
+                    painter.line_segment([Pos2::new(s.x, top), Pos2::new(s.x, bottom)], Stroke::new(1.5, accent));
+                    painter.line_segment([Pos2::new(s.x - 4.0, top), Pos2::new(s.x + 4.0, top)], Stroke::new(1.2, accent));
+                    painter.line_segment([Pos2::new(s.x - 4.0, bottom), Pos2::new(s.x + 4.0, bottom)], Stroke::new(1.2, accent));
+                    // The baseline the first line sits on.
+                    painter.add(egui::Shape::dashed_line(&[Pos2::new(s.x - 10.0, s.y), Pos2::new(s.x + 26.0, s.y)], Stroke::new(1.0, accent.gamma_multiply(0.7)), 3.0, 2.0));
+                }
+            }
+        }
         let line = Stroke::new(1.2, accent);
         let handle = |p: Pos2, on: bool| {
             let r = egui::Rect::from_center_size(p, egui::Vec2::splat(9.0));
@@ -750,6 +935,26 @@ impl App {
                     }
                 }
             }
+        }
+        // A calligraphic stroke's nib dial: the nib as its flat edge at its angle, a round
+        // handle turning it and a square one making it flatter or rounder.
+        if let Some((_, c, major, nib)) = self.nib_gizmo() {
+            painter.circle(c, major + 12.0, Color32::from_black_alpha(140), Stroke::new(1.0, Color32::from_white_alpha(90)));
+            let a = nib.angle.to_radians() as f32;
+            let (u, v) = (egui::vec2(a.cos(), a.sin()), egui::vec2(-a.sin(), a.cos()));
+            let minor = (major * nib.thin.clamp(0.02, 1.0) as f32).max(1.5);
+            let pts: Vec<Pos2> = (0..32).map(|i| {
+                let t = i as f32 / 32.0 * std::f32::consts::TAU;
+                c + u * (t.cos() * major) + v * (t.sin() * minor)
+            }).collect();
+            painter.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::new(1.2, accent)));
+            let [ha, hs] = Self::nib_handles(c, major, nib);
+            painter.line_segment([c, ha], Stroke::new(1.0, accent));
+            let hot = |h: Pos2| painter.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| p.distance(h) <= 7.0);
+            painter.circle(ha, if hot(ha) { 6.0 } else { 5.0 }, if hot(ha) { accent } else { Color32::WHITE }, Stroke::new(1.3, accent));
+            let r = egui::Rect::from_center_size(hs, egui::Vec2::splat(if hot(hs) { 10.0 } else { 8.5 }));
+            painter.rect_filled(r, 2.0, if hot(hs) { accent } else { Color32::WHITE });
+            painter.rect_stroke(r, 2.0, Stroke::new(1.3, accent), egui::StrokeKind::Inside);
         }
         // The handle of a line's whole width: a square on its edge, joined to the line's middle.
         if matches!(self.drag, Drag::None | Drag::StrokeWidth { .. }) {
@@ -805,6 +1010,46 @@ impl App {
                 }
             }
         }
+        // A warp's handles (round, in the accent) and an extrusion's (its way and its far face).
+        let special = |kind: u8| -> Vec<(u64, usize, Point)> { self.fx_handles(kind) };
+        if tool == Tool::Envelope {
+            let hs = special(2);
+            if let Some((id, _, _)) = hs.first() {
+                if let Some(page) = tab.page_of(*id) {
+                    let a = xf_to_screen(tab, view, page);
+                    for (_, i, q) in &hs {
+                        let s = pt(a * *q);
+                        let on = matches!(&self.drag, Drag::FxHandle { kind: 2, idx, .. } if idx == i);
+                        painter.circle(s, if on { 6.5 } else { 5.5 }, if on { accent } else { Color32::WHITE }, Stroke::new(1.5, accent));
+                    }
+                }
+            }
+        }
+        if tool == Tool::Extrude {
+            let hs = special(3);
+            if let (Some((id, _, _)), Some(n)) = (hs.first(), tab.first_selected()) {
+                if let (Some(page), Some((bx, own))) = (tab.page_of(*id), crate::render::node_frame(n)) {
+                    let a = xf_to_screen(tab, view, page);
+                    let ctr = pt(a * (own * bx.center()));
+                    let s0 = pt(a * hs[0].2);
+                    painter.add(egui::Shape::dashed_line(&[ctr, s0], Stroke::new(1.2, accent), 5.0, 3.0));
+                    // The far face's box.
+                    if let Some(e) = &n.vfx.extrude {
+                        let (sn, cs) = e.angle.to_radians().sin_cos();
+                        let d = Vec2::new(cs * e.depth, sn * e.depth);
+                        let k = e.base / 100.0;
+                        let c = bx.center();
+                        let corners = [Point::new(bx.x0, bx.y0), Point::new(bx.x1, bx.y0), Point::new(bx.x1, bx.y1), Point::new(bx.x0, bx.y1)];
+                        let s: Vec<Pos2> = corners.iter().map(|p| pt(a * (own * (c + (*p - c) * k + d)))).collect();
+                        painter.add(egui::Shape::closed_line(s, Stroke::new(1.0, accent.gamma_multiply(0.7))));
+                    }
+                    for (_, i, q) in &hs {
+                        let on = matches!(&self.drag, Drag::FxHandle { kind: 3, idx, .. } if idx == i);
+                        handle(pt(a * *q), on);
+                    }
+                }
+            }
+        }
         // Envelope and perspective handles.
         if matches!(tool, Tool::Envelope | Tool::Perspective) {
             let kind = if tool == Tool::Envelope { 0 } else { 1 };
@@ -840,6 +1085,7 @@ impl App {
         }
         // Tabla: the chosen cells, tinted and framed.
         self.paint_cells(painter, view);
+        self.paint_table_tabs(painter, view);
         // Stitch: the hoop round the page and the simulation's needle.
         self.paint_stitch(painter, view);
     }

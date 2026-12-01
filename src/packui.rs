@@ -8,7 +8,7 @@ use crate::app::{App, DocTab};
 use crate::model::*;
 use crate::pack::{self, Material, PackKind, Package, Solid, MM};
 use crate::tools::Tool;
-use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, RichText, Vec2};
 use kurbo::{Affine, Point};
 use std::sync::Arc;
 
@@ -286,16 +286,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for k in row {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 50.0), egui::Sense::click());
-                        let on = *k == kind_now;
-                        let fill = if on { pal.sel } else if resp.hovered() { pal.hover } else { pal.field };
-                        ui.painter().rect_filled(r, 8.0, fill);
-                        if on {
-                            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                        }
-                        crate::icons::paint(ui, k.icon(), egui::Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(19.0)), if on { pal.accent } else { pal.ink });
-                        ui.painter().text(r.center() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, k.short(), egui::FontId::proportional(9.5), pal.ink);
-                        if resp.on_hover_text(k.name()).clicked() {
+                        if crate::theme::option_tile(ui, &pal, tile_w, k.icon(), k.short(), *k == kind_now, k.name()).clicked() {
                             chosen = Some(*k);
                         }
                     }
@@ -430,7 +421,7 @@ impl App {
             if p != p0 {
                 self.pack_live(id, "Troquel", |q| *q = p);
             }
-            ui.add(egui::Label::new(RichText::new("Corte y Hendido son tintas planas: se imprimen en sus propias planchas y el troquel se exporta solo.").size(10.5).color(pal.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new("Corte y Hendido son tintas planas: se imprimen en sus propias planchas y el troquel se exporta solo.").size(11.0).color(pal.muted)).wrap());
         });
         // The package folded.
         section(ui, &pal, "Vista 3D", None, |ui| self.pack_view(ui, id, &p0));
@@ -504,7 +495,7 @@ impl App {
             self.pack.yaw = (self.pack.yaw + d.x as f64 * 0.6) % 360.0;
             self.pack.pitch = (self.pack.pitch + d.y as f64 * 0.4).clamp(-85.0, 85.0);
         }
-        ui.add(egui::Label::new(RichText::new("Arrastra para girarlo. El diseño de la página se ve en sus caras.").size(10.5).color(pal.muted)).wrap());
+        ui.add(egui::Label::new(RichText::new("Arrastra para girarlo. El diseño de la página se ve en sus caras.").size(11.0).color(pal.muted)).wrap());
         let mut fold = self.pack.fold * 100.0;
         if crate::theme::pslider(ui, "Plegado", &mut fold, 0.0..=100.0, " %", 0, false).changed() {
             self.pack.fold = fold / 100.0;

@@ -281,7 +281,7 @@ pub fn editor(ui: &mut egui::Ui, pal: &Pal, c: Rgba, model: &mut ColorModel) -> 
     let [l, la, lb] = lab_of(&ctx, now);
     let [r, g, bb, _] = now.to_u8();
     let line = format!("#{} · R{r} G{g} B{bb} · C{cc:.1} M{m:.1} Y{y:.1} K{k:.1} · H{h:.0}° S{:.0} B{:.0} · L{l:.1} a{la:.1} b{lb:.1}", now.to_hex(), s * 100.0, b * 100.0);
-    ui.add(egui::Label::new(RichText::new(line).size(10.5).color(pal.muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(line).size(11.0).color(pal.muted)).wrap());
     out
 }
 
@@ -316,7 +316,7 @@ pub fn profile_combo(ui: &mut egui::Ui, pal: &Pal, id: &str, mode: crate::model:
                 if own && !builtin {
                     own = false;
                     ui.separator();
-                    ui.label(RichText::new("Instalados en este ordenador").size(10.5).color(pal.muted));
+                    ui.label(RichText::new("Instalados en este ordenador").size(11.0).color(pal.muted));
                 }
                 let on = profile.as_deref() == Some(name.as_str());
                 let where_ = if builtin { "Incluido en PressCraft".to_string() } else { crate::icc::find(name).map(|p| p.path.display().to_string()).unwrap_or_default() };
@@ -376,16 +376,6 @@ pub fn edit_or_none(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
         }
     });
     set_model(ui.ctx(), model);
-    changed
-}
-
-/// The same for an egui colour (sRGB with alpha).
-pub fn edit32(ui: &mut egui::Ui, c: &mut Color32) -> bool {
-    let mut rgba = crate::theme::from_c32(*c);
-    let changed = edit(ui, &mut rgba);
-    if changed {
-        *c = crate::theme::to_c32(rgba);
-    }
     changed
 }
 

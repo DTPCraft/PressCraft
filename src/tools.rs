@@ -410,7 +410,7 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Heal => "Pinta sobre manchas y defectos: los cubre con lo que los rodea.",
         Tool::Solarize => "Pinta para solarizar: invierte los tonos claros donde pasa el pincel.",
         Tool::Trace => "Haz clic en una imagen para vectorizarla. La vista previa cambia al momento con cada opción; arrastra la línea divisoria para comparar el original con el trazado. «Vectorizar» deja las curvas en el documento, listas para editar.",
-        Tool::Diagram => "Clic en el Lienzo: un diagrama nuevo del tipo elegido. Clic en un nodo lo elige; doble clic (o espacio) escribe en él. Tab añade un hijo, ↩ un hermano, ⌫ lo borra, las flechas recorren el diagrama y ⌥↑ ⌥↓ lo cambian de orden. Arrastra un nodo sobre otro para colgarlo de él; el «+» junto al nodo añade uno y el número de un nodo plegado lo despliega.",
+        Tool::Diagram => "Clic en el Lienzo: un diagrama nuevo del tipo elegido. Clic en un nodo lo elige; doble clic (o espacio) escribe en él. Tab añade un hijo, ↩ un hermano, ⌫ lo borra y las flechas recorren el diagrama. Arrastra un nodo para llevarlo donde quieras: sus líneas lo siguen y se alinea con los demás nodos (⌘ sin ajuste, ⇧ en línea recta); suéltalo sobre otro para colgarlo de él, o arrástralo con ⌥ para cambiar su orden. Desde los puntos junto a un nodo sale una línea nueva: a otro nodo, o a un nodo nuevo donde la sueltes.",
         Tool::GraphLink => "Arrastra de un nodo a otro para unirlos con una línea (flujos, redes y enlaces entre ramas). Clic en una línea la elige; ⌫ la borra y doble clic escribe su etiqueta.",
         Tool::Chart => "Clic en el Lienzo: un gráfico nuevo del tipo elegido; arrastra para darle el tamaño. Clic en una columna, un sector o un punto elige su serie para cambiar su color, su forma o su tendencia. Doble clic en un gráfico abre «Datos del gráfico»: escribe o pega los números de una hoja de cálculo."
     }
@@ -452,11 +452,13 @@ pub struct ShapeOpts {
     pub chart: crate::chart::ChartKind,
     /// New rectangles: how their corners are cut.
     pub corner: CornerKind,
+    /// Which corners the corner type goes to (top left, top right, bottom right, bottom left).
+    pub corners: [bool; 4],
 }
 
 impl Default for ShapeOpts {
     fn default() -> Self {
-        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), user: None, chart: crate::chart::ChartKind::Column, corner: CornerKind::Rounded }
+        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), user: None, chart: crate::chart::ChartKind::Column, corner: CornerKind::Rounded, corners: [true; 4] }
     }
 }
 
@@ -514,7 +516,9 @@ pub enum Drag {
     FillGizmo { node: u64, extra: Option<usize>, part: crate::fillgizmo::FillPart, page: usize, start: Point, corner: Point, reach: f64, orig: Paint },
     /// Graph: a diagram's node dragged (onto another, among its siblings, or anywhere in a
     /// network); `moved` once it has gone far enough to be a drag.
-    GraphNode { diagram: u64, node: u32, page: usize, start: Point, cur: Point, moved: bool },
+    /// A diagram's node dragged: `free`, where it's put (`base`: its offset, a network's node its
+    /// centre, when the drag began); otherwise (⌥) among its siblings.
+    GraphNode { diagram: u64, node: u32, page: usize, start: Point, cur: Point, moved: bool, base: [f64; 2], free: bool },
     /// Graph: a link being drawn from a node.
     GraphLink { diagram: u64, from: u32, page: usize, cur: Point },
     /// A handle of an advanced repeat on the canvas (src/repeat.rs): `b` is the object's box.
@@ -530,8 +534,16 @@ pub enum Drag {
     /// line's normal there, the share of the width the line has there and how its units are
     /// scaled on the page.
     StrokeWidth { node: u64, page: usize, center: Point, normal: kurbo::Vec2, local: f64, scale: f64 },
+    /// A calligraphic stroke's nib on the Lienzo: its angle (part 0) or how flat it is (1).
+    Nib { node: u64, part: u8, center: eframe::egui::Pos2, major: f32 },
     /// Tabla: choosing cells by dragging over them.
     CellRange { table: u64, page: usize },
+    /// Board: over a chosen table's column (row) tabs, from the one pressed.
+    TableTabs { table: u64, page: usize, cols: bool, from: usize },
+    /// Board: a line between columns (rows) dragged: the sizes it started from.
+    TableLine { table: u64, page: usize, cols: bool, index: usize, start: f64, sizes: Vec<f64> },
+    /// Board: a cell's picture or graphic moved inside it (⌥).
+    CellObject { table: u64, page: usize, row: usize, col: usize, start: Point, from: (f64, f64) },
     /// The selection's centre point being moved.
     Pivot { page: usize },
     /// A box drawn with the Node tool: the nodes inside it are chosen (added to those chosen
@@ -790,7 +802,8 @@ pub fn hit_test(page: &Page, pt: Point, tol: f64, deep: bool) -> Option<u64> {
 }
 
 fn deepest(n: &Node, pt: Point, tol: f64) -> u64 {
-    if n.is_group() {
+    // Into groups, and into what a frame or clipping mask holds.
+    if n.is_group() || (matches!(n.kind, Kind::Shape(_)) && !n.children.is_empty()) {
         for c in n.children.iter().rev() {
             if c.visible && !c.locked && node_hit(c, pt, tol) {
                 return deepest(c, pt, tol);
@@ -821,7 +834,7 @@ fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
             let ltol = tol / scale;
             // A chart, a diagram or a package is taken anywhere in its box (a click inside its
             // frame), as a picture is.
-            if matches!(s.geom, Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)) {
+            if matches!(s.geom, Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_) | Geom::Table(_)) {
                 return s.local_bounds().inflate(ltol, ltol).contains(lp);
             }
             let bez = s.geom.to_bez();
@@ -943,6 +956,71 @@ pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
         for c in &mut n.children {
             resize_node(c, m, false);
         }
+    }
+}
+
+/// Scaled as a whole by `k` (⇧ while scaling): besides its geometry, everything that has a size
+/// — strokes and their several lines, extra fills' strokes, corner radii, shadows, glows,
+/// blurs, bevels, extrusion depth, a stroke pattern's width — and, all the way down, what it
+/// holds: a group's members and the content of a frame or clipping mask (moved by `m`).
+pub fn scale_whole(n: &mut Node, m: Affine, k: f64) {
+    let k = if k.is_finite() && k > 0.0 { k } else { return };
+    let st = |s: &mut StrokeStyle| {
+        s.width *= k;
+        s.line_gap *= k;
+        for l in &mut s.lines {
+            l.width *= k;
+            l.gap *= k;
+        }
+    };
+    match &mut n.kind {
+        Kind::Shape(s) => {
+            st(&mut s.stroke);
+            if let Geom::Rect { r, rc, .. } = &mut s.geom {
+                *r *= k;
+                if let Some(c) = rc {
+                    for v in c.iter_mut() {
+                        *v *= k;
+                    }
+                }
+            }
+        }
+        Kind::Text(t) => st(&mut t.stroke),
+        _ => {}
+    }
+    for a in &mut n.appearance {
+        if let Appearance::Stroke(s) = a {
+            st(s);
+        }
+    }
+    let e = &mut n.effects;
+    for sh in [&mut e.drop_shadow, &mut e.inner_shadow, &mut e.outer_glow, &mut e.inner_glow] {
+        sh.blur *= k;
+        sh.dx *= k;
+        sh.dy *= k;
+    }
+    e.gaussian_blur *= k;
+    e.bevel.size *= k;
+    if let Some((_, w)) = &mut e.outline {
+        *w *= k;
+    }
+    if let Some((d, _)) = &mut e.motion_blur {
+        *d *= k;
+    }
+    if let Some(x) = &mut n.vfx.extrude {
+        x.depth *= k;
+    }
+    // A frame's content and a mask's: moved and scaled with it (a group's members were moved by
+    // resize_node already).
+    let is_frame = matches!(&n.kind, Kind::Shape(_)) && !n.children.is_empty();
+    for c in &mut n.children {
+        if is_frame && !matches!(&n.kind, Kind::Group) {
+            let framed = matches!(&n.kind, Kind::Shape(s) if s.frame);
+            if framed {
+                resize_node(c, m, false);
+            }
+        }
+        scale_whole(c, m, k);
     }
 }
 
@@ -1450,7 +1528,10 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
     let (w, h) = (r.width().max(1.0), r.height().max(1.0));
     let mk = |geom: Geom, name: &str, fill: Paint, stroke: StrokeStyle, frame: bool| Node::new(id, name, Kind::Shape(ShapeData { geom, fill, stroke, xf: Xf::translate(r.x0, r.y0), frame }));
     match tool {
-        Tool::Rect => mk(Geom::Rect { w, h, r: o.radius, rc: None, ck: (o.corner != CornerKind::Rounded).then_some([o.corner; 4]) }, "Rectángulo", fill.clone(), stroke.clone(), false),
+        Tool::Rect => {
+            let kinds: [CornerKind; 4] = std::array::from_fn(|i| if o.corners[i] { o.corner } else { CornerKind::Rounded });
+            mk(Geom::Rect { w, h, r: o.radius, rc: None, ck: kinds.iter().any(|k| *k != CornerKind::Rounded).then_some(kinds) }, "Rectángulo", fill.clone(), stroke.clone(), false)
+        }
         Tool::Ellipse => mk(Geom::Ellipse { w, h }, "Elipse", fill.clone(), stroke.clone(), false),
         Tool::Polygon => mk(Geom::Polygon { w, h, sides: o.sides, star: false, inner: o.inner, round: 0.0, twist: 0.0 }, "Polígono", fill.clone(), stroke.clone(), false),
         Tool::Star => mk(Geom::Polygon { w, h, sides: o.star_points, star: true, inner: o.inner, round: 0.0, twist: 0.0 }, "Estrella", fill.clone(), stroke.clone(), false),

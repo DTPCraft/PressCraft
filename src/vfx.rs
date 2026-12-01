@@ -31,21 +31,80 @@ fn shade(c: Rgba, k: f32) -> Rgba {
 
 /// The extrusion behind a shape: its back face moved by depth along the angle, and the side
 /// faces between, each shaded by how it faces the light.
-pub fn draw_extrusion(target: &mut Pixmap, local: &BezPath, e: &Extrude, a: Affine, clip: Option<&Mask>) {
+/// The outline an object is extruded from: its stroke's outer edge when it has a stroke (inside,
+/// centred or outside the path as the stroke sits; an open line's whole stroke), else its path.
+pub fn extrusion_profile(local: &BezPath, stroke: Option<&StrokeStyle>, tol: f64) -> Vec<Vec<Point>> {
+    let Some(st) = stroke.filter(|s| s.visible()) else { return polygons(local, tol) };
+    let mut out = vec![];
+    for (pts, closed) in crate::strokes::flat_subpaths(local) {
+        if closed && pts.len() >= 3 {
+            let reach = match st.align {
+                StrokeAlign::Center => st.width / 2.0,
+                StrokeAlign::Outside => st.width,
+                StrokeAlign::Inside => 0.0,
+            };
+            // Outwards: of the two sides, the one that encloses more.
+            let a = crate::strokes::offset_polyline(&pts, true, reach);
+            let b = crate::strokes::offset_polyline(&pts, true, -reach);
+            out.push(if crate::strokes::signed_area(&a).abs() >= crate::strokes::signed_area(&b).abs() { a } else { b });
+        } else {
+            let mut sub = BezPath::new();
+            for (i, p) in pts.iter().enumerate() {
+                if i == 0 {
+                    sub.move_to(*p);
+                } else {
+                    sub.line_to(*p);
+                }
+            }
+            if let Some(area) = crate::strokes::stroke_area(&sub, st, 1.0, false) {
+                out.extend(polygons(&area, tol));
+            }
+        }
+    }
+    out
+}
+
+/// Draws an extrusion: behind the object (the object its near face; drawn before it) or in front
+/// of it (the object its far face; drawn after it, capped with the extrusion's colour). Its sides
+/// go from the outline (the stroke's outer edge when there's a stroke) to the far face, which is
+/// `base` % of the object's size.
+pub fn draw_extrusion(target: &mut Pixmap, local: &BezPath, stroke: Option<&StrokeStyle>, e: &Extrude, a: Affine, clip: Option<&Mask>) {
     if e.depth.abs() < 1e-6 {
         return;
     }
     let (s, c) = e.angle.to_radians().sin_cos();
     let d = Vec2::new(c * e.depth, s * e.depth);
     let scale = a.determinant().abs().sqrt().max(1e-6);
-    let polys = polygons(local, (0.4 / scale).max(0.01));
+    let polys: Vec<Vec<Point>> = extrusion_profile(local, stroke, (0.4 / scale).max(0.01)).into_iter().filter(|p| p.len() >= 2).collect();
+    if polys.is_empty() {
+        return;
+    }
+    let bb = polys.iter().flatten().fold(None::<kurbo::Rect>, |r, p| Some(r.map(|r| r.union_pt(*p)).unwrap_or(kurbo::Rect::from_points(*p, *p)))).unwrap_or_default();
+    let centre = bb.center();
+    let k = (e.base / 100.0).clamp(0.0, 4.0);
+    // Where a point of the outline is on the far face.
+    let far = |p: Point| centre + (p - centre) * k + d;
     let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
-    // Back face.
-    let mut back = local.clone();
-    back.apply_affine(Affine::translate(d));
-    if let Some(sp) = to_skia_path(&back) {
-        paint.set_color(skia_color(shade(e.color, 1.0 - e.shade * 0.6)));
-        target.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), clip);
+    let face = |polys: &Vec<Vec<Point>>, map: &dyn Fn(Point) -> Point| {
+        let mut b = BezPath::new();
+        for poly in polys {
+            for (i, p) in poly.iter().enumerate() {
+                if i == 0 {
+                    b.move_to(map(*p));
+                } else {
+                    b.line_to(map(*p));
+                }
+            }
+            b.close_path();
+        }
+        b
+    };
+    // Behind: the far face first, under the sides.
+    if !e.front {
+        if let Some(sp) = to_skia_path(&face(&polys, &far)) {
+            paint.set_color(skia_color(shade(e.color, 1.0 - e.shade * 0.6)));
+            target.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), clip);
+        }
     }
     // Sides, farthest first.
     let light = Vec2::new(-0.6, -0.8);
@@ -68,7 +127,10 @@ pub fn draw_extrusion(target: &mut Pixmap, local: &BezPath, e: &Extrude, a: Affi
             let lit = (0.5 + 0.5 * normal.dot(light)) as f32;
             let k = 1.0 - e.shade * (1.0 - lit);
             let mid = p.midpoint(q);
-            quads.push((mid.to_vec2().dot(d), [p, q, q + d, p + d], k));
+            // Behind, the sides nearest the far face are farthest from the eye; in front, the
+            // other way round.
+            let depth_key = if e.front { -mid.to_vec2().dot(d) } else { mid.to_vec2().dot(d) };
+            quads.push((depth_key, [p, q, far(q), far(p)], k));
         }
     }
     quads.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -85,6 +147,13 @@ pub fn draw_extrusion(target: &mut Pixmap, local: &BezPath, e: &Extrude, a: Affi
             target.fill_path(&sp, &paint, FillRule::Winding, skia_xf(a), clip);
             // A hairline in the same colour hides the seams between faces.
             target.stroke_path(&sp, &paint, &hair, skia_xf(a), clip);
+        }
+    }
+    // In front: its near face (lit), over the sides.
+    if e.front {
+        if let Some(sp) = to_skia_path(&face(&polys, &far)) {
+            paint.set_color(skia_color(shade(e.color, 1.0)));
+            target.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), clip);
         }
     }
 }

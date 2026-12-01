@@ -433,6 +433,7 @@ impl App {
             // The org chart turned into objects, seen in Draw.
             (Some("graphexpand"), 60) => self.test_graph_show(1),
             (Some("graphline"), 60) => self.test_graph_line(),
+            (Some("graphmove"), 60) => self.test_graph_move(),
             (Some("graphexpand"), 70) => {
                 if let Some(id) = self.tab().and_then(|t| t.sel.first().copied()) {
                     self.graph_expand(id);
@@ -445,6 +446,19 @@ impl App {
             (Some("chartkinds"), 60) => self.test_chart_kinds(),
             (Some("tablemode"), 60) => self.test_table_mode(),
             (Some("cornerlines"), 60) => self.test_corner_lines(),
+            (Some("linepatterns"), 60) => self.test_line_patterns(),
+            (Some("fxwarp"), 60) => self.test_fx_warp(),
+            (Some("stylecolor"), 60) => {
+                // Estilo with a rectangle chosen (the Color palette for its fill), and the wheel.
+                self.test_line_patterns();
+                let first = self.tab().and_then(|t| t.pages().first().and_then(|p| p.layers.first()).and_then(|l| l.children.get(1)).map(|n| n.id));
+                if let (Some(id), Some(t)) = (first, self.tab_mut()) {
+                    t.sel = vec![id];
+                }
+                self.open_palette(crate::studio::P_STYLE);
+                let ctx = ui.ctx().clone();
+                self.open_harmony(&ctx);
+            }
             (Some("packkinds"), 60) => self.test_pack_kinds(),
             // A chart and a diagram chosen with the selection: their frames hug what they show.
             (Some(v @ ("chartframe" | "graphframe")), 60) => {

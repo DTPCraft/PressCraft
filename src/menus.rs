@@ -162,6 +162,8 @@ pub enum Action {
     Wrap(WrapMode),
     Unthread,
     ShowTab(u8, u8),
+    /// The colour wheel: harmonies of a colour.
+    ColorHarmony,
     Group,
     Ungroup,
     Lock,
@@ -772,6 +774,7 @@ impl App {
                     let mut v = vec![
                         a("Color", A::ShowTab(0, crate::studio::P_COLOR), None),
                         a("Muestras", A::ShowTab(0, crate::studio::P_SWATCHES), None),
+                        a("Rueda de colores…", A::ColorHarmony, None),
                         a("Capas", A::ShowTab(0, crate::studio::P_LAYERS), None),
                         a("Efectos", A::ShowTab(0, crate::studio::P_EFFECTS), None),
                         a("Transformar", A::ShowTab(0, crate::studio::P_TRANSFORM), None),
@@ -845,6 +848,9 @@ impl App {
             let model = self.menu_model();
             let mut hits = vec![];
             collect_shortcuts(&model.iter().flat_map(|(_, i)| i.iter()).collect::<Vec<_>>(), &mut hits);
+            // egui takes ⌘Z for ⇧⌘Z too (it ignores extra ⇧ and ⌥): the shortcuts with more
+            // modifier keys go first, so ⇧⌘Z redoes and ⌘Z undoes.
+            hits.sort_by_key(|(key, _)| std::cmp::Reverse(parse_shortcut(key).map(|s| s.modifiers.shift as u8 + s.modifiers.alt as u8 + s.modifiers.ctrl as u8 + s.modifiers.command as u8).unwrap_or(0)));
             for (key, act) in hits {
                 // Text on the canvas keeps its own copy, cut, paste and select all.
                 if typing && matches!(act, Action::Copy | Action::Cut | Action::Paste | Action::SelectAll) {

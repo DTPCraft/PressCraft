@@ -98,6 +98,13 @@ impl App {
 
     fn set_cursor(&self, ctx: &egui::Context, tool: Tool) {
         use egui::CursorIcon as C;
+        // A chosen table's lines and tabs.
+        if matches!(self.drag, Drag::None | Drag::TableLine { .. }) {
+            if let Some(c) = ctx.input(|i| i.pointer.hover_pos()).filter(|h| self.canvas_rect.contains(*h)).and_then(|h| self.table_cursor(h)) {
+                ctx.set_cursor_icon(c);
+                return;
+            }
+        }
         let c = match tool {
             Tool::Hand => {
                 if matches!(self.drag, Drag::Pan { .. }) {
@@ -201,9 +208,11 @@ impl App {
                     // Affinity's path text).
                 } else {
                     // The Text tool: dragging draws a text frame; a click (let go without moving)
-                    // makes artistic text there instead (see release).
+                    // makes artistic text there instead (see release). Where it starts snaps to
+                    // guides, the grid and other objects, as shapes do.
                     self.docs[self.active].text = None;
-                    self.drag = Drag::Create { page, tool: Tool::FrameText, start: pt, node: None };
+                    let start = self.snapped(page, pt, &[], mods);
+                    self.drag = Drag::Create { page, tool: Tool::FrameText, start, node: None };
                 }
             }
             // On the chosen object's gradient, its ends and stops are dragged; elsewhere a drag
@@ -385,9 +394,30 @@ impl App {
         if self.press_handles(page, pt, pos) {
             return;
         }
+        // A chosen table: its tabs, the lines between its cells and (pressed again) its cells.
+        if self.table_press(page, pt, pos, mods) {
+            return;
+        }
+        // A chosen diagram pressed again on one of its nodes: that node moves on its own.
+        if self.graph_press_inside(page, pt, mods) {
+            return;
+        }
         let tab = &self.docs[self.active];
         let tol = 4.0 / tab.zoom;
         let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, mods.command));
+        // A frame or clipping mask already chosen, pressed again on what it holds: that content
+        // is chosen, to move, turn, flip, scale or bend it inside the frame.
+        let hit = match hit {
+            Some(id) if tab.sel == [id] && !mods.shift => tab
+                .doc
+                .get(id)
+                .and_then(|n| match &n.kind {
+                    Kind::Shape(_) if !n.children.is_empty() => n.children.iter().rev().find(|c| c.visible && !c.locked && crate::tools::node_hit(c, pt, tol)).map(|c| c.id),
+                    _ => None,
+                })
+                .or(Some(id)),
+            h => h,
+        };
         let tab = &mut self.docs[self.active];
         match hit {
             Some(id) => {
@@ -843,7 +873,7 @@ impl App {
                 }
                 let corner = matches!(handle, 0 | 2 | 4 | 6);
                 let proportional_default = orig.iter().any(|(_, n)| matches!(n.kind, Kind::Pixel(_)) || n.is_group());
-                if corner && (mods.shift != proportional_default) {
+                if corner && (mods.shift || proportional_default) {
                     let (w0, h0) = (b.width().max(1e-6), b.height().max(1e-6));
                     let s = ((x1 - x0) / w0).abs().max(((y1 - y0) / h0).abs());
                     let (ax, ay) = match handle {
@@ -867,7 +897,7 @@ impl App {
                     let (hx, hy) = (h.x as f64, h.y as f64);
                     let mut sx = if matches!(handle, 1 | 5) || (hx - c.x).abs() < 1e-6 { 1.0 } else { (pt.x - c.x) / (hx - c.x) };
                     let mut sy = if matches!(handle, 3 | 7) || (hy - c.y).abs() < 1e-6 { 1.0 } else { (pt.y - c.y) / (hy - c.y) };
-                    if corner && (mods.shift != proportional_default) {
+                    if corner && (mods.shift || proportional_default) {
                         let s = sx.abs().max(sy.abs());
                         sx = s * sx.signum();
                         sy = s * sy.signum();
@@ -885,11 +915,24 @@ impl App {
                 } else {
                     orig.iter().filter_map(|(_, n)| n.geom_page_bounds()).reduce(|a, c| a.union(c)).unwrap_or(b)
                 };
-                let m = frame * crate::tools::outline_resize(gb, b, kurbo::Rect { x0, y0, x1, y1 }) * inv;
+                // ⇧ on a corner: the whole object grows or shrinks, its strokes, corners, effects
+                // and what it holds (groups, masks, frames) in proportion.
+                let whole = corner && mods.shift;
+                let to = kurbo::Rect { x0, y0, x1, y1 };
+                let m = if whole {
+                    let (sx, sy) = (to.width() / b.width().max(1e-9), to.height() / b.height().max(1e-9));
+                    frame * Affine::translate((to.x0, to.y0)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-b.x0, -b.y0)) * inv
+                } else {
+                    frame * crate::tools::outline_resize(gb, b, to) * inv
+                };
+                let k = m.determinant().abs().sqrt();
                 let tab = &mut self.docs[ai];
                 for (id, n) in orig.iter() {
                     let mut c = n.clone();
                     resize_node(&mut c, m, true);
+                    if whole {
+                        crate::tools::scale_whole(&mut c, m, k);
+                    }
                     replace_node(&mut tab.doc, *id, c);
                 }
                 tab.touch();
@@ -1392,12 +1435,28 @@ impl App {
     }
 
     fn double_click(&mut self, tool: Tool, pos: Pos2) {
+        // Extrusion: a double click on its depth handle puts it in front of the object or behind.
+        if tool == Tool::Extrude {
+            let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0);
+            if let Some((page, p)) = self.tab().map(|t| self.page_point(t, pos)) {
+                let _ = page;
+                if let Some((id, 0, _)) = self.fx_handles(3).into_iter().find(|(_, _, q)| q.distance(p) <= 8.0 / zoom) {
+                    self.edit("Extrusión delante o detrás", |t| {
+                        if let Some(e) = t.doc.get_mut(id).and_then(|n| n.vfx.extrude.as_mut()) {
+                            e.front = !e.front;
+                        }
+                    });
+                    return;
+                }
+            }
+        }
         let Some(tab) = self.docs.get(self.active) else { return };
         // A double click on the centre point puts it back in the middle of the selection.
         if crate::tools::shows_handles(tool) {
             if let (Some(c), Some(sp)) = (tab.pivot_point(), tab.sel_page()) {
-                if crate::canvas::page_to_screen(tab, self.canvas_rect, sp, c).distance(pos) <= 7.0 {
-                    self.docs[self.active].pivot = None;
+                if crate::canvas::page_to_screen(tab, self.canvas_rect, sp, c).distance(pos) <= 9.0 {
+                    let t = &mut self.docs[self.active];
+                    t.pivot = Some((t.sel.clone(), kurbo::Point::new(0.5, 0.5)));
                     return;
                 }
             }

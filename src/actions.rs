@@ -466,6 +466,7 @@ impl App {
             }
             A::Unthread => self.unthread(),
             A::ShowTab(_, panel) => self.show_panel(panel),
+            A::ColorHarmony => self.open_harmony(ctx),
             A::Group => self.group(),
             A::Ungroup => self.ungroup(),
             A::Lock | A::Hide => {

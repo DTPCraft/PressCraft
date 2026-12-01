@@ -37,9 +37,13 @@ pub fn draw(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, 
 /// The area a line covers, in its own units: variable-width, calligraphic and rough lines as
 /// outlines (cut into their dashes first), plain ones by the stroker (which dashes them itself).
 pub fn stroke_area(local: &BezPath, st: &StrokeStyle, scale: f32, closed: bool) -> Option<BezPath> {
+    // A line drawn as a pattern (waves, saw teeth, diamonds, bars...).
+    if st.pattern != LinePattern::None {
+        return pattern_area(local, st.pattern, st.width, st.spacing, st.cap, scale);
+    }
     let points = st.width_points();
     if points.is_some() || st.nib.is_some() || st.rough > 0.0 {
-        let pieces = if st.dash.len() >= 2 { dash_pieces(local, &st.dash, st.width) } else { vec![(local.clone(), 0.0, 1.0)] };
+        let pieces = if st.dash.len() >= 2 { dash_pieces(local, &st.dash_spaced(), st.width) } else { vec![(local.clone(), 0.0, 1.0)] };
         let mut out = BezPath::new();
         for (i, (piece, t0, t1)) in pieces.iter().enumerate() {
             let pts = points.as_deref().map(|p| remap_widths(p, *t0, *t1));
@@ -148,7 +152,7 @@ pub fn multi_lines(local: &BezPath, st: &StrokeStyle, closed: bool) -> Vec<(BezP
 }
 
 /// A path flattened into its sub-paths' points (and whether each is closed).
-fn flat_subpaths(path: &BezPath) -> Vec<(Vec<Point>, bool)> {
+pub(crate) fn flat_subpaths(path: &BezPath) -> Vec<(Vec<Point>, bool)> {
     let mut subs: Vec<(Vec<Point>, bool)> = vec![];
     kurbo::flatten(path.elements().iter().copied(), 0.05, |el| match el {
         PathEl::MoveTo(p) => subs.push((vec![p], false)),
@@ -173,13 +177,158 @@ fn flat_subpaths(path: &BezPath) -> Vec<(Vec<Point>, bool)> {
     subs
 }
 
-fn signed_area(pts: &[Point]) -> f64 {
+/// Walks a flattened line by length: the point and the way it goes at a distance along it.
+struct Walk {
+    pts: Vec<Point>,
+    at: Vec<f64>,
+}
+
+impl Walk {
+    fn new(mut pts: Vec<Point>, closed: bool) -> Walk {
+        if closed {
+            if let Some(f) = pts.first().copied() {
+                pts.push(f);
+            }
+        }
+        let mut at = vec![0.0];
+        for w in pts.windows(2) {
+            let l = at.last().copied().unwrap_or(0.0) + w[0].distance(w[1]);
+            at.push(l);
+        }
+        Walk { pts, at }
+    }
+    fn len(&self) -> f64 {
+        self.at.last().copied().unwrap_or(0.0)
+    }
+    fn at(&self, s: f64) -> (Point, Vec2) {
+        let s = s.clamp(0.0, self.len());
+        let i = self.at.partition_point(|v| *v < s).clamp(1, self.pts.len().saturating_sub(1).max(1));
+        let (a, b) = (self.pts[i - 1], self.pts[i.min(self.pts.len() - 1)]);
+        let seg = (self.at[i.min(self.at.len() - 1)] - self.at[i - 1]).max(1e-9);
+        let t = ((s - self.at[i - 1]) / seg).clamp(0.0, 1.0);
+        let d = b - a;
+        let dir = if d.hypot() > 1e-9 { d / d.hypot() } else { Vec2::new(1.0, 0.0) };
+        (a.lerp(b, t), dir)
+    }
+}
+
+/// The area of a line drawn as a pattern along `local`: waves, zigzag, saw and scallops as lines
+/// `w` thick swinging across the path; diamonds filled; slanted bars across it. `spacing`
+/// stretches the repeat. Lengths are in line widths so the pattern grows with the line.
+pub fn pattern_area(local: &BezPath, pat: LinePattern, w: f64, spacing: f64, cap: Cap, scale: f32) -> Option<BezPath> {
+    let w = w.max(0.05);
+    let k = if spacing.is_finite() { spacing.clamp(0.1, 10.0) } else { 1.0 };
+    let amp = w * 2.5;
+    let mut lines = BezPath::new();
+    let mut shapes = BezPath::new();
+    for (pts, closed) in flat_subpaths(local) {
+        let walk = Walk::new(pts, closed);
+        let len = walk.len();
+        if len <= 1e-6 {
+            continue;
+        }
+        let side = |s: f64, off: f64| {
+            let (p, d) = walk.at(s);
+            p + Vec2::new(-d.y, d.x) * off
+        };
+        // Whole repeats along the line (a closed one meets itself).
+        let fit = |period: f64| {
+            let n = (len / period).round().max(1.0);
+            (n as usize, len / n)
+        };
+        match pat {
+            LinePattern::None => {}
+            LinePattern::Wave => {
+                let (n, period) = fit(w * 10.0 * k);
+                let steps = (n * 24).min(20_000);
+                for i in 0..=steps {
+                    let s = len * i as f64 / steps as f64;
+                    let q = side(s, amp * (std::f64::consts::TAU * s / period).sin());
+                    if i == 0 { lines.move_to(q) } else { lines.line_to(q) }
+                }
+            }
+            LinePattern::Zigzag => {
+                let (n, period) = fit(w * 8.0 * k);
+                for i in 0..=(n * 2).min(20_000) {
+                    let s = (i as f64 * period / 2.0).min(len);
+                    let q = side(s, if i % 2 == 0 { -amp * 0.5 } else { amp * 0.5 });
+                    if i == 0 { lines.move_to(q) } else { lines.line_to(q) }
+                }
+            }
+            LinePattern::Saw => {
+                let (n, period) = fit(w * 8.0 * k);
+                lines.move_to(side(0.0, -amp * 0.5));
+                for i in 0..n.min(10_000) {
+                    let s1 = ((i + 1) as f64 * period).min(len);
+                    lines.line_to(side(s1, amp * 0.5));
+                    lines.line_to(side(s1, -amp * 0.5));
+                }
+            }
+            LinePattern::Scallops => {
+                let (n, period) = fit(w * 8.0 * k);
+                for i in 0..n.min(10_000) {
+                    let s0 = i as f64 * period;
+                    for j in 0..=12 {
+                        let u = j as f64 / 12.0;
+                        let q = side(s0 + u * period, -amp * 0.8 * (std::f64::consts::PI * u).sin());
+                        if i == 0 && j == 0 { lines.move_to(q) } else { lines.line_to(q) }
+                    }
+                }
+            }
+            LinePattern::Diamonds => {
+                let (n, period) = fit(w * (4.0 + 1.6 * k));
+                let (half_l, half_h) = (w * 2.0, w * 1.4);
+                for i in 0..n.min(20_000) {
+                    let s = (i as f64 + 0.5) * period;
+                    let (c, d) = walk.at(s);
+                    let nrm = Vec2::new(-d.y, d.x);
+                    shapes.move_to(c - d * half_l);
+                    shapes.line_to(c + nrm * half_h);
+                    shapes.line_to(c + d * half_l);
+                    shapes.line_to(c - nrm * half_h);
+                    shapes.close_path();
+                }
+            }
+            LinePattern::SlashRight | LinePattern::SlashLeft => {
+                let (n, period) = fit(w * 3.5 * k);
+                let lean = if pat == LinePattern::SlashRight { 1.0 } else { -1.0 };
+                for i in 0..n.min(20_000) {
+                    let s = (i as f64 + 0.5) * period;
+                    let (c, d) = walk.at(s);
+                    let nrm = Vec2::new(-d.y, d.x);
+                    // «/»: from below-behind to above-ahead (page y points down).
+                    lines.move_to(c - d * (w * 1.2 * lean) + nrm * amp);
+                    lines.line_to(c + d * (w * 1.2 * lean) - nrm * amp);
+                }
+            }
+        }
+    }
+    let mut out = BezPath::new();
+    if !lines.elements().is_empty() {
+        let sp = to_skia_path(&lines)?;
+        let round = cap == Cap::Round || matches!(pat, LinePattern::Wave | LinePattern::Scallops);
+        let stroke = tiny_skia::Stroke {
+            width: w as f32,
+            line_cap: if round { tiny_skia::LineCap::Round } else { tiny_skia::LineCap::Butt },
+            line_join: if pat == LinePattern::Zigzag || pat == LinePattern::Saw { tiny_skia::LineJoin::Miter } else { tiny_skia::LineJoin::Round },
+            miter_limit: 8.0,
+            dash: None,
+        };
+        if let Some(p) = sp.stroke(&stroke, scale.max(0.01)) {
+            out.extend(skia_to_bez(&p));
+        }
+    }
+    out.extend(shapes);
+    (!out.elements().is_empty()).then_some(out)
+}
+
+pub(crate) fn signed_area(pts: &[Point]) -> f64 {
     let n = pts.len();
     (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum::<f64>() / 2.0
 }
 
 /// Points moved `d` along the right of their way (mitred at the corners, up to four times).
-fn offset_polyline(pts: &[Point], closed: bool, d: f64) -> Vec<Point> {
+pub(crate) fn offset_polyline(pts: &[Point], closed: bool, d: f64) -> Vec<Point> {
     let n = pts.len();
     if d.abs() < 1e-9 || n < 2 {
         return pts.to_vec();
@@ -755,47 +904,53 @@ pub fn variable_outline(path: &BezPath, width: f64, profile: Option<&[WidthPoint
             }
         }
         PathEl::ClosePath => {
-            if let Some((s, c)) = subs.last_mut() {
+            if let Some((_, c)) = subs.last_mut() {
                 *c = true;
-                if let Some(f) = s.first().copied() {
-                    s.push(f);
-                }
             }
         }
         _ => {}
     });
     let mut out = BezPath::new();
-    for (pts, _closed) in subs {
+    for (mut pts, closed) in subs {
+        // A closed outline goes round once (its first point isn't repeated at its end).
+        while closed && pts.len() > 2 && pts[0].distance(*pts.last().unwrap()) < 1e-6 {
+            pts.pop();
+        }
         if pts.len() < 2 {
             continue;
         }
+        let n = pts.len();
+        let segs = if closed { n } else { n - 1 };
         // With width points, straight stretches are sampled along their length too (a straight
         // line has only its two ends otherwise, and the points between would do nothing).
         let pts = if profile.is_some() {
-            let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+            let total: f64 = (0..segs).map(|i| pts[i].distance(pts[(i + 1) % n])).sum();
             let step = (total / 160.0).max(tol);
             let mut dense = vec![pts[0]];
-            for w in pts.windows(2) {
-                let n = (w[0].distance(w[1]) / step).ceil().max(1.0) as usize;
-                for k in 1..=n {
-                    dense.push(w[0].lerp(w[1], k as f64 / n as f64));
+            for i in 0..segs {
+                let (p0, p1) = (pts[i], pts[(i + 1) % n]);
+                let k = (p0.distance(p1) / step).ceil().max(1.0) as usize;
+                for j in 1..=k {
+                    dense.push(p0.lerp(p1, j as f64 / k as f64));
                 }
+            }
+            if closed {
+                dense.pop();
             }
             dense
         } else {
             pts
         };
+        let n = pts.len();
+        if n < 2 {
+            continue;
+        }
         let mut acc = vec![0.0];
-        for i in 1..pts.len() {
+        for i in 1..n {
             acc.push(acc[i - 1] + pts[i].distance(pts[i - 1]));
         }
-        let total = acc.last().copied().unwrap_or(1.0).max(1e-9);
-        let (mut left, mut right) = (vec![], vec![]);
-        for i in 0..pts.len() {
-            let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
-            let d = b - a;
-            let d = if d.hypot() < 1e-9 { Vec2::new(1.0, 0.0) } else { d.normalize() };
-            let n = Vec2::new(-d.y, d.x);
+        let total = (acc[n - 1] + if closed { pts[n - 1].distance(pts[0]) } else { 0.0 }).max(1e-9);
+        let width_at_pt = |i: usize, d: Vec2| -> f64 {
             let t = acc[i] / total;
             let f = profile.map(|p| width_at(p, t)).unwrap_or(1.0);
             let mut w = width * f.max(0.0);
@@ -803,17 +958,78 @@ pub fn variable_outline(path: &BezPath, width: f64, profile: Option<&[WidthPoint
                 let rel = d.y.atan2(d.x) - nb.angle.to_radians();
                 w *= nb.thin.clamp(0.02, 1.0) + (1.0 - nb.thin.clamp(0.02, 1.0)) * rel.sin().abs();
             }
-            left.push(pts[i] + n * (w / 2.0));
-            right.push(pts[i] - n * (w / 2.0));
+            w
+        };
+        let dir = |i: usize, j: usize| {
+            let d = pts[j] - pts[i];
+            if d.hypot() < 1e-12 {
+                Vec2::new(1.0, 0.0)
+            } else {
+                d.normalize()
+            }
+        };
+        let (mut left, mut right) = (vec![], vec![]);
+        for i in 0..n {
+            let prev = if i > 0 { Some(i - 1) } else if closed { Some(n - 1) } else { None };
+            let next = if i + 1 < n { Some(i + 1) } else if closed { Some(0) } else { None };
+            let din = prev.map(|p| dir(p, i));
+            let dout = next.map(|q| dir(i, q));
+            let p = pts[i];
+            match (din, dout) {
+                (Some(a), Some(c)) => {
+                    let (na, nc) = (Vec2::new(-a.y, a.x), Vec2::new(-c.y, c.x));
+                    let mid = a + c;
+                    let w = width_at_pt(i, if mid.hypot() > 1e-9 { mid.normalize() } else { c });
+                    let m = na + nc;
+                    let ml = m.hypot();
+                    let cos_half = if ml > 1e-9 { (m / ml).dot(na) } else { 0.0 };
+                    if cos_half > 0.3 {
+                        // A corner keeps its width: out along the bisector as far as it takes.
+                        let off = m / ml * (w / 2.0 / cos_half);
+                        left.push(p + off);
+                        right.push(p - off);
+                    } else {
+                        // Very sharp: bevelled.
+                        left.push(p + na * (w / 2.0));
+                        left.push(p + nc * (w / 2.0));
+                        right.push(p - na * (w / 2.0));
+                        right.push(p - nc * (w / 2.0));
+                    }
+                }
+                (Some(a), None) | (None, Some(a)) => {
+                    let nn = Vec2::new(-a.y, a.x);
+                    let w = width_at_pt(i, a);
+                    left.push(p + nn * (w / 2.0));
+                    right.push(p - nn * (w / 2.0));
+                }
+                (None, None) => {}
+            }
         }
-        out.move_to(left[0]);
-        for p in &left[1..] {
-            out.line_to(*p);
+        if left.is_empty() {
+            continue;
         }
-        for p in right.iter().rev() {
-            out.line_to(*p);
+        if closed {
+            // Two rings, one each way round: the band between them is the line (non-zero).
+            out.move_to(left[0]);
+            for q in &left[1..] {
+                out.line_to(*q);
+            }
+            out.close_path();
+            out.move_to(*right.last().unwrap());
+            for q in right.iter().rev().skip(1) {
+                out.line_to(*q);
+            }
+            out.close_path();
+        } else {
+            out.move_to(left[0]);
+            for q in &left[1..] {
+                out.line_to(*q);
+            }
+            for q in right.iter().rev() {
+                out.line_to(*q);
+            }
+            out.close_path();
         }
-        out.close_path();
     }
     out
 }
@@ -833,8 +1049,9 @@ pub fn stroke_bounds(path: &BezPath, st: &StrokeStyle) -> Rect {
     let closed = matches!(path.elements().last(), Some(PathEl::ClosePath));
     let points = st.width_points();
     let peak = points.as_ref().map(|p| p.iter().map(|w| w.w).fold(0.0f64, f64::max)).unwrap_or(1.0);
-    // A stroke of several lines reaches as far as all of them together.
-    let w = if st.lines.is_empty() { st.width * peak.max(0.0) } else { st.band_width() };
+    // A stroke of several lines reaches as far as all of them together; a pattern as far as it
+    // swings.
+    let w = if st.pattern != LinePattern::None { st.width * st.pattern.reach() * 2.0 } else if st.lines.is_empty() { st.width * peak.max(0.0) } else { st.band_width() };
     let reach = if closed {
         match st.align {
             StrokeAlign::Inside => 0.0,

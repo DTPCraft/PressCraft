@@ -632,34 +632,6 @@ pub fn resample(pm: &Pixmap, w: u32, h: u32) -> Pixmap {
     out
 }
 
-pub fn rotate90(pm: &Pixmap, cw: bool) -> Pixmap {
-    let (w, h) = (pm.width(), pm.height());
-    let mut out = Pixmap::new(h, w).unwrap();
-    let src = pm.pixels();
-    let dst = out.pixels_mut();
-    for y in 0..h {
-        for x in 0..w {
-            let (nx, ny) = if cw { (h - 1 - y, x) } else { (y, w - 1 - x) };
-            dst[(ny * h + nx) as usize] = src[(y * w + x) as usize];
-        }
-    }
-    out
-}
-
-pub fn flip(pm: &Pixmap, horizontal: bool) -> Pixmap {
-    let (w, h) = (pm.width(), pm.height());
-    let mut out = Pixmap::new(w, h).unwrap();
-    let src = pm.pixels();
-    let dst = out.pixels_mut();
-    for y in 0..h {
-        for x in 0..w {
-            let (nx, ny) = if horizontal { (w - 1 - x, y) } else { (x, h - 1 - y) };
-            dst[(ny * w + nx) as usize] = src[(y * w + x) as usize];
-        }
-    }
-    out
-}
-
 pub fn desaturate(pm: &mut Pixmap) {
     for px in pm.pixels_mut() {
         let c = unpremul(*px);

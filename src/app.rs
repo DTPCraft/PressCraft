@@ -208,6 +208,8 @@ pub struct DocTab {
     pub rev: u64,
     pub layouts: HashMap<u64, StoryLayout>,
     pub layout_rev: u64,
+    /// The revision the diagrams, charts and packages were last checked at.
+    pub objects_rev: u64,
     pub zoom: f64,
     pub pan: Vec2,
     pub need_fit: bool,
@@ -252,6 +254,7 @@ impl DocTab {
             rev: 1,
             layouts: HashMap::new(),
             layout_rev: 0,
+            objects_rev: u64::MAX,
             zoom: 1.0,
             pan: Vec2::ZERO,
             need_fit: true,
@@ -408,12 +411,14 @@ impl DocTab {
     }
     /// Recomposes the text whenever the document changed.
     pub fn relayout(&mut self, fonts: &FontDb) {
-        // Diagrams lay themselves out again when they change (Graph).
-        crate::graph::relayout_doc(&mut self.doc, fonts);
-        // Charts build their pieces again when they change (Chart).
-        crate::chart::rebuild_doc(&mut self.doc, fonts);
-        // Packages build their nets again when they change (Pack).
-        crate::pack::rebuild_doc(&mut self.doc, fonts);
+        // Diagrams, charts and packages build their pieces again when they change — looked at
+        // only when the document changed, so a Lienzo that just redraws works nothing out.
+        if self.objects_rev != self.rev {
+            self.objects_rev = self.rev;
+            crate::graph::relayout_doc(&mut self.doc, fonts);
+            crate::chart::rebuild_doc(&mut self.doc, fonts);
+            crate::pack::rebuild_doc(&mut self.doc, fonts);
+        }
         if self.layout_rev == self.rev {
             return;
         }

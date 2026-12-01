@@ -516,11 +516,21 @@ pub struct Series {
     pub trend_r2: bool,
     pub errors: ErrKind,
     pub err_value: f64,
+    /// A symbol of the document filling its bars or slices (a pictograph): stacked copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<u64>,
+    /// Its line's dashes (Draw's styles, in line widths) and arrowheads at its ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dash: Vec<f64>,
+    #[serde(default)]
+    pub arrow_start: crate::model::ArrowHead,
+    #[serde(default)]
+    pub arrow_end: crate::model::ArrowHead,
 }
 
 impl Default for Series {
     fn default() -> Self {
-        Series { name: "Serie".into(), values: vec![], sizes: vec![], color: None, shape: SeriesAs::Auto, axis2: false, trend: TrendKind::None, trend_n: 2, trend_eq: false, trend_r2: false, errors: ErrKind::None, err_value: 5.0 }
+        Series { name: "Serie".into(), values: vec![], sizes: vec![], color: None, shape: SeriesAs::Auto, axis2: false, trend: TrendKind::None, trend_n: 2, trend_eq: false, trend_r2: false, errors: ErrKind::None, err_value: 5.0, symbol: None, dash: vec![], arrow_start: crate::model::ArrowHead::None, arrow_end: crate::model::ArrowHead::None }
     }
 }
 
@@ -633,6 +643,9 @@ pub struct Chart {
     pub outliers: bool,
     /// Bubbles: how large the largest is.
     pub bubble_scale: f64,
+    /// A colour scheme of the document over the palette.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<Rgba>,
     #[serde(skip)]
     pub built: Option<Arc<Built>>,
 }
@@ -699,6 +712,7 @@ impl Default for Chart {
             mean: true,
             outliers: true,
             bubble_scale: 1.0,
+            colors: vec![],
             built: None,
         }
     }
@@ -740,6 +754,10 @@ impl Chart {
         }
     }
     pub fn palette_colors(&self) -> [Rgba; 8] {
+        if !self.colors.is_empty() {
+            let n = self.colors.len();
+            return std::array::from_fn(|i| self.colors[i % n]);
+        }
         PALETTES[self.palette % PALETTES.len()].colors.map(Rgba::hex)
     }
     pub fn series_color(&self, s: usize) -> Rgba {
@@ -1087,7 +1105,7 @@ impl Chart {
 
     /// The chart as pieces to draw (chart units, 0..w × 0..h).
     pub fn build(&self, fonts: &FontDb) -> Built {
-        let mut b = B { c: self, f: Faces::new(fonts, &self.font), prims: vec![], marks: vec![], pal: self.palette_colors() };
+        let mut b = B { c: self, f: Faces::new(fonts, &self.font), prims: vec![], marks: vec![], symbols: vec![], pal: self.palette_colors() };
         let (w, h) = (self.w.max(20.0), self.h.max(20.0));
         let pad = (self.size * 1.1).clamp(4.0, 28.0);
         let mut area = Rect::new(pad, pad, (w - pad).max(pad + 10.0), (h - pad).max(pad + 10.0));
@@ -1109,7 +1127,7 @@ impl Chart {
             }
         }
         let content = prims_bounds(&b.prims).unwrap_or(Rect::new(0.0, 0.0, w, h));
-        Built { key: self.content_key(), prims: b.prims, marks: b.marks, plot: area, content }
+        Built { key: self.content_key(), prims: b.prims, marks: b.marks, symbols: b.symbols, plot: area, content }
     }
 }
 
@@ -1150,6 +1168,9 @@ pub struct Built {
     pub key: u64,
     pub prims: Vec<Prim>,
     pub marks: Vec<Mark>,
+    /// Shapes filled with a symbol: the shape, the symbol, and whether its copies go across
+    /// (horizontal bars) instead of up.
+    pub symbols: Vec<(BezPath, u64, bool)>,
     pub plot: Rect,
     /// The box of everything it shows (its object's box when it has no background).
     pub content: Rect,
@@ -1638,6 +1659,7 @@ struct B<'a> {
     f: Faces,
     prims: Vec<Prim>,
     marks: Vec<Mark>,
+    symbols: Vec<(BezPath, u64, bool)>,
     pal: [Rgba; 8],
 }
 
@@ -1743,6 +1765,36 @@ impl B<'_> {
     fn stroke(&mut self, path: BezPath, color: Rgba, width: f64, dash: Option<(f64, f64)>) {
         if width > 0.0 && color.a > 0.0 && !path.elements().is_empty() {
             self.prims.push(Prim::Line { path, color, width, dash });
+        }
+    }
+    /// A line with Draw's dashes (in line widths): its dashes as lines, its dots as dots.
+    fn dashed(&mut self, path: BezPath, color: Rgba, width: f64, dash: &[f64]) {
+        if dash.len() < 2 {
+            self.stroke(path, color, width, None);
+            return;
+        }
+        for (piece, _, _) in crate::strokes::dash_pieces(&path, dash, width) {
+            let len = kurbo::ParamCurveArclen::arclen(&piece.segments().next().unwrap_or(kurbo::PathSeg::Line(kurbo::Line::new(Point::ZERO, Point::ZERO))), 0.1);
+            let total: f64 = piece.segments().map(|s| kurbo::ParamCurveArclen::arclen(&s, 0.1)).sum::<f64>().max(len);
+            if total < width * 0.6 {
+                let c = piece.segments().next().map(|s| kurbo::ParamCurve::eval(&s, 0.5)).unwrap_or(Point::ZERO);
+                self.fill(kurbo::Circle::new(c, width / 2.0).to_path(0.05), color);
+            } else {
+                self.stroke(piece, color, width, None);
+            }
+        }
+    }
+    /// Draw's arrowheads at a line's ends.
+    fn line_ends(&mut self, pts: &[Point], start: crate::model::ArrowHead, end: crate::model::ArrowHead, color: Rgba, width: f64) {
+        let n = pts.len();
+        if n < 2 {
+            return;
+        }
+        for (kind, tip, from) in [(start, pts[0], pts[1]), (end, pts[n - 1], pts[n - 2])] {
+            let d = tip - from;
+            if kind != crate::model::ArrowHead::None && d.hypot() > 1e-9 {
+                self.fill(crate::strokes::arrow_head(kind, tip, d / d.hypot(), width), color);
+            }
         }
     }
     fn seg(&mut self, a: Point, b: Point, color: Rgba, width: f64) {
@@ -2471,7 +2523,13 @@ impl B<'_> {
             } else {
                 r.to_path(0.1)
             };
-            self.fill(path.clone(), bar.color);
+            match c.series.get(bar.series).and_then(|s| s.symbol) {
+                Some(sym) => {
+                    self.fill(path.clone(), with_alpha(bar.color, 0.16));
+                    self.symbols.push((path.clone(), sym, horizontal));
+                }
+                None => self.fill(path.clone(), bar.color),
+            }
             self.marks.push(Mark { series: bar.series, point: bar.point, path });
             let end = if horizontal { Point::new(p1, s0 + bw / 2.0) } else { Point::new(s0 + bw / 2.0, p1) };
             anchors.push((bar.series, bar.point, end, bar.v1, bar.axis2));
@@ -2590,7 +2648,16 @@ impl B<'_> {
                     } else {
                         run.iter().map(|(_, p)| *p).collect()
                     };
-                    self.stroke(line_path(&ps, if ls.pareto { LineKind::Straight } else { c.line }, horizontal), ls.color, if ls.pareto { 1.8 } else { c.line_w }, None);
+                    let lw = if ls.pareto { 1.8 } else { c.line_w };
+                    let lp = line_path(&ps, if ls.pareto { LineKind::Straight } else { c.line }, horizontal);
+                    match c.series.get(ls.series) {
+                        Some(sr) if !ls.pareto => {
+                            let (dash, a0, a1) = (sr.dash.clone(), sr.arrow_start, sr.arrow_end);
+                            self.dashed(lp, ls.color, lw, &dash);
+                            self.line_ends(&ps, a0, a1, ls.color, lw);
+                        }
+                        _ => self.stroke(lp, ls.color, lw, None),
+                    }
                 }
             }
             let marker = if ls.pareto {
@@ -3025,7 +3092,13 @@ impl B<'_> {
                     kurbo::CircleSegment::new(ctr, r_out, r_in, a0, a1 - a0).to_path(0.05)
                 };
                 let col = self.pcolor(*i);
-                self.fill(path.clone(), col);
+                match self.c.series.get(s).and_then(|x| x.symbol) {
+                    Some(sym) => {
+                        self.fill(path.clone(), with_alpha(col, 0.2));
+                        self.symbols.push((path.clone(), sym, false));
+                    }
+                    None => self.fill(path.clone(), col),
+                }
                 self.stroke(path.clone(), Rgba::WHITE, 1.0, None);
                 self.marks.push(Mark { series: s, point: *i, path });
                 if !labels_on {
@@ -3327,11 +3400,53 @@ fn squarify(items: &[(usize, f64)], r: Rect) -> Vec<(usize, Rect)> {
 
 /// Draws a chart (its pieces, built again when they are out of date) with transform `a`.
 pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, c: &Chart, a: Affine, clip: Option<&tiny_skia::Mask>) {
-    use crate::render::{skia_color, skia_xf, to_skia_path};
-    let built = match c.built_now() {
+    use crate::render::{skia_xf, to_skia_path};
+    // Its pieces as last built (kept up to date when the document changes): not checked again
+    // on every redraw.
+    let built = match &c.built {
         Some(b) => b.clone(),
         None => Arc::new(c.build(ctx.fonts)),
     };
+    draw_prims(ctx, target, c, &built, a, clip);
+    // Bars and slices filled with a symbol: its copies one after another, clipped to them.
+    for (path, sym, across) in &built.symbols {
+        let Some(s) = ctx.doc.symbols.iter().find(|x| x.id == *sym) else { continue };
+        let Some(sp) = to_skia_path(path) else { continue };
+        let Some(mut mask) = tiny_skia::Mask::new(target.width(), target.height()) else { continue };
+        mask.fill_path(&sp, tiny_skia::FillRule::Winding, true, skia_xf(a));
+        if let Some(cl) = clip {
+            for (v, k) in mask.data_mut().iter_mut().zip(cl.data()) {
+                *v = ((*v as u32 * *k as u32) / 255) as u8;
+            }
+        }
+        let r = kurbo::Shape::bounding_box(path);
+        let (sw, sh) = (s.w.max(1e-6), s.h.max(1e-6));
+        let tiles: Vec<Rect> = if *across {
+            let th = r.height();
+            let tw = th * sw / sh;
+            (0..((r.width() / tw.max(1e-6)).ceil() as usize).min(200)).map(|i| Rect::new(r.x0 + i as f64 * tw, r.y0, r.x0 + (i + 1) as f64 * tw, r.y1)).collect()
+        } else if r.width() >= r.height() * 0.8 && r.height() > 0.0 && (r.width() / r.height()) < 1.6 && path.elements().len() > 6 {
+            // A slice: one copy as large as fits.
+            let k = (r.width() / sw).min(r.height() / sh) * 0.7;
+            let (w, h) = (sw * k, sh * k);
+            vec![Rect::from_center_size(r.center(), (w, h))]
+        } else {
+            let tw = r.width();
+            let th = tw * sh / sw;
+            (0..((r.height() / th.max(1e-6)).ceil() as usize).min(200)).map(|i| Rect::new(r.x0, r.y1 - (i + 1) as f64 * th, r.x1, r.y1 - i as f64 * th)).collect()
+        };
+        for t in tiles {
+            let m = a * Affine::translate((t.x0, t.y0)) * Affine::scale_non_uniform(t.width() / sw, t.height() / sh);
+            for n in &s.nodes {
+                crate::render::render_node(ctx, n, target, m, Some(&mask));
+            }
+        }
+    }
+}
+
+/// A chart's pieces: shapes, lines and texts.
+fn draw_prims(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, c: &Chart, built: &Built, a: Affine, clip: Option<&tiny_skia::Mask>) {
+    use crate::render::{skia_color, skia_xf, to_skia_path};
     let xf = skia_xf(a);
     let faces = Faces::new(ctx.fonts, &c.font);
     let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };

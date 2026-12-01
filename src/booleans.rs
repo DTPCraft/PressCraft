@@ -2,7 +2,7 @@
 //! Buscatrazos): add, subtract, intersect, exclude and divide. Shapes are flattened to polygons
 //! in page space, combined with i_overlay, and fitted back to smooth Bézier curves.
 
-use crate::model::{Geom, Kind, Node};
+use crate::model::{Kind, Node};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
@@ -150,9 +150,4 @@ pub fn run(kind: BoolOp, items: &[Contours]) -> Vec<BezPath> {
             regions.iter().map(|r| to_bez(&[r.clone()])).collect()
         }
     }
-}
-
-/// Whether a node can take part in a boolean operation.
-pub fn eligible(n: &Node) -> bool {
-    matches!(n.kind, Kind::Shape(_)) || matches!(&n.kind, Kind::Shape(s) if matches!(s.geom, Geom::Path(_)))
 }

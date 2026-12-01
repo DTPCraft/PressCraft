@@ -436,7 +436,7 @@ impl App {
         section(ui, &pal, "Diseño", None, |ui| {
             let line = |ui: &mut egui::Ui, name: &str, value: String| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(name).size(11.5).color(pal.muted));
+                    ui.label(RichText::new(name).size(11.0).color(pal.muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(value).size(12.0).color(pal.ink));
                     });
@@ -496,9 +496,9 @@ impl App {
                     let [cr, cg, cb, _] = c.to_u8();
                     ui.painter().rect_filled(r, 3.0, Color32::from_rgb(cr, cg, cb));
                     ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
-                    ui.label(RichText::new(format!("{}. #{:02X}{:02X}{:02X}", k + 1, cr, cg, cb)).size(11.5));
+                    ui.label(RichText::new(format!("{}. #{:02X}{:02X}{:02X}", k + 1, cr, cg, cb)).size(12.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(thousands(*n)).size(11.5).color(pal.muted));
+                        ui.label(RichText::new(thousands(*n)).size(11.0).color(pal.muted));
                     });
                 });
             }

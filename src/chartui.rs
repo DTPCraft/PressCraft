@@ -317,22 +317,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for k in row {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 50.0), egui::Sense::click());
-                        let on = *k == kind_now;
-                        let fill = if on {
-                            pal.sel
-                        } else if resp.hovered() {
-                            pal.hover
-                        } else {
-                            pal.field
-                        };
-                        ui.painter().rect_filled(r, 8.0, fill);
-                        if on {
-                            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                        }
-                        crate::icons::paint(ui, k.icon(), egui::Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(19.0)), if on { pal.accent } else { pal.ink });
-                        ui.painter().text(r.center() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, k.short(), egui::FontId::proportional(9.5), pal.ink);
-                        if resp.on_hover_text(k.hint()).clicked() {
+                        if crate::theme::option_tile(ui, &pal, tile_w, k.icon(), k.short(), *k == kind_now, k.hint()).clicked() {
                             chosen = Some(*k);
                         }
                     }
@@ -411,7 +396,7 @@ impl App {
         use crate::theme::{pslider, section};
         let pal = self.pal;
         section(ui, &pal, "Estilo", None, |ui| {
-            ui.label(RichText::new("Colores").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Colores").size(11.0).color(pal.muted));
             let mut palette = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
@@ -430,8 +415,33 @@ impl App {
                     }
                 }
             });
+            // The document's colour schemes (from the colour wheel).
+            let schemes = self.tab().map(|t| t.doc.schemes.clone()).unwrap_or_default();
+            let mut scheme = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for s in &schemes {
+                    if crate::harmony::scheme_tile(ui, &pal, &s.colors, c.colors == s.colors, &s.name) {
+                        scheme = Some(s.colors.clone());
+                    }
+                }
+                if ui.small_button("Rueda de colores…").on_hover_text("Armonías de color: guárdalas como esquema y úsalas aquí").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.open_harmony(&ctx);
+                }
+            });
+            if let Some(cols) = scheme {
+                self.chart_edit(id, "Esquema del gráfico", |c| {
+                    c.colors = cols;
+                    for s in &mut c.series {
+                        s.color = None;
+                    }
+                    c.point_colors.clear();
+                });
+            }
             if let Some(i) = palette {
                 self.chart_edit(id, "Colores del gráfico", |c| {
+                    c.colors.clear();
                     c.palette = i;
                     // The palette paints every series and slice again.
                     for s in &mut c.series {
@@ -616,7 +626,7 @@ impl App {
                         changed |= crate::colorui::edit(ui, &mut v.total);
                     });
                     changed |= ui.checkbox(&mut v.connectors, "Líneas de unión").changed();
-                    ui.label(RichText::new("Totales (se dibujan desde cero):").size(11.5).color(pal.muted));
+                    ui.label(RichText::new("Totales (se dibujan desde cero):").size(11.0).color(pal.muted));
                     ui.horizontal_wrapped(|ui| {
                         for i in 0..c.rows() {
                             let mut on = v.totals.get(i).copied().unwrap_or(false);
@@ -744,7 +754,7 @@ impl App {
                             changed |= crate::theme::num_field!(ui, x, ui.add(egui::DragValue::new(x).speed(0.5))).changed();
                         }
                         None => {
-                            ui.label(RichText::new("Automático").size(11.5).color(pal.muted));
+                            ui.label(RichText::new("Automático").size(11.0).color(pal.muted));
                         }
                     }
                 });
@@ -868,7 +878,7 @@ impl App {
             ui.label(RichText::new("1.234").size(12.0).color(pal.muted));
             changed |= ui.add(egui::TextEdit::singleline(&mut f.suffix).desired_width(60.0).hint_text("Después")).changed();
         });
-        ui.label(RichText::new(format!("Ejemplo: {}", f.format(1234.5, 1))).size(11.5).color(pal.muted));
+        ui.label(RichText::new(format!("Ejemplo: {}", f.format(1234.5, 1))).size(11.0).color(pal.muted));
         if changed {
             self.chart_live(id, "Formato de los números", move |c| c.number = f);
         }
@@ -952,6 +962,58 @@ impl App {
             }
             if matches!(c.kind, ChartKind::Column | ChartKind::Line | ChartKind::Area | ChartKind::Combo | ChartKind::Scatter | ChartKind::Bubble) {
                 changed |= ui.checkbox(&mut s.axis2, "En el segundo eje (derecha)").on_hover_text("Para series de otra escala, como un porcentaje junto a importes").changed();
+            }
+            // Bars and slices filled with a symbol of the document (a pictograph).
+            if matches!(c.kind, ChartKind::Column | ChartKind::Bar | ChartKind::Combo | ChartKind::Pie | ChartKind::Donut | ChartKind::Histogram | ChartKind::Waterfall) {
+                let syms: Vec<(u64, String)> = self.tab().map(|t| t.doc.symbols.iter().map(|x| (x.id, x.name.clone())).collect()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Símbolo").size(12.0)).on_hover_text("Rellena las barras o sectores con copias de un símbolo del documento (Ventana › Símbolos)");
+                    let cur = s.symbol.and_then(|id| syms.iter().find(|x| x.0 == id)).map(|x| x.1.clone()).unwrap_or_else(|| "Ninguno".into());
+                    crate::theme::combo("chart-series-symbol").width((ui.available_width() - 4.0).max(110.0)).selected_text(cur).show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut s.symbol, None, "Ninguno").changed();
+                        for (id, name) in &syms {
+                            changed |= ui.selectable_value(&mut s.symbol, Some(*id), name).changed();
+                        }
+                    });
+                });
+                if syms.is_empty() {
+                    ui.label(RichText::new("Crea un símbolo con objetos elegidos para usarlo aquí.").size(11.0).color(pal.muted));
+                }
+            }
+            // A line's look as in Draw: its dash style and arrowheads at its ends.
+            if matches!(c.kind, ChartKind::Line | ChartKind::Combo | ChartKind::Scatter) {
+                let dashes = builtin_dashes();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add_sized(Vec2::new(44.0, 20.0), egui::Label::new(RichText::new("Estilo").size(12.0)));
+                    let (pr, _) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), egui::Sense::hover());
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pr));
+                    crate::widths::dash_preview(&mut child, &pal, &s.dash, pr.size());
+                    let name = dashes.iter().find(|d| d.dash == s.dash).map(|d| d.name.clone()).unwrap_or_else(|| "Personalizado".into());
+                    crate::theme::combo("chart-series-dash").width((ui.available_width() - 4.0).max(70.0)).selected_text(name).show_ui(ui, |ui| {
+                        for d in &dashes {
+                            ui.horizontal(|ui| {
+                                let pic = crate::widths::dash_preview(ui, &pal, &d.dash, Vec2::new(48.0, 14.0));
+                                if ui.selectable_label(s.dash == d.dash, &d.name).clicked() || pic.clicked() {
+                                    s.dash = d.dash.clone();
+                                    changed = true;
+                                }
+                            });
+                        }
+                    });
+                });
+                for (label, key, end) in [("Inicio", "chart-line-start", false), ("Final", "chart-line-end", true)] {
+                    let cur = if end { s.arrow_end } else { s.arrow_start };
+                    if let Some(pick) = crate::graphui::head_combo(ui, &pal, key, label, Some(cur), true) {
+                        let v = pick.unwrap_or(crate::model::ArrowHead::None);
+                        if end {
+                            s.arrow_end = v;
+                        } else {
+                            s.arrow_start = v;
+                        }
+                        changed = true;
+                    }
+                }
             }
             if matches!(c.kind, ChartKind::Column | ChartKind::Line | ChartKind::Area | ChartKind::Combo | ChartKind::Scatter | ChartKind::Bubble) {
                 ui.horizontal(|ui| {

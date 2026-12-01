@@ -169,7 +169,7 @@ impl App {
         let n = self.settings.shape_libs.len();
         cur = cur.min(n.saturating_sub(1));
         if n == 0 {
-            ui.label(RichText::new("Dibuja una forma, elígela y guárdala aquí: aparecerá en la lista de formas, en todos tus documentos.").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Dibuja una forma, elígela y guárdala aquí: aparecerá en la lista de formas, en todos tus documentos.").size(11.0).color(pal.muted));
         } else {
             ui.horizontal(|ui| {
                 ui.label("Biblioteca");

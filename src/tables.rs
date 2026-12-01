@@ -71,21 +71,32 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
         if inner.width() <= 1.0 || inner.height() <= 1.0 {
             continue;
         }
-        let m = cell_mask(target, cell);
+        // Its place in the cell (fitted, then scaled, turned, slanted, flipped and moved) and
+        // its mask: the cell, and the part of it that shows.
+        let (own, pixels) = match &o.content {
+            CellContent::Image(r) => (Rect::new(0.0, 0.0, r.w() as f64, r.h() as f64), true),
+            CellContent::Graphic(n) => match n.page_bounds() {
+                Some(b) if b.width() > 0.0 && b.height() > 0.0 => (b, false),
+                _ => continue,
+            },
+        };
+        let (at, shown) = o.placement(own, inner, pixels);
+        let mut m = cell_mask(target, cell);
+        if o.crop.iter().any(|v| *v > 0.0) {
+            if let (Some(mask), Some(sp)) = (m.as_mut(), to_skia_path(&kurbo::Shape::to_path(&shown, 0.1))) {
+                if let Some(mut crop) = Mask::new(target.width(), target.height()) {
+                    crop.fill_path(&sp, FillRule::Winding, true, skia_xf(a * at));
+                    for (v, c) in mask.data_mut().iter_mut().zip(crop.data()) {
+                        *v = ((*v as u32 * *c as u32) / 255) as u8;
+                    }
+                }
+            }
+        }
         match &o.content {
             CellContent::Image(r) => {
-                let (pw, ph) = (r.w() as f64, r.h() as f64);
-                let k = (inner.width() / pw).min(inner.height() / ph);
-                let at = Affine::translate((inner.center().x - pw * k / 2.0, inner.center().y - ph * k / 2.0)) * Affine::scale(k);
                 target.draw_pixmap(0, 0, r.0.as_ref().as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, skia_xf(a * at), m.as_ref());
             }
             CellContent::Graphic(n) => {
-                let Some(b) = n.page_bounds() else { continue };
-                if b.width() <= 0.0 || b.height() <= 0.0 {
-                    continue;
-                }
-                let k = (inner.width() / b.width()).min(inner.height() / b.height());
-                let at = Affine::translate(inner.center().to_vec2()) * Affine::scale(k) * Affine::translate(-b.center().to_vec2());
                 crate::render::render_node(ctx, n, target, a * at, m.as_ref());
             }
         }

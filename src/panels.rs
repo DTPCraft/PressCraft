@@ -211,13 +211,43 @@ impl App {
                                     ui.selectable_value(&mut kind, k, k.name());
                                 }
                             });
-                            if kind != self.shape_opts.corner {
+                            // Which corners get it: each one on its own, or all four.
+                            let mut mask = self.shape_opts.corners;
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (i, tip) in [(0usize, "Arriba a la izquierda"), (1, "Arriba a la derecha"), (2, "Abajo a la derecha"), (3, "Abajo a la izquierda")] {
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::click());
+                                let on = mask[i];
+                                ui.painter().rect_filled(r, 4.0, if on { pal.sel } else if resp.hovered() { pal.hover } else { pal.field });
+                                // A corner mark pointing where that corner is.
+                                let c = r.center();
+                                let (dx, dy) = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)][i];
+                                let corner = c + Vec2::new(dx * 4.5, dy * 4.5);
+                                let col = if on { pal.accent } else { pal.muted };
+                                ui.painter().line_segment([corner, corner - Vec2::new(dx * 7.0, 0.0)], egui::Stroke::new(1.6, col));
+                                ui.painter().line_segment([corner, corner - Vec2::new(0.0, dy * 7.0)], egui::Stroke::new(1.6, col));
+                                if resp.on_hover_text(format!("{tip}: recibe el tipo de esquina")).clicked() {
+                                    mask[i] = !mask[i];
+                                    if !mask.iter().any(|m| *m) {
+                                        mask = [true; 4];
+                                    }
+                                }
+                            }
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let mask_changed = mask != self.shape_opts.corners;
+                            self.shape_opts.corners = mask;
+                            if kind != self.shape_opts.corner || mask_changed {
                                 self.shape_opts.corner = kind;
                                 let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                                 self.live_edit("Tipo de esquina", |t| {
                                     for id in &ids {
                                         if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { ck, .. }, .. }), .. }) = t.doc.get_mut(*id) {
-                                            *ck = (kind != CornerKind::Rounded).then_some([kind; 4]);
+                                            let mut nk = ck.unwrap_or([CornerKind::Rounded; 4]);
+                                            for i in 0..4 {
+                                                if mask[i] {
+                                                    nk[i] = kind;
+                                                }
+                                            }
+                                            *ck = nk.iter().any(|k| *k != CornerKind::Rounded).then_some(nk);
                                         }
                                     }
                                 });
@@ -461,7 +491,7 @@ impl App {
         let mut now = was;
         let mut changed = false;
         for (label, i) in [("X", 0usize), ("Y", 1), ("An", 2), ("Al", 3)] {
-            ui.label(RichText::new(label).size(11.5).color(self.pal.muted));
+            ui.label(RichText::new(label).size(11.0).color(self.pal.muted));
             changed |= crate::theme::num_field!(ui, &mut now[i], ui.add(egui::DragValue::new(&mut now[i]).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
         }
         if changed {
@@ -472,6 +502,15 @@ impl App {
     /// The fill and stroke chips (click picks which one the Color panel edits).
     pub fn paint_chips(&mut self, ui: &mut egui::Ui, size: f32) {
         let pal = self.pal;
+        // The chosen object's fill and stroke when there is one, else the ones new objects get.
+        let (shown_fill, shown_stroke) = self
+            .tab()
+            .and_then(|t| t.first_selected())
+            .and_then(|n| match &n.kind {
+                Kind::Shape(s) => Some((s.fill.clone(), s.stroke.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| (self.fill.clone(), self.stroke.clone()));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(size * 1.7, size * 1.25), Sense::hover());
         let fill_r = Rect::from_min_size(rect.min, Vec2::splat(size));
         let stroke_r = Rect::from_min_size(rect.min + Vec2::new(size * 0.7, size * 0.25), Vec2::splat(size));
@@ -479,12 +518,12 @@ impl App {
         for (r, is_fill) in order {
             let resp = ui.interact(r, ui.id().with(("chip", is_fill)), Sense::click_and_drag()).on_hover_text(if is_fill { "Relleno (arrástralo a un objeto para aplicarlo)" } else { "Trazo (arrástralo a un objeto para aplicarlo)" });
             // Dragged onto any object of the canvas, it gives it this fill or stroke.
-            crate::dropstyle::source(&resp, if is_fill { crate::dropstyle::StyleDrop::Fill(self.fill.clone()) } else { crate::dropstyle::StyleDrop::Stroke(self.stroke.clone()) });
+            crate::dropstyle::source(&resp, if is_fill { crate::dropstyle::StyleDrop::Fill(shown_fill.clone()) } else { crate::dropstyle::StyleDrop::Stroke(shown_stroke.clone()) });
             if is_fill {
-                crate::theme::paint_chip(ui.painter(), r, &self.fill, 4.0);
+                crate::theme::paint_chip(ui.painter(), r, &shown_fill, 4.0);
             } else {
-                crate::theme::paint_chip(ui.painter(), r, &self.stroke.paint, 4.0);
-                if !self.stroke.paint.is_none() {
+                crate::theme::paint_chip(ui.painter(), r, &shown_stroke.paint, 4.0);
+                if !shown_stroke.paint.is_none() {
                     ui.painter().rect_filled(r.shrink(size * 0.28), 2.0, pal.card);
                 }
             }
@@ -800,7 +839,7 @@ impl App {
             egui::Frame::popup(&ctx.global_style()).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                 ui.set_width(340.0);
                 ui.label(RichText::new("Modos").font(crate::theme::semibold(14.0)).color(pal.ink));
-                ui.label(RichText::new("Elige qué estudios muestra la barra. Siempre van en este orden y los modos nuevos se añadirán después de Pixel.").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Elige qué estudios muestra la barra. Siempre van en este orden y los modos nuevos se añadirán después de Pixel.").size(11.0).color(pal.muted));
                 ui.add_space(6.0);
                 for p in Persona::ALL {
                     let on = visible.contains(&p);

@@ -179,6 +179,68 @@ pub fn dash_preview(ui: &mut egui::Ui, pal: &Pal, dash: &[f64], size: Vec2) -> e
     resp
 }
 
+/// A small picture of a line drawn as a pattern (waves, zigzag, saw, diamonds, bars).
+pub fn pattern_preview(ui: &mut egui::Ui, pal: &Pal, pat: crate::model::LinePattern, size: Vec2) -> egui::Response {
+    use crate::model::LinePattern as P;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter_at(rect);
+    let col = if resp.hovered() { pal.ink } else { pal.muted };
+    let (x0, x1, y) = (rect.left() + 1.0, rect.right() - 1.0, rect.center().y);
+    let amp = (rect.height() * 0.32).min(5.0);
+    let line = |pts: Vec<Pos2>| {
+        p.add(egui::Shape::line(pts, Stroke::new(1.4, col)));
+    };
+    match pat {
+        P::None => {
+            p.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(2.0, col));
+        }
+        P::Wave => line(
+            (0..=48)
+                .map(|i| {
+                    let t = i as f32 / 48.0;
+                    Pos2::new(x0 + (x1 - x0) * t, y + amp * (t * std::f32::consts::TAU * 4.0).sin())
+                })
+                .collect(),
+        ),
+        P::Zigzag => line((0..=12).map(|i| Pos2::new(x0 + (x1 - x0) * i as f32 / 12.0, y + if i % 2 == 0 { -amp } else { amp })).collect()),
+        P::Saw => {
+            let mut v = vec![Pos2::new(x0, y + amp)];
+            for i in 1..=6 {
+                let x = x0 + (x1 - x0) * i as f32 / 6.0;
+                v.push(Pos2::new(x, y - amp));
+                v.push(Pos2::new(x, y + amp));
+            }
+            line(v)
+        }
+        P::Scallops => line(
+            (0..=60)
+                .map(|i| {
+                    let t = i as f32 / 60.0;
+                    Pos2::new(x0 + (x1 - x0) * t, y + amp * 0.6 - amp * 1.2 * (t * std::f32::consts::PI * 5.0).sin().abs())
+                })
+                .collect(),
+        ),
+        P::Diamonds => {
+            let n = 6;
+            let step = (x1 - x0) / n as f32;
+            for i in 0..n {
+                let c = Pos2::new(x0 + step * (i as f32 + 0.5), y);
+                let (hl, hh) = (step * 0.38, amp * 0.9);
+                p.add(egui::Shape::convex_polygon(vec![c - Vec2::new(hl, 0.0), c - Vec2::new(0.0, hh), c + Vec2::new(hl, 0.0), c + Vec2::new(0.0, hh)], col, Stroke::NONE));
+            }
+        }
+        P::SlashRight | P::SlashLeft => {
+            let n = 9;
+            let lean = if pat == P::SlashRight { 1.0 } else { -1.0 };
+            for i in 0..n {
+                let x = x0 + (x1 - x0) * (i as f32 + 0.5) / n as f32;
+                p.line_segment([Pos2::new(x - 1.8 * lean, y + amp), Pos2::new(x + 1.8 * lean, y - amp)], Stroke::new(1.4, col));
+            }
+        }
+    }
+    resp
+}
+
 /// A rounded rectangle behind a picked list row.
 pub fn row_bg(ui: &egui::Ui, pal: &Pal, r: Rect, on: bool, hovered: bool) {
     if on {

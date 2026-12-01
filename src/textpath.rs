@@ -315,7 +315,7 @@ impl App {
         let w = ui.available_width();
         // How the letters stand on the path (CorelDRAW's text orientation, Illustrator's
         // effects).
-        ui.label(RichText::new("Orientación de las letras").size(11.5).color(pal.muted));
+        ui.label(RichText::new("Orientación de las letras").size(11.0).color(pal.muted));
         crate::theme::combo(("path-fx", id)).width(w.min(240.0)).selected_text(v.effect.name()).show_ui(ui, |ui| {
             for e in PathEffect::ALL {
                 ui.selectable_value(&mut v.effect, e, e.name()).on_hover_text(e.hint());
@@ -324,7 +324,7 @@ impl App {
         ui.add_space(4.0);
         // Where the text goes between the brackets (CorelDRAW's text placement): or stretched
         // to fill them.
-        ui.label(RichText::new("Colocación a lo largo del trazado").size(11.5).color(pal.muted));
+        ui.label(RichText::new("Colocación a lo largo del trazado").size(11.0).color(pal.muted));
         let mut place = match para_align {
             Align::Center | Align::JustifyCenter => 1u8,
             Align::Right | Align::JustifyRight => 2,
@@ -336,7 +336,7 @@ impl App {
         ui.add_space(4.0);
         // Which part of the letters sits on the path (Illustrator's Align to Path, CorelDRAW's
         // vertical placement).
-        ui.label(RichText::new("Posición vertical").size(11.5).color(pal.muted));
+        ui.label(RichText::new("Posición vertical").size(11.0).color(pal.muted));
         crate::theme::segmented(ui, &pal, &mut v.align, &[(PathAlign::Baseline, "Base"), (PathAlign::Ascender, "Arriba"), (PathAlign::Center, "Centro"), (PathAlign::Descender, "Abajo")], w);
         ui.add_space(4.0);
         crate::theme::pslider(ui, "Distancia del trazado", &mut v.offset, -200.0..=200.0, " pt", 1, false).on_hover_text("Lo lejos que van las letras del trazado");
@@ -358,7 +358,7 @@ impl App {
         ] {
             ui.horizontal(|ui| {
                 crate::theme::toggle(ui, &pal, on).on_hover_text(tip);
-                ui.label(RichText::new(label).size(11.5));
+                ui.label(RichText::new(label).size(12.0));
             });
         }
         ui.add_space(4.0);

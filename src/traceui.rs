@@ -670,7 +670,7 @@ impl App {
         let w = ui.available_width();
         section(ui, &pal, "Imagen", None, |ui| match &source {
             None => {
-                ui.label(RichText::new("Haz clic en una imagen del documento, o coloca una para vectorizarla.").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Haz clic en una imagen del documento, o coloca una para vectorizarla.").size(11.0).color(pal.muted));
                 if ui.button("Colocar imagen…").clicked() {
                     place = true;
                 }
@@ -733,7 +733,7 @@ impl App {
         });
         if o.kind == TraceKind::Outline {
             section(ui, &pal, "Fondo y objetos", None, |ui| {
-                ui.label(RichText::new("Quitar el fondo").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Quitar el fondo").size(11.0).color(pal.muted));
                 segmented(ui, &pal, &mut o.background, &[(Background::Keep, "No"), (Background::Edge, "Alrededor"), (Background::Whole, "Todo ese color")], w);
                 if o.background != Background::Keep {
                     ui.horizontal(|ui| {

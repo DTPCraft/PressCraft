@@ -29,6 +29,8 @@ pub struct GraphState {
     pub outline: Option<(Option<u64>, String)>,
     /// The app's clock at the last frame (for notices).
     pub now: f64,
+    /// A node dragged freely: the lines it's lined up on (diagram units).
+    pub guides: Vec<(Point, Point)>,
 }
 
 pub struct Typing {
@@ -248,6 +250,18 @@ impl App {
         self.graph_edit(did, if sibling { "Añadir hermano" } else { "Añadir hijo" }, |d| {
             made = Some(if sibling { d.add_sibling(nid) } else { d.add_child(nid) });
         });
+        if let Some(m) = made {
+            self.graph.sel = Some((did, m));
+            self.graph_type(did, m, None);
+        }
+    }
+
+    /// Adds an assistant or adviser to the chosen node (org charts and trees) and types in it.
+    pub(crate) fn graph_add_assistant(&mut self) {
+        self.graph_commit();
+        let Some((did, nid)) = self.graph.sel else { return };
+        let mut made = None;
+        self.graph_edit(did, "Añadir reporte o asesoría", |d| made = Some(d.add_assistant(nid)));
         if let Some(m) = made {
             self.graph.sel = Some((did, m));
             self.graph_type(did, m, None);
@@ -477,6 +491,16 @@ impl App {
                 }
             }
         }
+        // A connection dot beside a node: a line drawn from it (to a node, or to a new node where
+        // it's let go).
+        if tool == Tool::Diagram {
+            if let Some((did, nid)) = self.graph_dot_at(pos) {
+                self.graph_commit();
+                self.graph_choose(did, Some(nid));
+                self.drag = Drag::GraphLink { diagram: did, from: nid, page, cur: pt };
+                return true;
+            }
+        }
         self.graph_commit();
         let hit = self.graph_hit(page, pt);
         // A folded node's badge unfolds it.
@@ -513,7 +537,7 @@ impl App {
             }
             (Tool::Diagram, Some((did, Hit::Node(nid)))) => {
                 self.graph_choose(did, Some(nid));
-                self.drag = Drag::GraphNode { diagram: did, node: nid, page, start: pt, cur: pt, moved: false };
+                self.graph_grab(did, nid, page, pt, !mods.alt);
             }
             (_, Some((did, _))) => self.graph_choose(did, None),
             (Tool::Diagram, None) => {
@@ -556,10 +580,10 @@ impl App {
     }
 
     /// Dragging with Graph's tools.
-    pub(crate) fn graph_drag(&mut self, pos: Pos2) {
+    pub(crate) fn graph_drag(&mut self, pos: Pos2, mods: egui::Modifiers) {
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         match &mut drag {
-            Drag::GraphNode { diagram, node, page, start, cur, moved } => {
+            Drag::GraphNode { diagram, node, page, start, cur, moved, base, free } => {
                 *cur = self.to_page(*page, pos);
                 let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0);
                 if !*moved && cur.distance(*start) * zoom > 4.0 {
@@ -568,19 +592,25 @@ impl App {
                         t.snapshot("Mover nodo");
                     }
                 }
-                // In a network the node goes where it's put (and stays).
-                if *moved {
-                    let (did, nid, at) = (*diagram, *node, *cur);
-                    if let Some((d, xf, _)) = self.diagram_of(did) {
-                        if d.kind == DiagramKind::Network {
-                            let q = xf.inverse() * at;
-                            if let Some(t) = self.tab_mut() {
-                                if let Some(n) = diag_mut(t, did).and_then(|d| d.node_mut(nid)) {
-                                    n.pin = Some([q.x, q.y]);
+                // Dragged freely, the node goes where it's put (what hangs from it along, its
+                // lines following), lined up with the other nodes.
+                if *moved && *free {
+                    let (did, nid, st, at, b) = (*diagram, *node, *start, *cur, *base);
+                    if let Some((want, guides)) = self.graph_place(did, nid, st, at, b, mods) {
+                        if let Some(t) = self.tab_mut() {
+                            if let Some(dg) = diag_mut(t, did) {
+                                let net = dg.kind == DiagramKind::Network;
+                                if let Some(n) = dg.node_mut(nid) {
+                                    if net {
+                                        n.pin = Some(want);
+                                    } else {
+                                        n.offset = Some(want);
+                                    }
                                 }
-                                t.touch();
                             }
+                            t.touch();
                         }
+                        self.graph.guides = guides;
                     }
                 }
             }
@@ -590,6 +620,186 @@ impl App {
             _ => {}
         }
         self.drag = drag;
+    }
+
+    /// Starts dragging a node: `free`, it goes where it's put (its lines follow, it lines up with
+    /// the other nodes); otherwise (⌥) it changes its place among its siblings or its side.
+    pub(crate) fn graph_grab(&mut self, did: u64, nid: u32, page: usize, pt: Point, free: bool) {
+        let base = self
+            .diagram_of(did)
+            .map(|(d, _, _)| {
+                let n = d.node(nid);
+                if d.kind == DiagramKind::Network {
+                    n.and_then(|n| n.pin)
+                        .or_else(|| {
+                            d.laid.as_ref().and_then(|l| l.node(nid)).map(|l| {
+                                let c = l.rect.center();
+                                [c.x, c.y]
+                            })
+                        })
+                        .unwrap_or([0.0, 0.0])
+                } else {
+                    n.and_then(|n| n.offset).unwrap_or([0.0, 0.0])
+                }
+            })
+            .unwrap_or([0.0, 0.0]);
+        self.drag = Drag::GraphNode { diagram: did, node: nid, page, start: pt, cur: pt, moved: false, base, free };
+    }
+
+    /// The selection pressed on a node of the diagram already chosen: that node is chosen and
+    /// moved on its own (its lines follow); with ⌥, among its siblings.
+    pub(crate) fn graph_press_inside(&mut self, page: usize, pt: Point, mods: egui::Modifiers) -> bool {
+        let Some(tab) = self.tab() else { return false };
+        if tab.sel.len() != 1 || mods.shift || mods.command {
+            return false;
+        }
+        let did = tab.sel[0];
+        match self.graph_hit(page, pt) {
+            Some((d, Hit::Node(nid))) if d == did => {
+                self.graph_commit();
+                self.graph_choose(did, Some(nid));
+                self.graph_grab(did, nid, page, pt, !mods.alt);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Where a node dragged freely goes: its offset (a network's node: its centre) with the
+    /// pointer moved from `start` to `at`, lined up with the other nodes' sides and middles
+    /// (unless ⌘), straight across or down with ⇧; and the guides to show (diagram units).
+    fn graph_place(&self, did: u64, nid: u32, start: Point, at: Point, base: [f64; 2], mods: egui::Modifiers) -> Option<([f64; 2], Vec<(Point, Point)>)> {
+        let (d, xf, _) = self.diagram_of(did)?;
+        let laid = d.laid.as_ref()?;
+        let inv = xf.inverse();
+        let mut dq = (inv * at) - (inv * start);
+        if mods.shift {
+            if dq.x.abs() >= dq.y.abs() {
+                dq.y = 0.0;
+            } else {
+                dq.x = 0.0;
+            }
+        }
+        let net = d.kind == DiagramKind::Network;
+        let now = laid.node(nid)?.rect;
+        let cur = if net { d.node(nid).and_then(|n| n.pin).unwrap_or([now.center().x, now.center().y]) } else { d.node(nid).and_then(|n| n.offset).unwrap_or([0.0, 0.0]) };
+        let mut want = kurbo::Vec2::new(base[0] + dq.x, base[1] + dq.y);
+        let r = now + (want - kurbo::Vec2::new(cur[0], cur[1]));
+        let mut guides = vec![];
+        if !mods.command {
+            let zoom = self.tab()?.zoom * xf.determinant().abs().sqrt().max(1e-6);
+            let tol = 7.0 / zoom;
+            let moving = |id: u32| id == nid || (d.kind.tree() && d.is_under(id, nid));
+            let mut bx: Option<(f64, f64, kurbo::Rect)> = None;
+            let mut by: Option<(f64, f64, kurbo::Rect)> = None;
+            for o in &laid.nodes {
+                if moving(o.id) {
+                    continue;
+                }
+                let q = o.rect;
+                for mine in [r.x0, r.center().x, r.x1] {
+                    for theirs in [q.x0, q.center().x, q.x1] {
+                        let dl = theirs - mine;
+                        if dl.abs() <= tol && bx.is_none_or(|b| dl.abs() < b.0.abs()) {
+                            bx = Some((dl, theirs, q));
+                        }
+                    }
+                }
+                for mine in [r.y0, r.center().y, r.y1] {
+                    for theirs in [q.y0, q.center().y, q.y1] {
+                        let dl = theirs - mine;
+                        if dl.abs() <= tol && by.is_none_or(|b| dl.abs() < b.0.abs()) {
+                            by = Some((dl, theirs, q));
+                        }
+                    }
+                }
+            }
+            let snapped = r + kurbo::Vec2::new(bx.map(|b| b.0).unwrap_or(0.0), by.map(|b| b.0).unwrap_or(0.0));
+            let pad = 8.0 / zoom;
+            if let Some((dl, x, q)) = bx {
+                want.x += dl;
+                guides.push((Point::new(x, q.y0.min(snapped.y0) - pad), Point::new(x, q.y1.max(snapped.y1) + pad)));
+            }
+            if let Some((dl, y, q)) = by {
+                want.y += dl;
+                guides.push((Point::new(q.x0.min(snapped.x0) - pad, y), Point::new(q.x1.max(snapped.x1) + pad, y)));
+            }
+        }
+        Some(([want.x, want.y], guides))
+    }
+
+    /// The node a freely dragged node was let go on (not itself or what hangs from it).
+    fn graph_onto(&self, did: u64, nid: u32, at: Point) -> Option<u32> {
+        let (d, xf, _) = self.diagram_of(did)?;
+        let laid = d.laid.as_ref()?;
+        let q = xf.inverse() * at;
+        laid.nodes.iter().rev().find(|n| n.id != nid && !d.is_under(n.id, nid) && n.rect.contains(q)).map(|n| n.id)
+    }
+
+    /// A node's connection dots (screen): just outside the middle of each side, but the side
+    /// its children grow on when it shows its «+» or its fold badge there.
+    fn graph_dots(&self, did: u64, nid: u32) -> Vec<Pos2> {
+        let Some((d, xf, page)) = self.diagram_of(did) else { return vec![] };
+        let Some(n) = d.laid.as_ref().and_then(|l| l.node(nid)) else { return vec![] };
+        let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0) * xf.determinant().abs().sqrt().max(1e-6);
+        let g = 11.0 / zoom;
+        let (r, c) = (n.rect, n.rect.center());
+        let busy = self.graph.sel == Some((did, nid)) || n.hidden > 0;
+        let mut out = vec![];
+        for (p, v) in [(Point::new(c.x, r.y0 - g), kurbo::Vec2::new(0.0, -1.0)), (Point::new(r.x1 + g, c.y), kurbo::Vec2::new(1.0, 0.0)), (Point::new(c.x, r.y1 + g), kurbo::Vec2::new(0.0, 1.0)), (Point::new(r.x0 - g, c.y), kurbo::Vec2::new(-1.0, 0.0))] {
+            if busy && n.out.dot(v) > 0.7 {
+                continue;
+            }
+            out.push(self.graph_screen(page, xf * p));
+        }
+        out
+    }
+
+    /// The node whose connection dot is under `pos` (the chosen node's, or one near the pointer).
+    fn graph_dot_at(&self, pos: Pos2) -> Option<(u64, u32)> {
+        let tab = self.tab()?;
+        let (page, pt) = self.page_point(tab, pos);
+        let mut cands: Vec<(u64, u32)> = vec![];
+        if let Some(s) = self.graph.sel {
+            cands.push(s);
+        }
+        for id in self.diagrams_on(page).into_iter().rev() {
+            let Some((d, xf, _)) = self.diagram_of(id) else { continue };
+            let Some(l) = d.laid.as_ref() else { continue };
+            let q = xf.inverse() * pt;
+            let zoom = tab.zoom * xf.determinant().abs().sqrt().max(1e-6);
+            for n in l.nodes.iter().rev() {
+                if n.rect.inflate(20.0 / zoom, 20.0 / zoom).contains(q) {
+                    cands.push((id, n.id));
+                }
+            }
+        }
+        cands.into_iter().find(|(did, nid)| self.graph_dots(*did, *nid).iter().any(|d| d.distance(pos) <= 6.5))
+    }
+
+    /// A new node where a line drawn from `from` was let go: its child, put right there, typed in.
+    fn graph_new_at(&mut self, did: u64, from: u32, at: Point) {
+        let Some((_, xf, _)) = self.diagram_of(did) else { return };
+        let q = xf.inverse() * at;
+        let mut made = None;
+        self.graph_edit(did, "Nodo nuevo", |d| made = Some(d.add_child(from)));
+        let Some(m) = made else { return };
+        let auto = self.diagram_of(did).filter(|(d, _, _)| d.kind != DiagramKind::Network).and_then(|(d, _, _)| graph::layout(d, &self.fonts).node(m).map(|n| n.rect.center()));
+        if let Some(t) = self.tab_mut() {
+            if let Some(d) = diag_mut(t, did) {
+                let net = d.kind == DiagramKind::Network;
+                if let Some(n) = d.node_mut(m) {
+                    if net {
+                        n.pin = Some([q.x, q.y]);
+                    } else if let Some(c) = auto {
+                        n.offset = Some([q.x - c.x, q.y - c.y]);
+                    }
+                }
+            }
+            t.touch();
+        }
+        self.graph.sel = Some((did, m));
+        self.graph_type(did, m, None);
     }
 
     /// Where a dragged node would go: onto another node (hanging from it), or among its
@@ -654,14 +864,17 @@ impl App {
     pub(crate) fn graph_release(&mut self, pos: Pos2) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
-            Drag::GraphNode { diagram, node, page, cur, moved, .. } => {
+            Drag::GraphNode { diagram, node, page, cur, moved, free, .. } => {
+                self.graph.guides.clear();
                 if !moved {
                     return;
                 }
                 let at = self.to_page(page, pos);
                 let _ = cur;
-                // The step was taken when the drag began; the change goes into it.
-                match self.graph_drop(diagram, node, at) {
+                // The step was taken when the drag began; the change goes into it. Dragged
+                // freely it stays where it was put, unless it was let go on another node.
+                let drop = if free { self.graph_onto(diagram, node, at).map(Drop::Onto) } else { self.graph_drop(diagram, node, at) };
+                match drop {
                     Some(Drop::Onto(t)) => {
                         let ok = self.tab_mut().and_then(|tb| diag_mut(tb, diagram)).is_some_and(|d| d.reparent(node, Some(t)));
                         if !ok {
@@ -703,6 +916,10 @@ impl App {
             }
             Drag::GraphLink { diagram, from, page, .. } => {
                 let at = self.to_page(page, pos);
+                let near_start = self.diagram_of(diagram).is_some_and(|(d, xf, _)| {
+                    let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0) * xf.determinant().abs().sqrt().max(1e-6);
+                    d.laid.as_ref().and_then(|l| l.node(from)).is_some_and(|n| n.rect.inflate(14.0 / zoom, 14.0 / zoom).contains(xf.inverse() * at))
+                });
                 match self.graph_hit(page, at) {
                     Some((did, Hit::Node(to))) if did == diagram && to != from => {
                         let mut ok = false;
@@ -719,6 +936,9 @@ impl App {
                         }
                         self.graph.sel = Some((diagram, to));
                     }
+                    Some((did, Hit::Node(_))) if did == diagram => {}
+                    // Let go away from any node: a new node there, joined to it.
+                    _ if !near_start => self.graph_new_at(diagram, from, at),
                     _ => {}
                 }
             }
@@ -810,7 +1030,7 @@ impl App {
         }
         // The chosen node, and its buttons.
         if let Some((did, nid)) = self.graph.sel {
-            if graph_tool || self.persona == crate::app::Persona::Graph {
+            if graph_tool || self.persona == crate::app::Persona::Graph || tab.sel == [did] {
                 ring(did, nid, 3.0, Stroke::new(2.0, accent));
             }
             if tool == Tool::Diagram && self.graph.typing.is_none() && matches!(self.drag, Drag::None) {
@@ -827,8 +1047,45 @@ impl App {
                 }
             }
         }
-        // A node being dragged: where it would go.
-        if let Drag::GraphNode { diagram, node, cur, moved: true, page, .. } = &self.drag {
+        // Connection dots beside the node under the pointer (and the chosen one): a line is drawn
+        // from them.
+        if tool == Tool::Diagram && matches!(self.drag, Drag::None) && self.graph.typing.is_none() {
+            let mut shown: Vec<(u64, u32)> = vec![];
+            if let Some(h) = hover {
+                let (page, pt) = self.page_point(tab, h);
+                if let Some((did, Hit::Node(nid))) = self.graph_hit(page, pt) {
+                    shown.push((did, nid));
+                } else if let Some(x) = self.graph_dot_at(h) {
+                    shown.push(x);
+                }
+            }
+            if let Some(s) = self.graph.sel {
+                if !shown.contains(&s) {
+                    shown.push(s);
+                }
+            }
+            for (did, nid) in shown {
+                for p in self.graph_dots(did, nid) {
+                    let on = hover.is_some_and(|h| h.distance(p) <= 6.5);
+                    let r = if on { 5.0 } else { 3.6 };
+                    painter.circle_filled(p, r, if on { accent } else { Color32::WHITE });
+                    painter.circle_stroke(p, r, Stroke::new(1.3, accent));
+                }
+            }
+        }
+        // A node dragged freely: the guides it lines up on, and the node it would hang from.
+        if let Drag::GraphNode { diagram, node, cur, moved: true, free: true, .. } = &self.drag {
+            if let Some((_, xf, page)) = self.diagram_of(*diagram) {
+                for (a, b) in &self.graph.guides {
+                    painter.line_segment([self.graph_screen(page, xf * *a), self.graph_screen(page, xf * *b)], Stroke::new(1.0, Color32::from_rgb(255, 59, 130)));
+                }
+            }
+            if let Some(t) = self.graph_onto(*diagram, *node, *cur) {
+                ring(*diagram, t, 4.0, Stroke::new(3.0, accent));
+            }
+        }
+        // A node being dragged among its siblings (⌥): where it would go.
+        if let Drag::GraphNode { diagram, node, cur, moved: true, page, free: false, .. } = &self.drag {
             let at = self.graph_screen(*page, *cur);
             if let Some((d, xf, _)) = self.diagram_of(*diagram) {
                 let zoom = tab.zoom * xf.determinant().abs().sqrt();
@@ -1042,16 +1299,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for k in row {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 52.0), egui::Sense::click());
-                        let on = *k == kind_now;
-                        let fill = if on { pal.sel } else if resp.hovered() { pal.hover } else { pal.field };
-                        ui.painter().rect_filled(r, 8.0, fill);
-                        if on {
-                            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                        }
-                        crate::icons::paint(ui, k.icon(), egui::Rect::from_center_size(r.center() - Vec2::new(0.0, 9.0), Vec2::splat(20.0)), if on { pal.accent } else { pal.ink });
-                        ui.painter().text(r.center() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, k.short(), egui::FontId::proportional(10.5), pal.ink);
-                        if resp.on_hover_text(k.hint()).clicked() {
+                        if crate::theme::option_tile(ui, &pal, tile_w, k.icon(), k.short(), *k == kind_now, k.hint()).clicked() {
                             chosen = Some(*k);
                         }
                     }
@@ -1095,7 +1343,7 @@ impl App {
         let Some(d) = current else { return };
         // The look: theme, shapes, lines, type and spacing.
         section(ui, &pal, "Estilo", None, |ui| {
-            ui.label(RichText::new("Tema").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Tema").size(11.0).color(pal.muted));
             let mut theme = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
@@ -1109,14 +1357,35 @@ impl App {
                         let cr = egui::Rect::from_min_size(egui::pos2(r.left() + 4.0 + k as f32 * cw, r.top() + 4.0), Vec2::new(cw - 1.0, r.height() - 8.0));
                         ui.painter().rect_filled(cr, 2.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
                     }
-                    ui.painter().rect_stroke(r, 6.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(r, 6.0, Stroke::new(if on && d.colors.is_empty() { 2.0 } else { 1.0 }, if on && d.colors.is_empty() { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
                     if resp.on_hover_text(t.name).clicked() {
                         theme = Some(i);
                     }
                 }
             });
             if let Some(i) = theme {
-                self.graph_edit(id, "Tema del diagrama", |dg| dg.theme = i);
+                self.graph_edit(id, "Tema del diagrama", |dg| {
+                    dg.theme = i;
+                    dg.colors.clear();
+                });
+            }
+            // The document's colour schemes (from the colour wheel).
+            let schemes = self.tab().map(|t| t.doc.schemes.clone()).unwrap_or_default();
+            let mut scheme = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for s in &schemes {
+                    if crate::harmony::scheme_tile(ui, &pal, &s.colors, d.colors == s.colors, &s.name) {
+                        scheme = Some(s.colors.clone());
+                    }
+                }
+                if ui.small_button("Rueda de colores…").on_hover_text("Armonías de color: guárdalas como esquema y úsalas aquí").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.open_harmony(&ctx);
+                }
+            });
+            if let Some(cols) = scheme {
+                self.graph_edit(id, "Esquema del diagrama", |dg| dg.colors = cols);
             }
             let mut shape = d.shape;
             ui.horizontal(|ui| {
@@ -1132,7 +1401,7 @@ impl App {
             }
             let mut links = d.links_as;
             let opts: Vec<(LinkStyle, &str)> = LinkStyle::ALL.iter().map(|x| (*x, x.name())).collect();
-            ui.label(RichText::new("Líneas").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Líneas").size(11.0).color(pal.muted));
             segmented(ui, &pal, &mut links, &opts, w);
             if links != d.links_as {
                 self.graph_edit(id, "Líneas del diagrama", |dg| dg.links_as = links);
@@ -1238,12 +1507,67 @@ impl App {
                             });
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("+ Hijo").on_hover_text("Tab").clicked() {
-                            self.graph_add(false);
+                    // Draw's fills (gradients, patterns, textures...) for the node.
+                    if crate::theme::fold_header(ui, &pal, "graph-node-paint", "Relleno de Draw", n.paint.is_some()) {
+                        let shown = d.laid.as_ref().and_then(|l| l.node(nid)).map(|l| l.fill).unwrap_or(Rgba::WHITE);
+                        let start = n.paint.clone().unwrap_or(Paint::Solid(n.fill.unwrap_or(shown)));
+                        let p = self.paint_body(ui, &start, &[]);
+                        if p != start {
+                            self.live_edit("Relleno del nodo", |t| {
+                                if let Some(m) = diag_mut(t, did).and_then(|dg| dg.node_mut(nid)) {
+                                    m.paint = Some(p.clone());
+                                }
+                            });
                         }
-                        if ui.button("+ Hermano").on_hover_text("↩").clicked() {
-                            self.graph_add(true);
+                        if n.paint.is_some() && ui.button("Quitar el relleno de Draw").clicked() {
+                            self.graph_edit(did, "Relleno del nodo", |dg| {
+                                if let Some(m) = dg.node_mut(nid) {
+                                    m.paint = None;
+                                }
+                            });
+                        }
+                    }
+                    // Org charts and trees: hanging as a direct report or as an assistant/adviser.
+                    let org = matches!(d.kind, DiagramKind::OrgChart | DiagramKind::Tree);
+                    if org && n.parent.is_some() {
+                        let mut assist = n.assist;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Relación").size(12.0));
+                            let w = ui.available_width();
+                            if crate::theme::segmented(ui, &pal, &mut assist, &[(false, "Directa"), (true, "Reporte o asesoría")], w) {
+                                self.graph_edit(did, "Relación del nodo", |dg| {
+                                    if let Some(m) = dg.node_mut(nid) {
+                                        m.assist = assist;
+                                        m.offset = None;
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    let placed = n.offset.is_some() || (d.kind == DiagramKind::Network && n.pin.is_some());
+                    ui.horizontal_wrapped(|ui| {
+                        // Adding: a child, a sibling or (org charts and trees) an assistant.
+                        ui.menu_button("Añadir ▾", |ui| {
+                            if ui.button("Hijo   (Tab)").clicked() {
+                                self.graph_add(false);
+                                ui.close();
+                            }
+                            if ui.button("Hermano   (↩)").clicked() {
+                                self.graph_add(true);
+                                ui.close();
+                            }
+                            if org && ui.button("Reporte o asesoría   (línea discontinua)").clicked() {
+                                self.graph_add_assistant();
+                                ui.close();
+                            }
+                        });
+                        if placed && ui.button("Posición automática").on_hover_text("Vuelve a su sitio en el orden del diagrama").clicked() {
+                            self.graph_edit(did, "Posición automática", |dg| {
+                                if let Some(m) = dg.node_mut(nid) {
+                                    m.offset = None;
+                                    m.pin = None;
+                                }
+                            });
                         }
                         let kids = d.kids(nid).len();
                         if kids > 0 && ui.button(if n.collapsed { "Desplegar" } else { "Plegar" }).on_hover_text("/").clicked() {
@@ -1286,33 +1610,44 @@ impl App {
                     let mut changed = false;
                     let routes: Vec<(Option<LinkStyle>, &str)> = vec![(None, "Del diagrama"), (Some(LinkStyle::Straight), "Recta"), (Some(LinkStyle::Elbow), "Codo"), (Some(LinkStyle::Curved), "Curva")];
                     changed |= segmented(ui, &pal, &mut v.route, &routes, w);
-                    let head_name = |h: Option<crate::model::ArrowHead>| h.map(|x| x.name()).unwrap_or("Del diagrama");
-                    for (label, key, end) in [("Inicio", "graph-line-start", false), ("Final", "graph-line-end", true)] {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(label).size(12.0));
-                            let cur = if end { v.end } else { v.start };
-                            let mut pick = cur;
-                            crate::theme::combo(key).width((ui.available_width() - 4.0).max(120.0)).selected_text(head_name(cur)).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut pick, None, "Del diagrama");
-                                for h in crate::model::ArrowHead::ALL {
-                                    ui.selectable_value(&mut pick, Some(h), h.name());
-                                }
-                            });
-                            if pick != cur {
-                                if end {
-                                    v.end = pick;
-                                } else {
-                                    v.start = pick;
-                                }
-                                changed = true;
+                    // Draw's arrowheads, shown as Draw shows them: at the start, halfway and the end.
+                    crate::theme::section_title(ui, &pal, "Puntas y marcadores");
+                    for (label, key, place) in [("Inicio", "graph-line-start", 0u8), ("Nodo", "graph-line-mid", 1), ("Final", "graph-line-end", 2)] {
+                        let cur = match place {
+                            0 => v.start,
+                            1 => v.mid,
+                            _ => v.end,
+                        };
+                        if let Some(pick) = head_combo(ui, &pal, key, label, cur, place == 1) {
+                            match place {
+                                0 => v.start = pick,
+                                1 => v.mid = pick,
+                                _ => v.end = pick,
                             }
-                        });
+                            changed = true;
+                        }
                     }
+                    // Draw's dash styles, with their pictures.
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Trazo").size(12.0));
-                        crate::theme::combo("graph-line-dash").width((ui.available_width() - 4.0).max(120.0)).selected_text(v.dash.name()).show_ui(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.add_sized(Vec2::new(44.0, 20.0), egui::Label::new(RichText::new("Estilo").size(12.0)));
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), egui::Sense::hover());
+                        if let Some(p) = v.dash.pattern() {
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pr));
+                            crate::widths::dash_preview(&mut child, &pal, p, pr.size());
+                        }
+                        crate::theme::combo("graph-line-dash").width((ui.available_width() - 4.0).max(70.0)).selected_text(v.dash.name()).show_ui(ui, |ui| {
                             for k in graph::LineDash::ALL {
-                                changed |= ui.selectable_value(&mut v.dash, k, k.name()).changed();
+                                ui.horizontal(|ui| {
+                                    let pic = match k.pattern() {
+                                        Some(p) => crate::widths::dash_preview(ui, &pal, p, Vec2::new(48.0, 14.0)),
+                                        None => ui.allocate_exact_size(Vec2::new(48.0, 14.0), egui::Sense::click()).1,
+                                    };
+                                    if ui.selectable_label(v.dash == k, k.name()).clicked() || pic.clicked() {
+                                        v.dash = k;
+                                        changed = true;
+                                    }
+                                });
                             }
                         });
                     });
@@ -1378,6 +1713,7 @@ impl App {
                         for n in &mut dg.nodes {
                             n.left = None;
                             n.pin = None;
+                            n.offset = None;
                         }
                         dg.laid = None;
                     });
@@ -1393,7 +1729,7 @@ impl App {
                     self.graph_expand(id);
                 }
             });
-            ui.label(RichText::new("En el Lienzo: arrastra un nodo sobre otro para colgarlo de él, o entre sus hermanos para cambiar su orden; en un mapa mental, una rama al otro lado de la idea central cambia de lado.").size(11.0).color(pal.muted));
+            ui.label(RichText::new("En el Lienzo: arrastra un nodo adonde quieras (sus líneas lo siguen y se alinea con los demás nodos; ⌘ sin ajuste); suéltalo sobre otro para colgarlo de él, o con ⌥ entre sus hermanos para cambiar su orden. Con la selección, un segundo clic en un nodo del diagrama elegido lo mueve solo.").size(11.0).color(pal.muted));
         });
     }
 
@@ -1490,11 +1826,7 @@ impl App {
                 let mut st = StrokeStyle::solid(e.color, e.width * k);
                 st.cap = Cap::Round;
                 st.join = Join::Round;
-                if e.dashed {
-                    st.dash = vec![4.0, 3.0];
-                } else if e.dotted {
-                    st.dash = vec![0.01, 2.4];
-                }
+                st.dash = graph::edge_dash(e);
                 if e.arrow.is_some() {
                     st.end_arrow = e.head;
                 }
@@ -1535,7 +1867,7 @@ impl App {
                 let (fill, stroke) = match n.shape {
                     NodeShape::Underline => (Paint::None, StrokeStyle::solid(n.accent, n.accent_w)),
                     NodeShape::Plain => (Paint::None, StrokeStyle::default()),
-                    _ => (Paint::Solid(n.fill), StrokeStyle::solid(n.stroke, 1.0)),
+                    _ => (n.paint.clone().unwrap_or(Paint::Solid(n.fill)), StrokeStyle::solid(n.stroke, 1.0)),
                 };
                 if n.shape != NodeShape::Plain {
                     node_group.children.push(Node::new(nid, "Forma del nodo", Kind::Shape(shape(outline, fill, stroke))));
@@ -1675,12 +2007,42 @@ impl App {
         let Some((from, to)) = edge else { return };
         if let Some(t) = self.tab_mut() {
             if let Some(n) = diag_mut(t, did).and_then(|d| d.node_mut(to)) {
-                n.look = graph::LineLook { route: Some(LinkStyle::Elbow), start: Some(crate::model::ArrowHead::Circle), end: Some(crate::model::ArrowHead::Open), dash: graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(2.5) };
+                n.look = graph::LineLook { route: Some(LinkStyle::Elbow), start: Some(crate::model::ArrowHead::Circle), end: Some(crate::model::ArrowHead::Open), dash: graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(2.5), mid: None };
             }
             t.touch();
         }
         self.graph.sel = None;
         self.graph.line = Some((did, from, to, None));
+    }
+
+    /// PRESSCRAFT_TEST=graphmove: the org chart example with a person moved by hand (its team
+    /// along, its lines following), an assistant beside the root, a line with Draw's dashes and a
+    /// middle arrowhead, and a node filled with a gradient.
+    pub(crate) fn test_graph_move(&mut self) {
+        self.test_graph_show(1);
+        let Some(did) = self.tab().and_then(|t| t.sel.first().copied()) else { return };
+        let Some(t) = self.tab_mut() else { return };
+        if let Some(d) = diag_mut(t, did) {
+            let find = |d: &Diagram, s: &str| d.nodes.iter().find(|n| n.text.starts_with(s)).map(|n| n.id);
+            if let Some(root) = d.roots().first().copied() {
+                let a = d.add_assistant(root);
+                if let Some(n) = d.node_mut(a) {
+                    n.text = "Asistente\nDirección".into();
+                }
+            }
+            if let Some(id) = find(d, "Carmen") {
+                if let Some(n) = d.node_mut(id) {
+                    n.offset = Some([60.0, 70.0]);
+                }
+            }
+            if let Some(id) = find(d, "Luis") {
+                if let Some(n) = d.node_mut(id) {
+                    n.look = graph::LineLook { dash: graph::LineDash::DashDot, mid: Some(crate::model::ArrowHead::Triangle), color: Some(Rgba::hex(0xFF3B30)), width: Some(2.0), ..Default::default() };
+                    n.paint = Some(Paint::Linear(Gradient::linear(Rgba::hex(0xFF9500), Rgba::hex(0xFF2D55))));
+                }
+            }
+        }
+        t.touch();
     }
 
     /// PRESSCRAFT_TEST=graphedit: Graph's sample mind map with an idea chosen and being typed in
@@ -1729,4 +2091,39 @@ enum Drop {
 fn to_c32(c: Rgba) -> Color32 {
     let [r, g, b, a] = c.to_u8();
     Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// An arrowhead row as Draw's Trazado panel shows it: its name, its picture and a list of Draw's
+/// arrowheads with their pictures («Del diagrama» first). Returns the one picked.
+pub(crate) fn head_combo(ui: &mut egui::Ui, pal: &crate::theme::Pal, key: &str, label: &str, cur: Option<crate::model::ArrowHead>, middle: bool) -> Option<Option<crate::model::ArrowHead>> {
+    use crate::model::{ArrowHead, Marker};
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.add_sized(Vec2::new(44.0, 20.0), egui::Label::new(RichText::new(label).size(12.0)));
+        let (pr, _) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), egui::Sense::hover());
+        if let Some(h) = cur.filter(|h| *h != ArrowHead::None) {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pr));
+            crate::arrowedit::marker_preview(&mut child, &Marker::from_arrow(h), pr.size(), pal.ink);
+        }
+        let none = if middle { "Ninguna" } else { "Del diagrama" };
+        let name = cur.map(|h| h.name()).unwrap_or(none);
+        crate::theme::combo(key).width((ui.available_width() - 4.0).max(70.0)).selected_text(name).show_ui(ui, |ui| {
+            if ui.selectable_label(cur.is_none(), none).clicked() {
+                out = Some(None);
+            }
+            for h in ArrowHead::ALL {
+                if middle && h == ArrowHead::None {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    let pic = if h == ArrowHead::None { ui.allocate_exact_size(Vec2::new(46.0, 18.0), egui::Sense::click()).1 } else { crate::arrowedit::marker_preview(ui, &Marker::from_arrow(h), Vec2::new(46.0, 18.0), pal.ink) };
+                    if ui.selectable_label(cur == Some(h), h.name()).clicked() || pic.clicked() {
+                        out = Some(Some(h));
+                    }
+                });
+            }
+        });
+    });
+    out
 }

@@ -197,7 +197,7 @@ pub fn skia_stroke(s: &StrokeStyle) -> tiny_skia::Stroke {
         dash: None,
     };
     if s.dash.len() >= 2 {
-        let v: Vec<f32> = s.dash.iter().map(|d| (d * s.width).max(0.1) as f32).collect();
+        let v: Vec<f32> = s.dash_spaced().iter().map(|d| (d * s.width).max(0.1) as f32).collect();
         st.dash = tiny_skia::StrokeDash::new(v, 0.0);
     }
     st
@@ -546,6 +546,42 @@ fn render_node_once(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: 
     target.draw_pixmap(x0, y0, layer.as_ref(), &paint, Transform::identity(), clip);
 }
 
+/// Draws with a blend mode of its own (an object's fill or stroke alone): `draw` paints into a
+/// layer over `area` (device pixels; it gets the shift to prepend to its transform and the clip
+/// to use), which is then blended onto the target. Normal draws straight onto the target.
+fn blended(target: &mut Pixmap, blend: crate::model::Blend, area: Rect, clip: Option<&Mask>, draw: impl FnOnce(&mut Pixmap, Affine, Option<&Mask>)) {
+    if blend == crate::model::Blend::Normal {
+        draw(target, Affine::IDENTITY, clip);
+        return;
+    }
+    let area = area.intersect(Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64));
+    if !(area.width() >= 1.0 && area.height() >= 1.0) {
+        return;
+    }
+    let (x0, y0) = (area.x0.floor() as i32, area.y0.floor() as i32);
+    let (w, h) = ((area.x1.ceil() as i32 - x0).max(1) as u32, (area.y1.ceil() as i32 - y0).max(1) as u32);
+    let Some(mut layer) = Pixmap::new(w, h) else { return };
+    draw(&mut layer, Affine::translate((-(x0 as f64), -(y0 as f64))), None);
+    // The target's clip, cut to the layer's place.
+    let cut = clip.and_then(|m| {
+        let mut v = vec![0u8; (w * h) as usize];
+        let tw = m.width() as i32;
+        for yy in 0..h as i32 {
+            for xx in 0..w as i32 {
+                let (sx, sy) = (x0 + xx, y0 + yy);
+                if sx >= 0 && sy >= 0 && sx < tw && sy < m.height() as i32 {
+                    v[(yy * w as i32 + xx) as usize] = m.data()[(sy * tw + sx) as usize];
+                }
+            }
+        }
+        Mask::from_vec(v, tiny_skia::IntSize::from_wh(w, h)?)
+    });
+    if let Some(c) = &cut {
+        layer.apply_mask(c);
+    }
+    target.draw_pixmap(x0, y0, layer.as_ref(), &PixmapPaint { blend_mode: blend.skia(), ..Default::default() }, Transform::identity(), None);
+}
+
 /// Coverage of a layer mask over a target of the given size.
 fn mask_coverage(md: &crate::model::MaskData, w: u32, h: u32, xf: Affine) -> Vec<u8> {
     let mut pm = Pixmap::new(w, h).unwrap();
@@ -570,8 +606,8 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             let Some(path) = to_skia_path(&local) else { return };
             let a = xf * s.xf.a();
             let t = skia_xf(a);
-            if let Some(e) = &n.vfx.extrude {
-                crate::vfx::draw_extrusion(target, &local, e, a, clip);
+            if let Some(e) = n.vfx.extrude.as_ref().filter(|e| !e.front) {
+                crate::vfx::draw_extrusion(target, &local, Some(&s.stroke), e, a, clip);
             }
             if let Geom::Table(tb) = &s.geom {
                 crate::tables::draw(ctx, target, tb, a, clip);
@@ -600,7 +636,9 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 crate::graph::draw(ctx, target, dg, a, clip);
                 return;
             }
-            crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);
+            // Its fill and its stroke each blend their own way when they say so.
+            let dev = a.transform_rect_bbox(crate::strokes::stroke_bounds(&local, &s.stroke).union(bbox)).inflate(2.0, 2.0);
+            blended(target, n.fill_blend, dev, clip, |pm, off, c| crate::paints::fill_path(pm, &path, &local, &s.fill, bbox, off * a, c));
             if !n.children.is_empty() {
                 // Content placed in the frame, clipped to its shape.
                 let mut sub = Pixmap::new(target.width(), target.height()).unwrap();
@@ -614,9 +652,13 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
             if s.stroke.visible() {
                 let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
-                crate::strokes::draw(target, &local, &s.stroke, bbox, a, clip, closed);
+                blended(target, n.stroke_blend, dev, clip, |pm, off, c| crate::strokes::draw(pm, &local, &s.stroke, bbox, off * a, c, closed));
             }
             draw_appearance(target, &n.appearance, &local, bbox, a, clip);
+            // An extrusion in front of the object covers it.
+            if let Some(e) = n.vfx.extrude.as_ref().filter(|e| e.front) {
+                crate::vfx::draw_extrusion(target, &local, Some(&s.stroke), e, a, clip);
+            }
         }
         Kind::Text(tdata) => {
             let fx = xf * tdata.xf.a();

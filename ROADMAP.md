@@ -195,6 +195,29 @@ página es el bastidor.
   mapas y proyección solar.
 - Plataformas: firmar los instaladores (abajo).
 
+## Compatibilidad, color y efectos (hecho el 1 de diciembre de 2026)
+
+- PDF nativo vectorial (src/pdfwrite.rs): trazados, degradados, textos como contornos, imágenes,
+  capas como capas PDF (OCG), opacidad y modos de fusión (también los del relleno y del trazo);
+  lleva dentro el documento editable. Illustrator, Affinity o Inkscape editan sus objetos.
+- Abrir PDF ajenos e Illustrator (.ai) como objetos editables (src/pdfread.rs, src/foreign.rs):
+  capas, trazados, degradados, guiones, opacidad, fusión, máscaras de recorte, imágenes y texto
+  artístico editable. VectorCraft y TraceDraw (dibujos JSON). SVG con fusión y desenfoque.
+- Pendiente: CorelDRAW (.cdr) es un formato cerrado; se avisa de guardarlo como PDF, SVG o AI.
+- Modos de fusión para objeto, grupo, capa, relleno y trazo.
+- Rueda de colores (armonías de Scribus) con vista para daltonismo; a Muestras o como esquemas
+  para Graph y Chart. Estilo muestra la paleta Color con Muestras; Muestras marca relleno y trazo.
+- Trazos: ondas, zigzag, sierra, diamantes, barras, festones y espaciado; 13 tipos de esquina y
+  esquinas elegidas una a una.
+- Extrusión desde el borde del trazo, delante o detrás, base en %, con tiradores; 15 deformaciones
+  (arco, abombar, bandera, ojo de pez, torcer...) con tiradores en el Lienzo.
+- Graph: nodos donde se quiera (su rama y sus líneas los siguen), alineados a otros nodos, puntos
+  de conexión, «Reporte o asesoría» con línea discontinua, puntas, guiones y rellenos de Draw.
+- Chart: símbolos como relleno; guiones y puntas de Draw en las líneas.
+- ⇧ al escalar: trazos, efectos, esquinas y contenido de grupos y máscaras en proporción.
+- Plumilla caligráfica editable en el Lienzo; contenido de marcos elegible con un segundo clic.
+- Pendiente: probar a mano la importación con más PDF reales (fuentes Type 3, mallas).
+
 ## Plataformas
 
 - macOS (Apple Silicon e Intel), Windows (x64 y ARM64) y Linux (amd64 y arm64): compilan en

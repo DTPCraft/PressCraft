@@ -570,6 +570,18 @@ impl App {
         }
         self.look_sel = Some((id, chosen));
         ui.add_space(6.0);
+        // The object's own fill or stroke chosen: the Color palette itself (its Color and Muestras
+        // sections) for it, when it's one colour (or none yet).
+        if !text && matches!(chosen, LookPick::Fill | LookPick::Stroke) {
+            let stroke_pick = chosen == LookPick::Stroke;
+            let uniform = if stroke_pick { matches!(stroke.paint, Paint::Solid(_) | Paint::None) } else { matches!(fill, Paint::Solid(_) | Paint::None) };
+            if uniform {
+                self.color_target = if stroke_pick { crate::app::ColorTarget::Stroke } else { crate::app::ColorTarget::Fill };
+                crate::theme::section_title(ui, &pal, if stroke_pick { "Color del trazado" } else { "Color del relleno" });
+                self.color_sections(ui);
+                ui.add_space(4.0);
+            }
+        }
         match chosen {
             // A fill or stroke added over the object's own: its editor alone.
             LookPick::Extra(k) => {
@@ -635,8 +647,18 @@ impl App {
 
     /// Fill: uniform colour, five kinds of gradient, mesh, pattern or texture.
     pub(crate) fn panel_fill(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
         let (ids, fill) = self.current_fill();
+        let p = self.paint_body(ui, &fill, &ids);
+        if p != fill {
+            self.set_fill(&ids, p);
+        }
+    }
+
+    /// The fill kinds as tiles and the chosen kind's settings: the Fill palette's body, also
+    /// used by Graph's nodes and Chart's series. Returns the paint as edited.
+    pub(crate) fn paint_body(&mut self, ui: &mut egui::Ui, fill: &Paint, ids: &[u64]) -> Paint {
+        let pal = self.pal;
+        let fill = fill.clone();
         let mut p = fill.clone();
         let mut kind = fill_kind(&p);
         ui.horizontal_wrapped(|ui| {
@@ -685,7 +707,7 @@ impl App {
                         *m = m.resized(c, r);
                     }
                 });
-                ui.label(RichText::new("Colores de los nodos (clic en un nodo con la herramienta Malla para elegirlo):").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Colores de los nodos (clic en un nodo con la herramienta Malla para elegirlo):").size(11.0).color(pal.muted));
                 let sel = self.mesh_sel.filter(|(id, _, _)| ids.contains(id)).map(|(_, c, r)| (c, r));
                 egui::Grid::new("mesh-grid").spacing([4.0, 4.0]).show(ui, |ui| {
                     for r in 0..m.rows {
@@ -890,13 +912,11 @@ impl App {
                         }
                     });
                     g.stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                    ui.label(RichText::new("Con Relleno interactivo, arrastra sobre el objeto para colocar el degradado.").size(11.5).color(pal.muted));
+                    ui.label(RichText::new("Con Relleno interactivo, arrastra sobre el objeto para colocar el degradado.").size(11.0).color(pal.muted));
                 }
             }
         }
-        if p != fill {
-            self.set_fill(&ids, p);
-        }
+        p
     }
 
     pub(crate) fn current_stroke(&self) -> (Vec<u64>, StrokeStyle) {
@@ -964,6 +984,28 @@ impl App {
                 }
             });
             ui.end_row();
+            // The line drawn as a pattern (waves, zigzag, saw, diamonds, bars), with pictures.
+            ui.label("Dibujo");
+            crate::theme::combo("outline-pattern").selected_text(st.pattern.name()).show_ui(ui, |ui| {
+                for k in LinePattern::ALL {
+                    ui.horizontal(|ui| {
+                        let pic = crate::widths::pattern_preview(ui, &pal, k, Vec2::new(56.0, 16.0));
+                        if ui.selectable_label(st.pattern == k, k.name()).clicked() || pic.clicked() {
+                            st.pattern = k;
+                        }
+                    });
+                }
+            });
+            ui.end_row();
+            // How far apart the dashes, dots or pattern repeats are.
+            if st.dash.len() >= 2 || st.pattern != LinePattern::None {
+                ui.label("Espaciado");
+                let mut pc = st.spacing * 100.0;
+                if crate::theme::num_field!(ui, &mut pc, 10.0..=1000.0, ui.add(egui::DragValue::new(&mut pc).range(10.0..=1000.0).speed(1.0).max_decimals(0).suffix(" %"))).on_hover_text("La distancia entre puntos, guiones, ondas, diamantes o barras").changed() {
+                    st.spacing = (pc / 100.0).clamp(0.1, 10.0);
+                }
+                ui.end_row();
+            }
         });
         // Right under the style: its dashes, edited (CorelDRAW's line style editor, Illustrator's
         // dashed line) — only for a dashed style.
@@ -1021,7 +1063,7 @@ impl App {
             ui.label(RichText::new("La primera línea es la del trazo (color, grosor y estilo de arriba).").size(11.0).color(pal.muted));
             if !st.lines.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Línea 1 · separación").size(11.5));
+                    ui.label(RichText::new("Línea 1 · separación").size(12.0));
                     crate::theme::num_field!(ui, &mut st.line_gap, 0.0..=200.0, ui.add(egui::DragValue::new(&mut st.line_gap).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
                 });
             }
@@ -1102,19 +1144,27 @@ impl App {
         let ask = self.stroke_more(ui, &mut st, &lib);
         ui.add_space(4.0);
         let mut cal = st.nib.is_some();
-        if ui.checkbox(&mut cal, "Caligrafía (plumilla)").changed() {
-            st.nib = cal.then_some(Nib { angle: 40.0, thin: 0.2 });
-        }
+        ui.horizontal(|ui| {
+            if crate::theme::icon_button(ui, &pal, "feather", 22.0, cal, "Trazo de caligrafía: el grosor cambia con la dirección, como una plumilla").clicked() {
+                cal = !cal;
+                st.nib = cal.then_some(Nib { angle: 40.0, thin: 0.2 });
+            }
+            ui.label(RichText::new("Caligrafía (plumilla)").size(12.0));
+        });
         if let Some(nb) = &mut st.nib {
             ui.horizontal(|ui| {
-                ui.label("Ángulo");
-                crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°")));
-                ui.label("Estirar");
+                crate::icons::paint(ui, "rotate-cw", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
+                ui.add_space(20.0);
+                crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°"))).on_hover_text("Ángulo de la plumilla");
+                ui.add_space(6.0);
+                crate::icons::paint(ui, "pen-line", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
+                ui.add_space(20.0);
                 let mut t = nb.thin * 100.0;
-                if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %"))).changed() {
+                if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %"))).on_hover_text("Estiramiento: lo delgada que es la plumilla").changed() {
                     nb.thin = t / 100.0;
                 }
             });
+            ui.label(RichText::new("En el Lienzo, junto al objeto: el tirador redondo gira la plumilla (⇧ de 15° en 15°) y el cuadrado la estira.").size(11.0).color(pal.muted));
         }
         // Variable width: control points along the line (Illustrator's width tool, CorelDRAW's
         // variable outline), the built-in and the document's profiles.
@@ -1372,6 +1422,11 @@ impl App {
                             e.shade = s / 100.0;
                         }
                     });
+                    // Behind the object or in front of it, and the far face's size.
+                    let w = ui.available_width();
+                    crate::theme::segmented(ui, &pal, &mut e.front, &[(false, "Detrás del objeto"), (true, "Delante del objeto")], w);
+                    crate::theme::pslider(ui, "Tamaño de la base", &mut e.base, 0.0..=200.0, " %", 0, false).on_hover_text("El tamaño de la cara del fondo: menos de 100 % se estrecha hacia un punto");
+                    ui.label(RichText::new("Con la herramienta Extrusión: arrastra el tirador del fondo para la profundidad y el ángulo, y el de su esquina para el tamaño de la base. Con trazo, se extruye el borde exterior del trazo.").size(11.0).color(pal.muted));
                 }
                 }
                 _ => {
@@ -1395,8 +1450,40 @@ impl App {
                     if ui.add_enabled(n.vfx.warps(), egui::Button::new("Quitar")).clicked() {
                         n.vfx.envelope = None;
                         n.vfx.perspective = None;
+                        n.vfx.warp = None;
                     }
                 });
+                // Warps (Illustrator's): a kind, how much it bends and distorts.
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Deformación").size(12.0));
+                    let cur = n.vfx.warp.map(|w| w.kind);
+                    let mut pick = cur;
+                    crate::theme::combo("warp-kind").width((ui.available_width() - 4.0).max(110.0)).selected_text(cur.map(|k| k.name()).unwrap_or("Ninguna")).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut pick, None, "Ninguna");
+                        for k in WarpKind::ALL {
+                            ui.selectable_value(&mut pick, Some(k), k.name());
+                        }
+                    });
+                    if pick != cur {
+                        n.vfx.warp = pick.map(|k| Warp { kind: k, ..n.vfx.warp.unwrap_or_default() });
+                    }
+                });
+                if let Some(wp) = &mut n.vfx.warp {
+                    let mut b = wp.bend * 100.0;
+                    if crate::theme::pslider(ui, "Curvatura", &mut b, -100.0..=100.0, " %", 0, false).changed() {
+                        wp.bend = b / 100.0;
+                    }
+                    let mut h = wp.hdist * 100.0;
+                    if crate::theme::pslider(ui, "Distorsión horizontal", &mut h, -100.0..=100.0, " %", 0, false).changed() {
+                        wp.hdist = h / 100.0;
+                    }
+                    let mut v = wp.vdist * 100.0;
+                    if crate::theme::pslider(ui, "Distorsión vertical", &mut v, -100.0..=100.0, " %", 0, false).changed() {
+                        wp.vdist = v / 100.0;
+                    }
+                    ui.label(RichText::new("Con la herramienta Envoltura: el tirador redondo de arriba curva, los de la derecha y abajo distorsionan.").size(11.0).color(pal.muted));
+                }
                 }
             }
         }
@@ -1430,7 +1517,7 @@ impl App {
                 } else {
                     Some(kinds[0]).filter(|k0| kinds.iter().all(|x| x == k0))
                 };
-                ui.label(RichText::new("Tipo de esquina").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Tipo de esquina").size(11.0).color(pal.muted));
                 if let Some(k) = corner_picker(ui, &pal, shown) {
                     let mut nk = kinds;
                     if each && !chosen_k.is_empty() {
@@ -1449,7 +1536,7 @@ impl App {
                             *rc = if each { Some(radii) } else { None };
                             *r = radii[0];
                         }
-                        ui.label(RichText::new("Cada una").size(11.5).color(pal.muted));
+                        ui.label(RichText::new("Cada una").size(11.0).color(pal.muted));
                     });
                 });
                 if let Some(c) = rc {
@@ -1461,7 +1548,7 @@ impl App {
                                 let name = ["Arriba izq.", "Arriba der.", "Abajo der.", "Abajo izq."][i];
                                 let on = chosen.contains(&i);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(name).size(11.5).color(if on { pal.accent } else { pal.muted }));
+                                    ui.label(RichText::new(name).size(11.0).color(if on { pal.accent } else { pal.muted }));
                                     crate::theme::num_field!(ui, &mut c[i], 0.0..=10000.0, ui.add(egui::DragValue::new(&mut c[i]).range(0.0..=10000.0).speed(0.5).max_decimals(1).suffix(" pt")));
                                 });
                             }
@@ -1531,7 +1618,7 @@ impl App {
             0 => "Sin nodo elegido: los tipos se aplican a todos. ⇧ clic o un recuadro eligen varios.".to_string(),
             1 => "Nodo elegido (⇧ clic o un recuadro eligen más)".to_string(),
             n => format!("{n} nodos elegidos"),
-        }).size(11.5).color(pal.muted));
+        }).size(11.0).color(pal.muted));
         let mut op: Option<NodeOp> = None;
         ui.horizontal_wrapped(|ui| {
             for (o, name, tip) in NodeOp::ALL {

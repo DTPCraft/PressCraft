@@ -166,7 +166,7 @@ impl App {
         let editing = tab.text.as_ref().and_then(|te| tab.doc.get(te.node)).and_then(|n| if let Kind::Text(t) = &n.kind { Some(t.kind) } else { None });
         let text_kind = editing.or_else(|| sel.first().and_then(|n| if let Kind::Text(t) = &n.kind { Some(t.kind) } else { None }));
         if sel.is_empty() && editing.is_none() {
-            ui.label(RichText::new("Elige un objeto en el Lienzo: aquí aparecen su texto, su relleno, su trazado y sus efectos.").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Elige un objeto en el Lienzo: aquí aparecen su texto, su relleno, su trazado y sus efectos.").size(11.0).color(pal.muted));
         }
         // Text: what kind it is, and its options.
         if let Some(k) = text_kind {

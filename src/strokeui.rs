@@ -96,7 +96,7 @@ impl App {
                 if crate::theme::toggle(ui, &pal, &mut on).changed() {
                     st.motif = if on { motifs.first().cloned() } else { None };
                 }
-                ui.add(egui::Label::new(RichText::new("Motivos en vez de la línea").size(11.5)).wrap());
+                ui.add(egui::Label::new(RichText::new("Motivos en vez de la línea").size(12.0)).wrap());
             });
             if let Some(m) = &mut st.motif {
                 let name = if m.name.is_empty() { "Motivo".to_string() } else { m.name.clone() };
@@ -128,13 +128,13 @@ impl App {
                 }
                 ui.horizontal_wrapped(|ui| {
                     crate::theme::toggle(ui, &pal, &mut m.rotate);
-                    ui.label(RichText::new("Gira con la línea").size(11.5));
+                    ui.label(RichText::new("Gira con la línea").size(12.0));
                     ui.add_space(8.0);
                     crate::theme::toggle(ui, &pal, &mut m.keep_line);
-                    ui.label(RichText::new("Línea debajo").size(11.5));
+                    ui.label(RichText::new("Línea debajo").size(12.0));
                     ui.add_space(8.0);
                     crate::theme::toggle(ui, &pal, &mut m.tint);
-                    ui.label(RichText::new("Color del trazado").size(11.5));
+                    ui.label(RichText::new("Color del trazado").size(12.0));
                 });
             }
             if ui.button("Crear motivo con la selección").on_hover_text("Los objetos elegidos se guardan en el documento como motivo para líneas").clicked() {

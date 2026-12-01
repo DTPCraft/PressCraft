@@ -11,7 +11,7 @@
 
 use crate::app::App;
 use crate::model::*;
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Grab {
@@ -169,8 +169,9 @@ impl App {
         let bar_h = 22.0;
         let strip_h = 27.0;
         let total_h = bar_h + 4.0 + strip_h + margin * 2.0;
+        // As wide as the text box; it grows upwards from just above the box (its controls wrap
+        // when the box is narrow), kept on screen.
         let mut pos = Pos2::new(x0 - margin, top - total_h - 4.0);
-        // Kept on screen: inside the frame's top when there's no room above it.
         pos.y = pos.y.max(view.top() + 4.0);
         if pos.y > frame_bottom || x1 < view.left() || x0 > view.right() || top > view.bottom() {
             return;
@@ -199,7 +200,8 @@ impl App {
         if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|h| area_rect.contains(h)) {
             ctx.set_cursor_icon(egui::CursorIcon::Default);
         }
-        egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).constrain(false).show(ctx, |ui| {
+        let anchor = Pos2::new(pos.x, (top - 4.0).max(view.top() + total_h + 4.0));
+        egui::Area::new(id).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor).constrain(false).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(bg)
                 .stroke(Stroke::new(1.0, pal.line))
@@ -208,10 +210,12 @@ impl App {
                 .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(if pal.dark { 90 } else { 40 }) })
                 .show(ui, |ui| {
                     ui.set_width(width);
+                    ui.set_max_width(width);
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                    // The kind of tab, the chosen tab's place and leader.
-                    ui.horizontal(|ui| {
-                        ui.set_height(bar_h);
+                    // The kind of tab, the chosen tab's place and leader (wrapping to fit).
+                    ui.horizontal_wrapped(|ui| {
+                        ui.set_max_width(width);
+                        ui.set_min_height(bar_h);
                         for (kind, tip) in [(TabAlign::Left, "Tabulación izquierda"), (TabAlign::Center, "Tabulación centrada"), (TabAlign::Right, "Tabulación derecha"), (TabAlign::Decimal, "Tabulación decimal")] {
                             // A click chooses the kind; dragged onto the ruler, it drops a new tab
                             // of that kind where it's let go (Pages' and Word's tab buttons).
@@ -255,7 +259,7 @@ impl App {
                                     }
                                 }
                                 let mut leader = tb.leader.clone();
-                                crate::theme::combo(("tab-leader", te.node)).width(96.0).selected_text(leader_name(&leader)).show_ui(ui, |ui| {
+                                crate::theme::combo(("tab-leader", te.node)).width((width * 0.32).clamp(56.0, 96.0)).selected_text(leader_name(&leader)).show_ui(ui, |ui| {
                                     for (l, n) in LEADERS {
                                         ui.selectable_value(&mut leader, l.to_string(), n);
                                     }
@@ -270,8 +274,12 @@ impl App {
                                     snapshot = Some("Quitar tabulación");
                                 }
                             }
+                            // What to do is a floating tip, as everywhere else (not a fixed line
+                            // that made the ruler wider than its box).
                             None => {
-                                ui.label(RichText::new("Arrastra una tabulación a la regla (o haz clic en ella) · fuera de la regla, se quita").size(10.5).color(pal.muted));
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(18.0, 20.0), Sense::hover());
+                                crate::icons::paint(ui, "info", r.shrink(2.0), pal.muted);
+                                resp.on_hover_text("Arrastra una tabulación a la regla (o haz clic en ella) · fuera de la regla, se quita");
                             }
                         }
                     });

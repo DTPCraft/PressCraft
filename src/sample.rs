@@ -117,6 +117,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
         color_mgmt: ColorSettings::default(),
         styles: vec![],
         symbols: vec![],
+        schemes: vec![],
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();

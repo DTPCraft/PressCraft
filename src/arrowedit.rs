@@ -255,7 +255,7 @@ impl App {
                 ui.set_width(240.0);
                 let top = ui.cursor().top();
                 let m = &mut ed.marker;
-                ui.label(RichText::new("Empezar desde").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Empezar desde").size(11.0).color(pal.muted));
                 crate::theme::combo("arrow-from").width(220.0).selected_text(if m.name.is_empty() { "Personalizada".to_string() } else { m.name.clone() }).show_ui(ui, |ui| {
                     for c in arrow_choices(&lib) {
                         ui.horizontal(|ui| {
@@ -281,10 +281,10 @@ impl App {
                 crate::theme::pslider(ui, "Inclinación", &mut m.skew, -70.0..=70.0, "°", 0, false);
                 ui.horizontal(|ui| {
                     crate::theme::toggle(ui, &pal, &mut m.flip);
-                    ui.label(RichText::new("Reflejar").size(11.5));
+                    ui.label(RichText::new("Reflejar").size(12.0));
                     ui.add_space(10.0);
                     crate::theme::toggle(ui, &pal, &mut m.outline);
-                    ui.label(RichText::new("Solo contorno").size(11.5));
+                    ui.label(RichText::new("Solo contorno").size(12.0));
                 });
                 let h = ui.cursor().top() - top;
                 ui.data_mut(|d| d.insert_temp(col_key, h));

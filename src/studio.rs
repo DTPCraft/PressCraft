@@ -71,10 +71,10 @@ pub fn panel_name(id: u8) -> (&'static str, &'static str) {
 pub fn cards(p: Persona) -> [Vec<u8>; 3] {
     match p {
         Persona::Layout => [vec![P_COLOR, P_STROKE], vec![P_LAYERS, P_STYLES, P_EFFECTS, P_GLYPHS], vec![P_CHARACTER, P_PARAGRAPH, P_TRANSFORM, P_ALIGN, P_WRAP, P_PREFLIGHT, P_HISTORY]],
-        Persona::Pixel => [vec![P_COLOR, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
+        Persona::Pixel => [vec![P_COLOR, P_STROKE, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
         Persona::Vector => [vec![P_COLOR, P_STROKE, P_GRADIENT], vec![P_LAYERS, P_EFFECTS, P_GLYPHS], vec![P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_NAVIGATOR, P_HISTORY]],
         Persona::Trace => [vec![P_COLOR], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
-        Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack => [vec![P_COLOR], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
+        Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack => [vec![P_COLOR, P_STROKE], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
         Persona::Stitch => [vec![P_COLOR], vec![P_LAYERS, P_CHARACTER], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
     }
 }
@@ -160,7 +160,8 @@ impl App {
         match id {
             P_COLOR => self.panel_color(ui),
             P_SWATCHES => self.panel_swatches(ui),
-            P_STROKE => self.panel_stroke(ui),
+            // Draw's Trazado everywhere: its dash styles and arrowheads as Draw shows them.
+            P_STROKE => self.panel_outline(ui),
             P_BRUSHES => self.panel_brushes(ui),
             P_HISTOGRAM => self.panel_histogram(ui),
             P_GRADIENT => self.panel_gradient(ui),
@@ -188,12 +189,36 @@ impl App {
     }
 
     /// The colour being edited: fill or stroke (Layout, Vector) or main (Pixel).
-    fn edit_color(&self) -> Rgba {
+    pub(crate) fn edit_color(&self) -> Rgba {
         if self.persona == Persona::Pixel {
             return self.fg;
         }
-        let p = if self.color_target == ColorTarget::Fill { &self.fill } else { &self.stroke.paint };
+        // The chosen object's own colour, when its fill (or stroke) is one uniform colour.
+        let fill = self.color_target == ColorTarget::Fill;
+        if let Some((f, s)) = self.selection_uniform_colors() {
+            if let Some(c) = if fill { f } else { s } {
+                return c;
+            }
+        }
+        let p = if fill { &self.fill } else { &self.stroke.paint };
         p.main_color().unwrap_or(Rgba::BLACK)
+    }
+
+    /// The first chosen object's uniform fill and stroke colours (a text's: its letters').
+    pub(crate) fn selection_uniform_colors(&self) -> Option<(Option<Rgba>, Option<Rgba>)> {
+        let tab = self.tab()?;
+        let n = tab.first_selected()?;
+        let solid = |p: &Paint| if let Paint::Solid(c) = p { Some(*c) } else { None };
+        match &n.kind {
+            Kind::Shape(s) => Some((solid(&s.fill), if s.stroke.visible() { solid(&s.stroke.paint) } else { None })),
+            Kind::Text(t) => {
+                let over = n.appearance.iter().find_map(|a| if let Appearance::Fill(p) = a { solid(p) } else { None });
+                let ink = tab.doc.story(t.story).and_then(|s| s.paras.first()).and_then(|p| p.runs.first()).map(|r| r.fmt.color);
+                let line = n.appearance.iter().find_map(|a| if let Appearance::Stroke(st) = a { if st.visible() { solid(&st.paint) } else { None } } else { None });
+                Some((over.or(ink), line))
+            }
+            _ => None,
+        }
     }
 
     pub fn set_edit_color(&mut self, c: Rgba) {
@@ -283,9 +308,13 @@ impl App {
         ui.horizontal(|ui| {
             if self.persona == Persona::Pixel {
                 self.fg_bg_chips(ui);
-                ui.label(RichText::new("Principal / secundario").size(11.5).color(pal.muted));
+                ui.label(RichText::new("Principal / secundario").size(11.0).color(pal.muted));
             } else {
                 self.paint_chips(ui, 22.0);
+                if crate::theme::icon_button(ui, &pal, "palette", 22.0, false, "Rueda de colores: armonías del color").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.open_harmony(&ctx);
+                }
                 let mut t = self.color_target;
                 crate::theme::segmented(ui, &pal, &mut t, &[(ColorTarget::Fill, "Relleno"), (ColorTarget::Stroke, "Trazo")], 150.0);
                 self.color_target = t;
@@ -300,8 +329,14 @@ impl App {
                 }
             }
         });
-        // Two sections, as one palette: Color (the wheel, the sliders, the colour and its Hex,
-        // which «+» keeps in Muestras) and Muestras (the document's swatches).
+        self.color_sections(ui);
+    }
+
+    /// The Color palette's two sections, as one: Color (the wheel, the sliders, the colour and
+    /// its Hex, which «+» keeps in Muestras) and Muestras (the document's swatches), for the fill
+    /// or the stroke as `color_target` says. Estilo shows them too.
+    pub(crate) fn color_sections(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
         let c = self.edit_color();
         let mut picked: Option<Rgba> = None;
         crate::theme::fold_section(ui, &pal, "color-sec-color", "Color", true, |ui| {
@@ -347,7 +382,7 @@ impl App {
             crate::theme::paint_chip(ui.painter(), cr, &Paint::Solid(c), 4.0);
             crate::dropstyle::source(&cresp, crate::dropstyle::StyleDrop::Color(c));
             cresp.on_hover_text(crate::keys::os("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo"));
-            ui.label(RichText::new("Hex").size(11.5).color(pal.muted));
+            ui.label(RichText::new("Hex").size(11.0).color(pal.muted));
             let hex_key = egui::Id::new(("color-hex", key));
             let mut s = ui.data(|d| d.get_temp::<String>(hex_key)).unwrap_or_else(|| c.to_hex());
             let w = (ui.available_width() - 34.0).clamp(48.0, 76.0);
@@ -404,6 +439,58 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The chosen objects' colours as fills (fills, letters) and as strokes, apart.
+    pub(crate) fn colors_in_selection_split(&self) -> (Vec<Rgba>, Vec<Rgba>) {
+        let Some(tab) = self.tab() else { return (vec![], vec![]) };
+        let (mut fills, mut strokes): (Vec<Rgba>, Vec<Rgba>) = (vec![], vec![]);
+        fn paint(p: &Paint, out: &mut Vec<Rgba>) {
+            match p {
+                Paint::None => {}
+                Paint::Mesh(m) => out.extend(m.colors.iter().copied()),
+                p => {
+                    if let Some(g) = p.gradient() {
+                        out.extend(g.stops.iter().map(|s| s.1));
+                    } else if let Some(c) = p.main_color() {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        for n in tab.selected() {
+            n.walk(&mut |n| {
+                match &n.kind {
+                    Kind::Shape(s) => {
+                        paint(&s.fill, &mut fills);
+                        if s.stroke.visible() {
+                            paint(&s.stroke.paint, &mut strokes);
+                        }
+                    }
+                    Kind::Text(t) => {
+                        paint(&t.fill, &mut fills);
+                        if t.stroke.visible() {
+                            paint(&t.stroke.paint, &mut strokes);
+                        }
+                        if let Some(st) = tab.doc.story(t.story) {
+                            for p in &st.paras {
+                                for r in &p.runs {
+                                    fills.push(r.fmt.color);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                for a in &n.appearance {
+                    match a {
+                        Appearance::Fill(p) => paint(p, &mut fills),
+                        Appearance::Stroke(st) => paint(&st.paint, &mut strokes),
+                    }
+                }
+            });
+        }
+        (fills, strokes)
     }
 
     /// Every colour the chosen objects use: fills, strokes, gradients' colours, mesh nodes,
@@ -476,12 +563,20 @@ impl App {
         let cmyk_doc = tab.doc.color_mode == ColorMode::Cmyk;
         let used = self.colors_in_selection();
         let is_used = |c: Rgba| c.a > 0.0 && used.iter().any(|u| (u.r - c.r).abs() < 0.003 && (u.g - c.g).abs() < 0.003 && (u.b - c.b).abs() < 0.003);
+        // Which of them are fills and which strokes of the chosen objects.
+        let (fills, strokes) = self.colors_in_selection_split();
+        let same = |list: &Vec<Rgba>, c: Rgba| c.a > 0.0 && list.iter().any(|u| (u.r - c.r).abs() < 0.003 && (u.g - c.g).abs() < 0.003 && (u.b - c.b).abs() < 0.003);
         let used_count = swatches.iter().filter(|s| is_used(s.color)).count();
         if used_count > 0 {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                used_mark(ui.painter(), r.center(), &pal);
-                ui.label(RichText::new(if used_count == 1 { "1 muestra en la selección".to_string() } else { format!("{used_count} muestras en la selección") }).size(11.0).color(pal.muted));
+                fill_mark(ui.painter(), r.center(), &pal);
+                ui.label(RichText::new("relleno").size(11.0).color(pal.muted));
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                stroke_mark(ui.painter(), r.center(), &pal);
+                ui.label(RichText::new("trazo").size(11.0).color(pal.muted));
+                ui.label(RichText::new(if used_count == 1 { "· 1 en la selección".to_string() } else { format!("· {used_count} en la selección") }).size(11.0).color(pal.muted));
             });
         }
         let draft_id = egui::Id::new((SWATCH_DRAFT, key));
@@ -508,8 +603,12 @@ impl App {
                         spot_mark(ui.painter(), r);
                     }
                     let in_sel = is_used(s.color);
-                    if in_sel {
-                        used_mark(ui.painter(), r.right_bottom() - Vec2::new(3.0, 3.0), &pal);
+                    let (as_fill, as_stroke) = (same(&fills, s.color), same(&strokes, s.color));
+                    if as_fill {
+                        fill_mark(ui.painter(), r.right_bottom() - Vec2::new(3.0, 3.0), &pal);
+                    }
+                    if as_stroke {
+                        stroke_mark(ui.painter(), r.left_bottom() + Vec2::new(3.0, -3.0), &pal);
                     }
                     if draft.open && draft.edit == Some(idx) {
                         ui.painter().rect_stroke(r.expand(2.0), 6.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
@@ -521,7 +620,13 @@ impl App {
                         format!("#{}", s.color.to_hex())
                     };
                     let tip = if s.spot { format!("{} — tinta plana · {values}", s.name) } else { format!("{} — {values}", s.name) };
-                    let tip = if in_sel { format!("{tip} · en la selección") } else { tip };
+                    let tip = match (as_fill, as_stroke) {
+                        (true, true) => format!("{tip} · relleno y trazo de la selección"),
+                        (true, false) => format!("{tip} · relleno de la selección"),
+                        (false, true) => format!("{tip} · trazo de la selección"),
+                        _ if in_sel => format!("{tip} · en la selección"),
+                        _ => tip,
+                    };
                     let resp = resp.on_hover_text(tip);
                     if resp.double_clicked() {
                         draft = SwatchDraft::of(idx, s);
@@ -586,7 +691,7 @@ impl App {
                         } else {
                             format!("#{}", c.to_hex())
                         };
-                        ui.label(RichText::new(shown).size(11.5).color(pal.muted));
+                        ui.label(RichText::new(shown).size(11.0).color(pal.muted));
                     });
                     ui.end_row();
                     ui.label(RichText::new("Tipo").size(12.0).color(pal.muted));
@@ -666,70 +771,6 @@ impl App {
             });
         }
         pick
-    }
-
-    fn panel_stroke(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        // The selected shape's stroke, or the default for new shapes.
-        let sel_stroke = self.tab().and_then(|t| t.first_selected()).and_then(|n| match &n.kind {
-            Kind::Shape(s) => Some(s.stroke.clone()),
-            Kind::Text(t) => Some(t.stroke.clone()),
-            _ => None,
-        });
-        let mut st = sel_stroke.clone().unwrap_or_else(|| self.stroke.clone());
-        let before = st.clone();
-        ui.horizontal(|ui| {
-            ui.label("Grosor");
-            crate::theme::num_field!(ui, &mut st.width, 0.0..=500.0, ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).suffix(" pt")));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Extremo");
-            crate::theme::segmented(ui, &pal, &mut st.cap, &[(Cap::Butt, "Plano"), (Cap::Round, "Redondo"), (Cap::Square, "Cuadrado")], 200.0);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Unión");
-            crate::theme::segmented(ui, &pal, &mut st.join, &[(Join::Miter, "Inglete"), (Join::Round, "Redonda"), (Join::Bevel, "Bisel")], 200.0);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Límite de inglete");
-            crate::theme::num_field!(ui, &mut st.miter, 1.0..=50.0, ui.add(egui::DragValue::new(&mut st.miter).range(1.0..=50.0)));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Discontinua");
-            for (label, d) in [("—", vec![]), ("- -", vec![3.0, 2.0]), ("· ·", vec![0.1, 2.0]), ("— ·", vec![5.0, 2.0, 0.1, 2.0])] {
-                if ui.selectable_label(st.dash == d, label).clicked() {
-                    st.dash = d;
-                    if st.dash.len() == 2 && st.dash[0] < 0.5 {
-                        st.cap = Cap::Round;
-                    }
-                }
-            }
-        });
-        if st != before {
-            if sel_stroke.is_some() {
-                let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
-                let s2 = st.clone();
-                self.live_edit("Trazo", |t| {
-                    for id in &ids {
-                        if let Some(n) = t.doc.get_mut(*id) {
-                            match &mut n.kind {
-                                Kind::Shape(s) => {
-                                    let paint = s.stroke.paint.clone();
-                                    s.stroke = StrokeStyle { paint, ..s2.clone() };
-                                }
-                                Kind::Text(tx) => {
-                                    let paint = tx.stroke.paint.clone();
-                                    tx.stroke = StrokeStyle { paint, ..s2.clone() };
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                });
-            }
-            let paint = self.stroke.paint.clone();
-            self.stroke = StrokeStyle { paint, ..st };
-        }
     }
 
     fn panel_gradient(&mut self, ui: &mut egui::Ui) {
@@ -952,7 +993,7 @@ impl App {
         // palette, however long they are.
         let item = |ui: &mut egui::Ui, name: &str, value: String| {
             ui.label(RichText::new(name).size(11.0).color(pal.muted));
-            ui.add(egui::Label::new(RichText::new(value).size(12.5).color(pal.ink)).wrap());
+            ui.add(egui::Label::new(RichText::new(value).size(12.0).color(pal.ink)).wrap());
             ui.add_space(3.0);
         };
         if let Some((pg, p)) = self.cursor_pt {
@@ -1085,7 +1126,7 @@ pub fn hsv_picker(ui: &mut egui::Ui, pal: &Pal, c: Rgba) -> Option<Rgba> {
 
 /// A small muted note; it wraps at the room left (beside a control too), never past its card.
 pub fn small_label(ui: &mut egui::Ui, pal: &Pal, s: &str) {
-    ui.add(egui::Label::new(RichText::new(s).size(11.5).color(pal.muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(s).size(11.0).color(pal.muted)).wrap());
 }
 
 pub fn section(ui: &mut egui::Ui, pal: &Pal, s: &str) {
@@ -1121,7 +1162,15 @@ fn spot_mark(p: &egui::Painter, r: Rect) {
 }
 
 /// The mark on a swatch the chosen objects use: a small dot in the accent colour, ringed white.
-pub(crate) fn used_mark(p: &egui::Painter, at: egui::Pos2, pal: &crate::theme::Pal) {
-    p.circle_filled(at, 4.2, egui::Color32::WHITE);
-    p.circle_filled(at, 3.0, pal.accent);
+/// A swatch used as a fill of the chosen objects: a small filled square.
+pub(crate) fn fill_mark(p: &egui::Painter, at: egui::Pos2, pal: &crate::theme::Pal) {
+    let r = egui::Rect::from_center_size(at, Vec2::splat(7.0));
+    p.rect_filled(r.expand(1.2), 2.0, egui::Color32::WHITE);
+    p.rect_filled(r, 1.5, pal.accent);
+}
+
+/// A swatch used as a stroke of the chosen objects: a small ring.
+pub(crate) fn stroke_mark(p: &egui::Painter, at: egui::Pos2, pal: &crate::theme::Pal) {
+    p.circle_filled(at, 4.6, egui::Color32::WHITE);
+    p.circle_stroke(at, 3.0, egui::Stroke::new(1.8, pal.accent));
 }

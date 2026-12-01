@@ -481,10 +481,17 @@ pub enum CornerKind {
     Bevel,
     Inset,
     Fancy,
+    Stepped,
+    DoubleBevel,
+    VNotch,
+    Wave,
+    RoundInset,
+    Spike,
+    Petal,
 }
 
 impl CornerKind {
-    pub const ALL: [CornerKind; 6] = [CornerKind::None, CornerKind::Rounded, CornerKind::Scallop, CornerKind::Bevel, CornerKind::Inset, CornerKind::Fancy];
+    pub const ALL: [CornerKind; 13] = [CornerKind::None, CornerKind::Rounded, CornerKind::Scallop, CornerKind::Bevel, CornerKind::Inset, CornerKind::Fancy, CornerKind::Stepped, CornerKind::DoubleBevel, CornerKind::VNotch, CornerKind::Wave, CornerKind::RoundInset, CornerKind::Spike, CornerKind::Petal];
     pub fn name(self) -> &'static str {
         match self {
             CornerKind::None => "Ninguna",
@@ -493,6 +500,13 @@ impl CornerKind {
             CornerKind::Bevel => "Biselada",
             CornerKind::Inset => "Inserción",
             CornerKind::Fancy => "Elegante",
+            CornerKind::Stepped => "Escalonada",
+            CornerKind::DoubleBevel => "Doble bisel",
+            CornerKind::VNotch => "Muesca en V",
+            CornerKind::Wave => "Ondulada",
+            CornerKind::RoundInset => "Inserción redondeada",
+            CornerKind::Spike => "Punta",
+            CornerKind::Petal => "Pétalo",
         }
     }
 }
@@ -540,6 +554,44 @@ pub fn cornered_rect(r: kurbo::Rect, radii: [f64; 4], kinds: [CornerKind; 4]) ->
                 let m = *p + (*u + *v) * rad * 0.5;
                 b.quad_to(a + *v * rad * 0.5, m);
                 b.quad_to(z + *u * rad * 0.5, z);
+            }
+            // The rest in the corner's own frame: `x` along the side coming in (from the corner),
+            // `y` along the side going out; inside the shape both are positive.
+            _ => {
+                let at = |x: f64, y: f64| *p + *u * (x * rad) + *v * (y * rad);
+                match k {
+                    CornerKind::Stepped => {
+                        b.line_to(at(1.0, 0.5));
+                        b.line_to(at(0.5, 0.5));
+                        b.line_to(at(0.5, 1.0));
+                        b.line_to(z);
+                    }
+                    CornerKind::DoubleBevel => {
+                        b.line_to(at(0.293, 0.293));
+                        b.line_to(z);
+                    }
+                    CornerKind::VNotch => {
+                        b.line_to(at(0.8, 0.8));
+                        b.line_to(z);
+                    }
+                    CornerKind::Wave => {
+                        b.quad_to(at(0.5, 0.0), at(0.5, 0.5));
+                        b.quad_to(at(0.5, 1.0), z);
+                    }
+                    CornerKind::RoundInset => {
+                        b.line_to(at(1.0, 0.45));
+                        b.curve_to(at(1.0, 0.45 + 0.55 * K), at(0.45 + 0.55 * K, 1.0), at(0.45, 1.0));
+                        b.line_to(z);
+                    }
+                    CornerKind::Spike => {
+                        b.line_to(at(-0.3, -0.3));
+                        b.line_to(z);
+                    }
+                    _ => {
+                        // Petal: a bulge out past the corner.
+                        b.curve_to(at(0.15, -0.35), at(-0.35, 0.15), z);
+                    }
+                }
             }
         }
     }
@@ -770,11 +822,144 @@ pub struct Extrude {
     pub color: Rgba,
     /// How much darker the faces turned away from the light get (0..1).
     pub shade: f32,
+    /// In front of the object (the object its far face) instead of behind it.
+    #[serde(default)]
+    pub front: bool,
+    /// The far face's size, % of the object's (100: the same; less: it narrows to a point).
+    #[serde(default = "full_base")]
+    pub base: f64,
+}
+
+fn full_base() -> f64 {
+    100.0
 }
 
 impl Default for Extrude {
     fn default() -> Self {
-        Extrude { depth: 24.0, angle: 45.0, color: Rgba::hex(0x3B2A7A), shade: 0.45 }
+        Extrude { depth: 24.0, angle: 45.0, color: Rgba::hex(0x3B2A7A), shade: 0.45, front: false, base: 100.0 }
+    }
+}
+
+/// How a warp bends an object (Illustrator's Warp effects).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WarpKind {
+    #[default]
+    Arc,
+    ArcLower,
+    ArcUpper,
+    Arch,
+    Bulge,
+    ShellLower,
+    ShellUpper,
+    Flag,
+    Wave,
+    Fish,
+    Rise,
+    Fisheye,
+    Inflate,
+    Squeeze,
+    Twist,
+}
+
+impl WarpKind {
+    pub const ALL: [WarpKind; 15] = [WarpKind::Arc, WarpKind::ArcLower, WarpKind::ArcUpper, WarpKind::Arch, WarpKind::Bulge, WarpKind::ShellLower, WarpKind::ShellUpper, WarpKind::Flag, WarpKind::Wave, WarpKind::Fish, WarpKind::Rise, WarpKind::Fisheye, WarpKind::Inflate, WarpKind::Squeeze, WarpKind::Twist];
+    pub fn name(self) -> &'static str {
+        match self {
+            WarpKind::Arc => "Arco",
+            WarpKind::ArcLower => "Arco inferior",
+            WarpKind::ArcUpper => "Arco superior",
+            WarpKind::Arch => "Arco de puente",
+            WarpKind::Bulge => "Abombar",
+            WarpKind::ShellLower => "Concha inferior",
+            WarpKind::ShellUpper => "Concha superior",
+            WarpKind::Flag => "Bandera",
+            WarpKind::Wave => "Onda",
+            WarpKind::Fish => "Pez",
+            WarpKind::Rise => "Ascender",
+            WarpKind::Fisheye => "Ojo de pez",
+            WarpKind::Inflate => "Inflar",
+            WarpKind::Squeeze => "Comprimir",
+            WarpKind::Twist => "Torcer",
+        }
+    }
+}
+
+/// A warp: its kind, how much it bends (-1..1) and how much it distorts across and down
+/// (-1..1, a perspective of its own).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Warp {
+    pub kind: WarpKind,
+    pub bend: f64,
+    pub hdist: f64,
+    pub vdist: f64,
+}
+
+impl Default for Warp {
+    fn default() -> Self {
+        Warp { kind: WarpKind::Arc, bend: 0.5, hdist: 0.0, vdist: 0.0 }
+    }
+}
+
+impl Warp {
+    /// Where (u, v) of the box (0..1) goes.
+    pub fn map(&self, u: f64, v: f64) -> (f64, f64) {
+        use std::f64::consts::PI;
+        let b = self.bend.clamp(-1.0, 1.0);
+        let (cu, cv) = (u - 0.5, v - 0.5);
+        let arch = 1.0 - 4.0 * cu * cu;
+        let (mut x, mut y) = match self.kind {
+            WarpKind::Arc => {
+                if b.abs() < 1e-4 {
+                    (u, v)
+                } else {
+                    // Wrapped round a circle: the box's middle row becomes an arc as long as it was
+                    // (worked out in widths, the box taken as half as tall as wide).
+                    let hf = 0.5;
+                    let (vv, up) = if b > 0.0 { (v, true) } else { (1.0 - v, false) };
+                    let rad = 1.0 / (b.abs() * PI * 0.9);
+                    let y = (vv - 0.5) * hf;
+                    let r = (rad - y).max(1e-6);
+                    let th = cu / rad;
+                    let (xx, yy) = (0.5 + r * th.sin(), 0.5 + (rad - r * th.cos()) / hf);
+                    (xx, if up { yy } else { 1.0 - yy })
+                }
+            }
+            WarpKind::ArcLower => (u, v + b * 0.35 * arch * v),
+            WarpKind::ArcUpper => (u, v - b * 0.35 * arch * (1.0 - v)),
+            WarpKind::Arch => (u, v - b * 0.35 * arch),
+            WarpKind::Bulge => (u, v + b * 0.35 * arch * (2.0 * v - 1.0)),
+            WarpKind::ShellLower => (0.5 + cu * (1.0 - b * 0.25 * (1.0 - v)), v + b * 0.4 * arch * v * v),
+            WarpKind::ShellUpper => (0.5 + cu * (1.0 - b * 0.25 * v), v - b * 0.4 * arch * (1.0 - v) * (1.0 - v)),
+            WarpKind::Flag => (u, v + b * 0.14 * (2.0 * PI * u).sin()),
+            WarpKind::Wave => (u, v + b * 0.12 * (2.0 * PI * u).sin() * (1.0 - 2.0 * cv.abs() * 0.6)),
+            WarpKind::Fish => {
+                let f = 1.0 + b * 0.9 * (PI * u).sin() * (1.0 - u) - b * 0.35 * u;
+                (u, 0.5 + cv * f)
+            }
+            WarpKind::Rise => (u, v - b * 0.45 * (u * u - u * 0.5)),
+            WarpKind::Fisheye => {
+                let r = ((cu * cu + cv * cv).sqrt() / 0.7071).min(1.0);
+                let f = 1.0 + b * 0.6 * (1.0 - r * r);
+                (0.5 + cu * f, 0.5 + cv * f)
+            }
+            WarpKind::Inflate => (0.5 + cu * (1.0 + b * 0.5 * (1.0 - 4.0 * cv * cv)), 0.5 + cv * (1.0 + b * 0.5 * arch)),
+            WarpKind::Squeeze => (0.5 + cu * (1.0 - b * 0.5 * (1.0 - 4.0 * cv * cv)), 0.5 + cv * (1.0 + b * 0.3 * arch)),
+            WarpKind::Twist => {
+                let r = ((cu * cu + cv * cv).sqrt() / 0.7071).min(1.0);
+                let th = b * PI * 0.6 * (1.0 - r);
+                let (s, c) = th.sin_cos();
+                (0.5 + cu * c - cv * s, 0.5 + cu * s + cv * c)
+            }
+        };
+        // Its own distortion: one side larger than the other, across and down.
+        if self.hdist.abs() > 1e-6 {
+            y = 0.5 + (y - 0.5) * (1.0 + self.hdist.clamp(-1.0, 1.0) * (x - 0.5) * 1.2);
+        }
+        if self.vdist.abs() > 1e-6 {
+            x = 0.5 + (x - 0.5) * (1.0 + self.vdist.clamp(-1.0, 1.0) * (y - 0.5) * 1.2);
+        }
+        (x, y)
     }
 }
 
@@ -791,6 +976,8 @@ pub struct VectorFx {
     pub envelope: Option<[[f64; 2]; 8]>,
     /// Perspective: where the box's corners go, in box units (TL, TR, BR, BL).
     pub perspective: Option<[[f64; 2]; 4]>,
+    /// A warp (arc, bulge, flag, fisheye, twist...), before the envelope and the perspective.
+    pub warp: Option<Warp>,
 }
 
 impl VectorFx {
@@ -798,11 +985,15 @@ impl VectorFx {
         self.fade.is_some() || self.extrude.is_some() || self.warps()
     }
     pub fn warps(&self) -> bool {
-        self.envelope.is_some() || self.perspective.is_some()
+        self.envelope.is_some() || self.perspective.is_some() || self.warp.is_some()
     }
-    /// Where (u, v) of the box (0..1) goes after the envelope and the perspective, in box units.
+    /// Where (u, v) of the box (0..1) goes after the warp, the envelope and the perspective, in
+    /// box units.
     pub fn warp_uv(&self, u: f64, v: f64) -> (f64, f64) {
-        let (mut x, mut y) = (u, v);
+        let (mut x, mut y) = match &self.warp {
+            Some(w) => w.map(u, v),
+            None => (u, v),
+        };
         if let Some(e) = &self.envelope {
             let p = |i: usize| Point::new(e[i][0], e[i][1]);
             // Quadratic sides through their midpoints, blended as a Coons patch.
@@ -844,11 +1035,34 @@ impl VectorFx {
             let (u, v) = self.warp_uv((p.x - b.x0) / b.width(), (p.y - b.y0) / b.height());
             Point::new(b.x0 + u * b.width(), b.y0 + v * b.height())
         };
+        // Straight stretches are cut into short ones first, so they bend too (a rectangle's
+        // sides follow an arc, a flag's wave...).
+        let step = (b.width().max(b.height()) / 64.0).max(tol * 4.0);
         let mut out = BezPath::new();
+        let (mut start, mut last) = (Point::ZERO, Point::ZERO);
+        let mut along = |out: &mut BezPath, from: Point, to: Point| {
+            let n = ((from.distance(to) / step).ceil() as usize).clamp(1, 256);
+            for i in 1..=n {
+                out.line_to(map(from.lerp(to, i as f64 / n as f64)));
+            }
+        };
         kurbo::flatten(path.elements().iter().copied(), tol, |el| match el {
-            PathEl::MoveTo(p) => out.move_to(map(p)),
-            PathEl::LineTo(p) => out.line_to(map(p)),
-            PathEl::ClosePath => out.close_path(),
+            PathEl::MoveTo(p) => {
+                out.move_to(map(p));
+                start = p;
+                last = p;
+            }
+            PathEl::LineTo(p) => {
+                along(&mut out, last, p);
+                last = p;
+            }
+            PathEl::ClosePath => {
+                if last.distance(start) > 1e-9 {
+                    along(&mut out, last, start);
+                }
+                out.close_path();
+                last = start;
+            }
             _ => {}
         });
         out
@@ -949,6 +1163,74 @@ pub struct CellObject {
     pub row: usize,
     pub col: usize,
     pub content: CellContent,
+    #[serde(default)]
+    pub fit: CellFit,
+    /// Its size over the fit (1: as fitted).
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// Turned (degrees) and slanted (degrees), flipped across and down.
+    #[serde(default)]
+    pub rotate: f64,
+    #[serde(default)]
+    pub skew: f64,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    /// Moved from the cell's middle (points).
+    #[serde(default)]
+    pub dx: f64,
+    #[serde(default)]
+    pub dy: f64,
+    /// The mask: the share of its own box hidden at the left, top, right and bottom.
+    #[serde(default)]
+    pub crop: [f64; 4],
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// How a cell's content is fitted in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CellFit {
+    /// Whole, inside the cell.
+    #[default]
+    Fit,
+    /// Covering the cell (cut at its edges).
+    Fill,
+    /// At its own size.
+    Original,
+}
+
+impl CellObject {
+    pub fn new(row: usize, col: usize, content: CellContent) -> CellObject {
+        CellObject { row, col, content, fit: CellFit::Fit, scale: 1.0, rotate: 0.0, skew: 0.0, flip_h: false, flip_v: false, dx: 0.0, dy: 0.0, crop: [0.0; 4] }
+    }
+    /// Where the content goes in the cell's inner box: the map from its own units (an image's
+    /// pixels, a graphic's page units, whose box is `own`) to the table's, and the part of its
+    /// own box that shows (its mask).
+    pub fn placement(&self, own: Rect, inner: Rect, pixels: bool) -> (kurbo::Affine, Rect) {
+        let (w, h) = (own.width().max(1e-9), own.height().max(1e-9));
+        let k0 = match self.fit {
+            CellFit::Fit => (inner.width() / w).min(inner.height() / h),
+            CellFit::Fill => (inner.width() / w).max(inner.height() / h),
+            CellFit::Original => {
+                if pixels {
+                    0.24
+                } else {
+                    1.0
+                }
+            }
+        };
+        let k = k0 * self.scale.clamp(0.01, 100.0);
+        let c = inner.center() + kurbo::Vec2::new(self.dx, self.dy);
+        let flip = kurbo::Affine::scale_non_uniform(if self.flip_h { -1.0 } else { 1.0 }, if self.flip_v { -1.0 } else { 1.0 });
+        let skew = kurbo::Affine::new([1.0, 0.0, self.skew.clamp(-80.0, 80.0).to_radians().tan(), 1.0, 0.0, 0.0]);
+        let m = kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(self.rotate.to_radians()) * skew * kurbo::Affine::scale(k) * flip * kurbo::Affine::translate(-own.center().to_vec2());
+        let [l, t, r, b] = self.crop.map(|v| v.clamp(0.0, 0.49));
+        (m, Rect::new(own.x0 + w * l, own.y0 + h * t, own.x1 - w * r, own.y1 - h * b))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1079,7 +1361,7 @@ impl TableData {
     pub fn set_object(&mut self, r: usize, c: usize, content: Option<CellContent>) {
         self.objects.retain(|o| !(o.row == r && o.col == c));
         if let Some(content) = content {
-            self.objects.push(CellObject { row: r, col: c, content });
+            self.objects.push(CellObject::new(r, c, content));
         }
     }
     /// What a cell shows: its text, or what its formula computes.

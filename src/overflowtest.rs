@@ -185,6 +185,99 @@ impl App {
 impl App {
     /// PRESSCRAFT_TEST=cornerlines: Draw's page with a rectangle of each corner kind, and two
     /// outlines of three lines (a closed one, chosen, with its width handle; an open one).
+    /// PRESSCRAFT_TEST=fxwarp: extrusions (behind, in front, a narrowing base, from a thick
+    /// stroke) and every warp on a rectangle with stripes.
+    pub(crate) fn test_fx_warp(&mut self) {
+        use crate::model::*;
+        self.set_persona(Persona::Vector);
+        let doc = crate::sample::new_document(&crate::sample::NewDoc {
+            title: "Extrusión y deformaciones".into(),
+            kind: DocKind::Vector,
+            w: 842.0,
+            h: 595.0,
+            pages: 1,
+            facing: false,
+            margins: 36.0,
+            columns: 1,
+            gutter: 12.0,
+            bleed: 0.0,
+            dpi: 300.0,
+            unit: Unit::Mm,
+            color: ColorMode::Rgb,
+            profile: None,
+            transparent: false,
+        });
+        let mut tab = crate::app::DocTab::new(doc, None);
+        let fills = [0xFF9500u32, 0x34C759, 0x007AFF, 0xFF2D55];
+        for i in 0..4 {
+            let id = tab.doc.new_id();
+            let mut n = Node::new(id, "Extruido", Kind::Shape(ShapeData { geom: Geom::Rect { w: 90.0, h: 70.0, r: 12.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::hex(fills[i])), stroke: if i == 3 { StrokeStyle::solid(Rgba::hex(0x1D1D1F), 10.0) } else { StrokeStyle::default() }, xf: Xf::translate(40.0 + i as f64 * 200.0, 50.0), frame: false }));
+            n.vfx.extrude = Some(Extrude { depth: 40.0, angle: 35.0, front: i == 1, base: if i == 2 { 45.0 } else { 100.0 }, ..Default::default() });
+            tab.insert(0, n);
+        }
+        for (i, k) in WarpKind::ALL.iter().enumerate() {
+            let id = tab.doc.new_id();
+            let mut n = Node::new(id, k.name(), Kind::Shape(ShapeData { geom: Geom::Rect { w: 90.0, h: 50.0, r: 0.0, rc: None, ck: None }, fill: Paint::Pattern(PatternFill::new(PatternKind::Stripes, Rgba::hex(0x5A22B8), Rgba::hex(0xE5DBFF))), stroke: StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0), xf: Xf::translate(30.0 + (i % 5) as f64 * 160.0, 230.0 + (i / 5) as f64 * 110.0), frame: false }));
+            n.vfx.warp = Some(Warp { kind: *k, bend: 0.6, hdist: 0.0, vdist: 0.0 });
+            tab.insert(0, n);
+        }
+        tab.need_fit = true;
+        self.docs.push(tab);
+        self.active = self.docs.len() - 1;
+        self.set_tool(Tool::Move);
+    }
+
+    /// PRESSCRAFT_TEST=linepatterns: every corner kind on a small rectangle, every line pattern
+    /// on a wavy path, and dots spaced twice as far.
+    pub(crate) fn test_line_patterns(&mut self) {
+        use crate::model::*;
+        self.set_persona(Persona::Vector);
+        let doc = crate::sample::new_document(&crate::sample::NewDoc {
+            title: "Dibujos de línea".into(),
+            kind: DocKind::Vector,
+            w: 842.0,
+            h: 595.0,
+            pages: 1,
+            facing: false,
+            margins: 36.0,
+            columns: 1,
+            gutter: 12.0,
+            bleed: 0.0,
+            dpi: 300.0,
+            unit: Unit::Mm,
+            color: ColorMode::Rgb,
+            profile: None,
+            transparent: false,
+        });
+        let mut tab = crate::app::DocTab::new(doc, None);
+        for (i, k) in CornerKind::ALL.iter().enumerate() {
+            let (x, y) = (30.0 + (i % 7) as f64 * 115.0, 30.0 + (i / 7) as f64 * 95.0);
+            let id = tab.doc.new_id();
+            let geom = Geom::Rect { w: 95.0, h: 70.0, r: 20.0, rc: None, ck: Some([*k; 4]) };
+            tab.insert(0, Node::new(id, k.name(), Kind::Shape(ShapeData { geom, fill: Paint::Solid(Rgba::hex(0xB595FF)), stroke: StrokeStyle::solid(Rgba::hex(0x5A22B8), 1.5), xf: Xf::translate(x, y), frame: false })));
+        }
+        let mut pats: Vec<StrokeStyle> = LinePattern::ALL.iter().skip(1).map(|p| {
+            let mut st = StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.6);
+            st.pattern = *p;
+            st
+        }).collect();
+        let mut dots = StrokeStyle::solid(Rgba::hex(0xFF3B30), 2.5);
+        dots.dash = vec![0.01, 2.0];
+        dots.cap = Cap::Round;
+        dots.spacing = 2.0;
+        pats.push(dots);
+        for (i, st) in pats.into_iter().enumerate() {
+            let (x, y) = (40.0 + (i % 2) as f64 * 400.0, 250.0 + (i / 2) as f64 * 75.0);
+            let id = tab.doc.new_id();
+            let path = VPath { subs: vec![SubPath { nodes: vec![PNode::corner(x, y + 20.0), PNode::corner(x + 120.0, y - 10.0), PNode::corner(x + 240.0, y + 30.0), PNode::corner(x + 360.0, y)], closed: false }] };
+            tab.insert(0, Node::new(id, "Dibujo", Kind::Shape(ShapeData { geom: Geom::Path(path), fill: Paint::None, stroke: st, xf: Xf::default(), frame: false })));
+        }
+        tab.need_fit = true;
+        self.docs.push(tab);
+        self.active = self.docs.len() - 1;
+        self.set_tool(Tool::Move);
+    }
+
     pub(crate) fn test_corner_lines(&mut self) {
         use crate::model::*;
         self.set_persona(Persona::Vector);

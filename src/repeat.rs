@@ -25,9 +25,10 @@ pub enum RepeatPart {
     GapX,
     GapY,
     Cells,
-    /// Mirror: the axis (moved across) and its end (turns it).
+    /// Mirror: the axis (moved across) and its end (turns it); with both axes, the level one.
     Axis,
     AxisTurn,
+    Axis2,
     /// Linear: the last copy (the step between copies).
     Step,
 }
@@ -79,6 +80,11 @@ fn handle_points(r: &Repeat, b: kurbo::Rect, zoom: f64) -> Vec<(RepeatPart, Poin
             // The gap handles sit a quarter along the box's sides, clear of the selection's own
             // handles at their middles.
             vec![(RepeatPart::GapX, Point::new(b.x1 + r.gap[0] / 2.0, b.y0 + b.height() * 0.25)), (RepeatPart::GapY, Point::new(b.x0 + b.width() * 0.25, b.y1 + r.gap[1] / 2.0)), (RepeatPart::Cells, far)]
+        }
+        RepeatKind::Mirror if r.both => {
+            let (pv, _) = crate::model::axis_of(b, 90.0, r.axis_offset);
+            let (ph, _) = crate::model::axis_of(b, 0.0, r.offset2);
+            vec![(RepeatPart::Axis, pv), (RepeatPart::Axis2, ph)]
         }
         RepeatKind::Mirror => {
             let p = axis_point(r, b);
@@ -138,6 +144,8 @@ pub fn drag_part(orig: &Repeat, part: RepeatPart, b: kurbo::Rect, p: Point, fine
             r.cols = ((p.x - b.x0 + r.gap[0]) / cw).round().clamp(1.0, 50.0) as u32;
             r.rows = ((p.y - b.y0 + r.gap[1]) / ch).round().clamp(1.0, 50.0) as u32;
         }
+        RepeatPart::Axis if r.both => r.axis_offset = (p.x - b.x1).round(),
+        RepeatPart::Axis2 => r.offset2 = (p.y - b.y1).round(),
         RepeatPart::Axis => {
             let (n, half) = mirror_frame(&r, b);
             r.axis_offset = ((p - c0).dot(n) - half).round();
@@ -243,6 +251,13 @@ impl App {
                 painter.circle_stroke(c, r, Stroke::new(1.0, accent.gamma_multiply(0.8)));
                 painter.line_segment([c, c0], soft);
             }
+            RepeatKind::Mirror if on.rep.both => {
+                // The upright axis through the first handle, the level one through the second.
+                let reach = 260.0;
+                let (v, h) = (pts[0].1, pts[1].1);
+                painter.add(egui::Shape::dashed_line(&[v - egui::vec2(0.0, reach), v + egui::vec2(0.0, reach)], Stroke::new(1.5, accent), 7.0, 4.0));
+                painter.add(egui::Shape::dashed_line(&[h - egui::vec2(reach, 0.0), h + egui::vec2(reach, 0.0)], Stroke::new(1.5, accent), 7.0, 4.0));
+            }
             RepeatKind::Mirror => {
                 let (a, b) = (pts[0].1, pts[1].1);
                 let d = (b - a).normalized();
@@ -259,7 +274,7 @@ impl App {
             let on_it = hot == Some(*part) || matches!(self.drag, Drag::Repeat { part: dp, .. } if dp == *part);
             let r = if on_it { 6.5 } else { 5.5 };
             match part {
-                RepeatPart::Center | RepeatPart::Axis => {
+                RepeatPart::Center | RepeatPart::Axis | RepeatPart::Axis2 => {
                     painter.circle_filled(*p, r, Color32::WHITE);
                     painter.circle_stroke(*p, r, Stroke::new(1.5, accent));
                     painter.line_segment([*p - egui::vec2(3.0, 0.0), *p + egui::vec2(3.0, 0.0)], Stroke::new(1.2, accent));
@@ -300,6 +315,7 @@ impl App {
             RepeatPart::GapY => format!("Separación vertical {:.0} pt", on.rep.gap[1]),
             RepeatPart::Cells => format!("{} × {} copias", on.rep.cols, on.rep.rows),
             RepeatPart::Axis => "Mover el eje de simetría".to_string(),
+            RepeatPart::Axis2 => format!("Eje horizontal · {:.0} pt", on.rep.offset2),
             RepeatPart::AxisTurn => format!("Girar el eje · {:.0}°", on.rep.axis_angle),
             RepeatPart::Step => format!("Paso {:.0}, {:.0} pt", on.rep.step[0], on.rep.step[1]),
         };
@@ -480,17 +496,42 @@ impl App {
                 changed |= ui.checkbox(&mut r.flip_rows, "Reflejar las filas alternas").changed();
             }
             RepeatKind::Mirror => {
-                changed |= row(ui, "Ángulo del eje", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_angle, 0.0..=360.0, ui.add(egui::DragValue::new(&mut r.axis_angle).range(0.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
-                changed |= row(ui, "Separación", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
-                changed |= row(ui, "Escala del reflejo", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
-                ui.horizontal(|ui| {
-                    for (label, a) in [("Vertical", 90.0), ("Horizontal", 0.0)] {
-                        if ui.selectable_label((r.axis_angle - a).abs() < 0.01, label).clicked() {
-                            r.axis_angle = a;
-                            changed = true;
+                // Upright axis, level axis, both (four copies) or any angle.
+                let level = r.axis_angle.rem_euclid(180.0) < 0.01 || r.axis_angle.rem_euclid(180.0) > 179.99;
+                let upright = (r.axis_angle.rem_euclid(180.0) - 90.0).abs() < 0.01;
+                let mut mode: u8 = if r.both { 2 } else if upright { 0 } else if level { 1 } else { 3 };
+                let was = mode;
+                crate::theme::segmented(ui, &pal, &mut mode, &[(0, "Vertical"), (1, "Horizontal"), (2, "Ambos"), (3, "Ángulo")], ui.available_width());
+                if mode != was {
+                    match mode {
+                        0 => {
+                            r.both = false;
+                            r.axis_angle = 90.0;
+                        }
+                        1 => {
+                            r.both = false;
+                            r.axis_angle = 0.0;
+                        }
+                        2 => r.both = true,
+                        _ => {
+                            r.both = false;
+                            if upright || level {
+                                r.axis_angle = 45.0;
+                            }
                         }
                     }
-                });
+                    changed = true;
+                }
+                if mode == 3 {
+                    changed |= row(ui, "Ángulo del eje", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_angle, 0.0..=360.0, ui.add(egui::DragValue::new(&mut r.axis_angle).range(0.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                }
+                if mode == 2 {
+                    changed |= row(ui, "Separación vertical", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                    changed |= row(ui, "Separación horizontal", &mut |ui| crate::theme::num_field!(ui, &mut r.offset2, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.offset2).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                } else {
+                    changed |= row(ui, "Separación", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                }
+                changed |= row(ui, "Escala del reflejo", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
             }
             RepeatKind::Linear => {
                 changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=200, ui.add(egui::DragValue::new(&mut r.count).range(2..=200).speed(0.1))).changed());

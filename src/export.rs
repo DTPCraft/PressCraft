@@ -1,6 +1,6 @@
-//! Exports: PNG and JPEG pictures of pages, multi-page PDF (each page as a high-resolution
-//! picture), SVG (vector shapes, text as outlines, embedded pictures), and Package (the document
-//! with its pictures, fonts and a report in one folder).
+//! Exports: PNG and JPEG pictures of pages, multi-page vector PDF (pdfwrite.rs: paths, text as
+//! outlines, pictures, PDF layers), SVG (vector shapes, text as outlines, embedded pictures), and
+//! Package (the document with its pictures, fonts and a report in one folder).
 
 use crate::app::DocTab;
 use crate::dialogs::ExportState;
@@ -72,15 +72,10 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
             Ok(pages.len())
         }
         ExportKind::Pdf => {
-            let mut imgs = vec![];
-            for &i in &pages {
-                let pm = page_image(tab, fonts, i, st.dpi, false).ok_or("página vacía")?;
-                let p = &tab.doc.pages[i];
-                imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 92)?));
-            }
+            // A vector PDF (pdfwrite.rs): its objects stay editable in other design apps.
             let data = if st.keep_editing { Some(crate::fileio::document_bytes(&tab.doc)?) } else { None };
             let intent = doc_intent(&tab.doc);
-            std::fs::write(path, pdf(&tab.doc.title, &imgs, data.as_deref(), crate::export::intent_ref(&intent))).map_err(|e| e.to_string())?;
+            std::fs::write(path, crate::pdfwrite::vector_pdf(tab, fonts, &pages, data.as_deref(), intent_ref(&intent))).map_err(|e| e.to_string())?;
             Ok(1)
         }
         ExportKind::Svg => {
@@ -93,25 +88,23 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
     }
 }
 
-/// The resolution of the page pictures inside a PressCraft PDF: a Pixel document's own pixels,
-/// 150 ppp for the others, never more than 4000 pixels on the long side.
+/// The resolution of the page pictures inside a PDF of pictures (`pdf`): a Pixel document's own
+/// pixels, 150 ppp for the others, never more than 4000 pixels on the long side.
+#[allow(dead_code)]
 fn preview_dpi(doc: &Document, p: &Page) -> f64 {
     let want = if doc.kind == DocKind::Pixel { doc.dpi } else { 150.0 };
     let long = p.w.max(p.h).max(1.0);
     want.min(4000.0 * 72.0 / long).max(18.0)
 }
 
-/// Saves a document in PressCraft's own format: a PDF any viewer opens (each page as a picture)
-/// that carries the whole editable document as an attachment PressCraft reads back.
+/// Saves a document in PressCraft's own format: a vector PDF any viewer and design app opens with
+/// its objects editable (pdfwrite.rs), carrying the whole editable document as an attachment
+/// PressCraft reads back.
 pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), String> {
     let data = crate::fileio::document_bytes(&tab.doc)?;
-    let mut imgs = vec![];
-    for (i, p) in tab.doc.pages.iter().enumerate() {
-        let pm = page_image(tab, fonts, i, preview_dpi(&tab.doc, p), false).ok_or("página vacía")?;
-        imgs.push((p.w, p.h, pm.width(), pm.height(), jpeg(&pm, 88)?));
-    }
+    let pages: Vec<usize> = (0..tab.doc.pages.len()).collect();
     let intent = doc_intent(&tab.doc);
-    let bytes = pdf(&tab.doc.title, &imgs, Some(&data), crate::export::intent_ref(&intent));
+    let bytes = crate::pdfwrite::vector_pdf(tab, fonts, &pages, Some(&data), intent_ref(&intent));
     let tmp = path.with_extension("pdf-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -295,7 +288,7 @@ fn stroke_attrs(s: &StrokeStyle, bbox: kurbo::Rect, defs: &mut String, next: &mu
         Join::Bevel => " stroke-linejoin=\"bevel\"",
     });
     if s.dash.len() >= 2 {
-        let d: Vec<String> = s.dash.iter().map(|v| format!("{:.2}", v * s.width)).collect();
+        let d: Vec<String> = s.dash_spaced().iter().map(|v| format!("{:.2}", v * s.width)).collect();
         a.push_str(&format!(" stroke-dasharray=\"{}\"", d.join(" ")));
     }
     a
@@ -418,7 +411,9 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
     };
     out.push_str(&format!("<g transform=\"{}\"{style}>", affine_attr(xf)));
     for e in &l.edges {
-        let dash = if e.dashed {
+        let dash = if !e.pattern.is_empty() {
+            format!(" stroke-dasharray=\"{}\"", e.pattern.iter().map(|v| format!("{:.2}", (v * e.width).max(0.01))).collect::<Vec<_>>().join(" "))
+        } else if e.dashed {
             format!(" stroke-dasharray=\"{:.2} {:.2}\"", e.width * 4.0, e.width * 3.0)
         } else if e.dotted {
             format!(" stroke-dasharray=\"0.01 {:.2}\"", (e.width * 2.4).max(2.0))
@@ -436,7 +431,7 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
         match n.shape {
             crate::graph::NodeShape::Underline => out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>", bez_d(&path), colour(n.accent), n.accent_w)),
             crate::graph::NodeShape::Plain => {}
-            _ => out.push_str(&format!("<path d=\"{}\" fill={} stroke={} stroke-width=\"1\"/>", bez_d(&path), colour(n.fill), colour(n.stroke))),
+            _ => out.push_str(&format!("<path d=\"{}\" fill={} stroke={} stroke-width=\"1\"/>", bez_d(&path), colour(n.paint.as_ref().and_then(|p| p.main_color()).unwrap_or(n.fill)), colour(n.stroke))),
         }
         let th: f64 = n.lines.iter().map(crate::graph::line_h).sum();
         let mut y = crate::graph::text_top(n, th);

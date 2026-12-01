@@ -520,7 +520,7 @@ pub fn fold_header(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_open: 
 pub fn num(ui: &mut Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, suffix: &str, decimals: usize) -> Response {
     ui.horizontal(|ui| {
         if !label.is_empty() {
-            ui.add_sized(Vec2::new(14.0, 20.0), egui::Label::new(egui::RichText::new(label).size(11.5)));
+            ui.add_sized(Vec2::new(14.0, 20.0), egui::Label::new(egui::RichText::new(label).size(12.0)));
         }
         ui.add(egui::DragValue::new(v).speed(speed).range(range).suffix(suffix).max_decimals(decimals).min_decimals(0))
     })
@@ -742,6 +742,29 @@ pub fn stepper_room(ui: &mut Ui) -> Vec2 {
     pad
 }
 
+/// The height of the option tiles (Graph's diagrams, Chart's charts, Pack's boxes...).
+pub const OPTION_TILE_H: f32 = 52.0;
+
+/// An option tile with its icon and name, the same in every mode: `w` wide, OPTION_TILE_H tall,
+/// the chosen one in the accent. Returns its response (hover text set).
+pub fn option_tile(ui: &mut Ui, pal: &Pal, w: f32, icon: &str, label: &str, on: bool, tip: &str) -> Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, OPTION_TILE_H), Sense::click());
+    let fill = if on {
+        pal.sel
+    } else if resp.hovered() {
+        pal.hover
+    } else {
+        pal.field
+    };
+    ui.painter().rect_filled(r, 8.0, fill);
+    if on {
+        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+    }
+    crate::icons::paint(ui, icon, Rect::from_center_size(r.center() - Vec2::new(0.0, 9.0), Vec2::splat(20.0)), if on { pal.accent } else { pal.ink });
+    ui.painter().text(r.center() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), pal.ink);
+    resp.on_hover_text(tip)
+}
+
 /// The width of a number field's stepper.
 const STEPPER_W: f32 = 9.0;
 
@@ -798,13 +821,13 @@ pub fn stepper_after<N: egui::emath::Numeric>(ui: &mut Ui, v: &mut N, r: Respons
     let up_half = |y: f32| y < sr.center().y;
     let ink = vis.text_color();
     let hot = vis.selection.bg_fill;
+    // The host system's own chevrons (macOS's thin round ones, Windows' and Linux's), up and
+    // down.
     let tri = |up: bool| {
         let c = egui::pos2(sr.center().x, if up { sr.top() + sr.height() * 0.3 } else { sr.top() + sr.height() * 0.7 });
-        let (w, h) = (3.2, 2.4);
         let on = hover.is_some_and(|q| up_half(q.y) == up);
-        let col = if on { hot } else { ink.gamma_multiply(0.75) };
-        let pts = if up { vec![c + Vec2::new(-w, h / 2.0), c + Vec2::new(w, h / 2.0), c + Vec2::new(0.0, -h / 2.0)] } else { vec![c + Vec2::new(-w, -h / 2.0), c + Vec2::new(w, -h / 2.0), c + Vec2::new(0.0, h / 2.0)] };
-        p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+        let col = if on { hot } else { ink.gamma_multiply(0.8) };
+        chevron(p, c, 6.0, if up { Dir::Up } else { Dir::Down }, col);
     };
     tri(true);
     tri(false);

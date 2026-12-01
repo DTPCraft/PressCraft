@@ -183,6 +183,7 @@ fn insert_items() -> Vec<MItem> {
         a("Texto", t(Tool::FrameText), None),
         sub("Formas y figuras", figure),
         a("Tabla…", Action::CreateTable, None),
+        a("Envase", Action::InsertPack, None),
         a("Gráfico", t(Tool::Chart), None),
         S(),
         a("Capa vacía", Action::NewLayer, None),
@@ -444,6 +445,20 @@ impl App {
             (Some("chartkinds"), 60) => self.test_chart_kinds(),
             (Some("tablemode"), 60) => self.test_table_mode(),
             (Some("cornerlines"), 60) => self.test_corner_lines(),
+            (Some("packkinds"), 60) => self.test_pack_kinds(),
+            // A chart and a diagram chosen with the selection: their frames hug what they show.
+            (Some(v @ ("chartframe" | "graphframe")), 60) => {
+                let chart = v == "chartframe";
+                self.set_persona(if chart { crate::app::Persona::Chart } else { crate::app::Persona::Graph });
+                let tab = if chart { self.chart_sample_tab() } else { self.graph_sample_tab() };
+                self.docs.push(tab);
+                self.active = self.docs.len() - 1;
+                self.graph.sel = None;
+                self.set_tool(crate::tools::Tool::Move);
+            }
+            (Some("pack3d"), 60) => self.test_pack_3d(None),
+            (Some(v), 60) if v.starts_with("pack3d:") => self.test_pack_3d(v["pack3d:".len()..].parse().ok()),
+            (Some(v @ ("stitchsample" | "stitchsim" | "stitchdesign")), 60) => self.test_stitch(v),
             (Some("threads"), 60) => self.test_threads(),
             (Some(v @ ("tabledialog" | "tablestyles")), 60) => {
                 self.test_table_mode();

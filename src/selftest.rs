@@ -50,7 +50,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "threads" | "gradplus" | "stepper") || t.starts_with("graphshow:") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "chartframe" | "graphframe") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
         // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
         // and drags it to the right, still held for the picture; =tabhover rests on the left
         // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
@@ -453,7 +453,7 @@ pub fn run() -> bool {
     check("la cita tiene líneas", cita.and_then(|id| tab.layouts.get(&id)).map(|l| l.frames.iter().any(|f| !f.lines.is_empty())).unwrap_or(false), &mut r);
     // Rendering.
     {
-        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
         for p in &tab.doc.pages {
             let pm = crate::render::render_page_image(&ctx, p, 0.5, false);
             check("dibujar página", pm.map(|pm| pm.pixels().iter().any(|c| c.red() < 200)).unwrap_or(false), &mut r);
@@ -641,7 +641,7 @@ pub fn run() -> bool {
         let mirrored = mi.len() == 2 && ((mi[1].0 * kurbo::Point::new(b.x0, c0.y)).x - (2.0 * (b.x1 + 10.0) - b.x0)).abs() < 1e-6;
         page.layers[0].children.push(n.clone());
         let layouts = std::collections::HashMap::new();
-        let ctx = crate::render::Ctx { doc: &d, fonts: &fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+        let ctx = crate::render::Ctx { doc: &d, fonts: &fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
         let pm = crate::render::render_page_image(&ctx, &d.pages[0], 1.0, false);
         let dark = |p: kurbo::Point| pm.as_ref().and_then(|x| x.pixel(p.x as u32, p.y as u32)).map(|c| c.red() < 60).unwrap_or(false);
         let drawn = dark(c0) && dark(opp) && !dark(c0 + kurbo::Vec2::new(0.0, 80.0));
@@ -671,7 +671,7 @@ pub fn run() -> bool {
         let b1 = n.page_bounds();
         page.layers[0].children.push(n);
         let layouts = std::collections::HashMap::new();
-        let ctx = crate::render::Ctx { doc: &d, fonts: &fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+        let ctx = crate::render::Ctx { doc: &d, fonts: &fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
         let pm = crate::render::render_page_image(&ctx, &d.pages[0], 1.0, false);
         let px = |x: u32, y: u32| pm.as_ref().and_then(|p| p.pixel(x, y)).map(|c| (c.red(), c.green(), c.blue())).unwrap_or((0, 0, 0));
         // Inside: blue under half-green; on the edge's outer half (x 96..100): red.
@@ -694,7 +694,7 @@ pub fn run() -> bool {
     }
     // The Outline view draws lines only.
     {
-        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: true, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: true, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
         let pm = crate::render::render_page_image(&ctx, &tab.doc.pages[0], 0.5, false);
         let (dark, colour) = pm.map(|pm| (pm.pixels().iter().filter(|c| c.red() < 120).count(), pm.pixels().iter().filter(|c| (c.red() as i32 - c.blue() as i32).abs() > 60).count())).unwrap_or((0, 1));
         check("vista de contorno", dark > 100 && colour == 0, &mut r);
@@ -1004,7 +1004,7 @@ pub fn run() -> bool {
         let reflowed = matches!(&f.kind, Kind::Text(t) if t.w == 160.0 && (t.xf.a().as_coeffs()[0] - 1.0).abs() < 1e-9);
         let mut t = DocTab::new(crate::sample::sample_document(), None);
         t.relayout(&fonts);
-        let ctx = |t: &DocTab| crate::render::render_page_image(&crate::render::Ctx { doc: &t.doc, fonts: &fonts, layouts: &t.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None }, &t.doc.pages[0], 0.5, false).map(|p| p.data().to_vec()).unwrap_or_default();
+        let ctx = |t: &DocTab| crate::render::render_page_image(&crate::render::Ctx { doc: &t.doc, fonts: &fonts, layouts: &t.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false }, &t.doc.pages[0], 0.5, false).map(|p| p.data().to_vec()).unwrap_or_default();
         let before = ctx(&t);
         let frame = t.doc.pages[0].layers.iter().flat_map(|l| l.children.iter()).find(|c| matches!(c.kind, Kind::Text(_))).map(|c| c.id);
         let (m, _) = crate::tools::skew_affine(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0), 1, kurbo::Point::ZERO, kurbo::Point::new(20.0, 0.0), None, false);
@@ -1412,7 +1412,7 @@ fn graph_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     }
     doc.pages[0].bg = Some(Rgba::WHITE);
     let layouts = std::collections::HashMap::new();
-    let ctx = crate::render::Ctx { doc: &doc, fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+    let ctx = crate::render::Ctx { doc: &doc, fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
     let pm = crate::render::render_page_image(&ctx, &doc.pages[0], 1.0, false);
     // Inside the central idea's dark box, beside its white letters.
     let inside = graph::layout(&graph::example(DiagramKind::MindMap), fonts).nodes.first().map(|n| (300.0 - (n.rect.center().x - n.rect.x0) + 3.0) as u32).unwrap_or(300);
@@ -1505,7 +1505,7 @@ fn chart_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     }
     doc.pages[0].bg = Some(Rgba::WHITE);
     let layouts = std::collections::HashMap::new();
-    let ctx = crate::render::Ctx { doc: &doc, fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None };
+    let ctx = crate::render::Ctx { doc: &doc, fonts, layouts: &layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
     let pm = crate::render::render_page_image(&ctx, &doc.pages[0], 1.0, false);
     let blue = pm.as_ref().and_then(|p| p.pixel((100.0 + bar.x) as u32, (50.0 + bar.y) as u32)).is_some_and(|c| c.blue() > 200 && c.red() < 60);
     let picked = doc.get(id).is_some_and(|n| crate::tools::node_hit(n, kurbo::Point::new(130.0, 80.0), 1.0));
@@ -1648,7 +1648,90 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
     }
 }
 
+/// Pack, Stitch, and the frames of Graph and Chart hugging what they hold.
+fn pack_stitch_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    use crate::pack::{PackKind, Package, Solid};
+    // Every kind of package has its dieline: panels, a cut, folds and a box.
+    let mut bad = vec![];
+    for k in PackKind::ALL {
+        let n = Package::new(k).build(fonts);
+        if n.panels.is_empty() || n.cuts.is_empty() || n.creases.is_empty() || n.bounds.width() <= 0.0 {
+            bad.push(k.name());
+        }
+    }
+    check(&format!("envases: los {} tipos tienen troquel (caras, corte y hendido){}", PackKind::ALL.len(), if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), bad.is_empty(), r);
+    // The solids fold shut, with one glue tab for each pair of edges that meet.
+    let mut open = vec![];
+    for s in Solid::ALL {
+        let mut p = Package::new(PackKind::Polyhedron);
+        p.solid = s;
+        let n = p.build(fonts);
+        let (faces, sides) = match s {
+            Solid::Tetra => (4, 3),
+            Solid::Cube => (6, 4),
+            Solid::Octa => (8, 3),
+            Solid::Dodeca => (12, 5),
+            Solid::Icosa => (20, 3),
+        };
+        let edges = faces * sides / 2;
+        let made = n.panels.iter().filter(|x| !x.glue).count();
+        let tabs = n.panels.iter().filter(|x| x.glue).count();
+        if made != faces || tabs != edges - (faces - 1) || !crate::pack::folds_shut(&n) {
+            open.push(format!("{} ({made} caras, {tabs} pestañas)", s.name()));
+        }
+    }
+    check(&format!("envases: los cinco sólidos se cierran al plegarlos, con una pestaña por arista{}", if open.is_empty() { String::new() } else { format!(" (fallan {})", open.join(", ")) }), open.is_empty(), r);
+    // A tuck box: its cut closes round it, it folds in 3D, and its dieline exports.
+    let p = Package::new(PackKind::TuckReverse);
+    let n = p.build(fonts);
+    let closed = n.cuts.iter().any(|c| matches!(c.elements().last(), Some(kurbo::PathEl::ClosePath)));
+    let view = crate::pack::View3d { fold: 1.0, yaw: -34.0, pitch: 22.0, outside: Rgba::WHITE, inside: Rgba::hex(0xDDDDDD) };
+    let drawn = crate::pack::render_3d(&n, &view, None, 160, 120).is_some_and(|pm| pm.pixels().iter().filter(|c| c.alpha() > 0).count() > 2000);
+    let (dxf, pdf, svg) = (crate::pack::dxf(&n), crate::pack::pdf(&n, &p), crate::pack::svg_file(&n, &p));
+    let exports = dxf.contains("CORTE") && dxf.contains("HENDIDO") && dxf.ends_with("EOF\n") && pdf.starts_with(b"%PDF-") && pdf.windows(6).any(|w| w == b"/Corte") && pdf.ends_with(b"%%EOF\n") && svg.contains("id=\"Corte\"") && svg.contains("id=\"Hendido\"");
+    check(&format!("envases: caja de solapas con su corte cerrado, plegada en 3D y troquel en PDF, DXF y SVG (corte {closed}, 3D {drawn}, archivos {exports})"), closed && drawn && exports, r);
+    // Stitch: a filled square becomes rows of fill inside it, and the machine files read back.
+    let side = 20.0 * crate::stitch::MM;
+    let mut sq = Node::new(1, "Cuadrado", Kind::Shape(ShapeData { geom: Geom::Rect { w: side, h: side, r: 0.0, rc: None, ck: None }, fill: Paint::Solid(Rgba::hex(0xD62828)), stroke: StrokeStyle::default(), xf: Xf::translate(100.0, 100.0), frame: false }));
+    sq.stitch = crate::stitch::auto_spec(&sq).map(Box::new);
+    let mut line = Node::new(2, "Línea", Kind::Shape(ShapeData { geom: Geom::Path(VPath { subs: vec![SubPath { nodes: vec![PNode::corner(100.0, 180.0), PNode::corner(160.0, 180.0)], closed: false }] }), fill: Paint::None, stroke: StrokeStyle::solid(Rgba::hex(0x1E6FD9), 1.0), xf: Xf::default(), frame: false }));
+    line.stitch = crate::stitch::auto_spec(&line).map(Box::new);
+    let doc = crate::sample::sample_document();
+    let layouts = std::collections::HashMap::new();
+    let mut blocks = crate::stitch::node_blocks(&sq, &doc, &layouts);
+    let filled = blocks.first().is_some_and(|b| b.stitches() > 60 && b.pts.iter().all(|(p, _)| kurbo::Rect::new(99.0, 99.0, 101.0 + side, 101.0 + side).contains(*p)));
+    blocks.extend(crate::stitch::node_blocks(&line, &doc, &layouts));
+    let kinds = matches!(sq.stitch.as_ref().map(|s| s.kind), Some(crate::stitch::StitchKind::Fill)) && matches!(line.stitch.as_ref().map(|s| s.kind), Some(crate::stitch::StitchKind::Run));
+    let d = crate::stitch::Design::from_blocks("Prueba", &blocks);
+    let sewn = |d: &crate::stitch::Design| d.stitches.iter().filter(|s| s.2 == crate::stitch::Cmd::Stitch).map(|s| (s.0, s.1)).collect::<Vec<_>>();
+    let want = sewn(&d);
+    let mut wrong = vec![];
+    for (ext, _) in crate::stitch::FORMATS {
+        let back = crate::stitch::read(&crate::stitch::write(&d, ext), ext);
+        let ok = back.as_ref().is_some_and(|b| sewn(b) == want && b.stitches.iter().filter(|s| s.2 == crate::stitch::Cmd::Color).count() == 1);
+        if !ok {
+            wrong.push(ext);
+        }
+    }
+    let st = d.stats();
+    check(&format!("bordados: relleno dentro de la forma, corrido en la línea, y DST, PES, PEC, JEF y EXP se leen igual ({} puntadas, {} colores{})", st.stitches, st.colors, if wrong.is_empty() { String::new() } else { format!("; fallan {}", wrong.join(", ")) }), filled && kinds && st.colors == 2 && wrong.is_empty(), r);
+    // Graph: a diagram's box is its nodes' edges; Chart: its box is what it shows.
+    let d = crate::graph::example(crate::graph::DiagramKind::MindMap);
+    let l = crate::graph::layout(&d, fonts);
+    let nodes = l.nodes.iter().map(|n| n.rect).reduce(|a, b| a.union(b)).unwrap_or_default();
+    let hug = (l.bounds.x0 - nodes.x0).abs() < 3.0 && (l.bounds.y0 - nodes.y0).abs() < 3.0 && (l.bounds.x1 - nodes.x1).abs() < 3.0 && (l.bounds.y1 - nodes.y1).abs() < 3.0;
+    let mut c = crate::chart::Chart::new(crate::chart::ChartKind::Pie);
+    c.w = 400.0;
+    c.h = 200.0;
+    c.rebuild(fonts);
+    let s = ShapeData { geom: Geom::Chart(Box::new(c)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::default(), frame: false };
+    let lb = s.local_bounds();
+    let tight = lb.width() < 399.0 && lb.x0 > 0.5 && lb.y0 > 0.5;
+    check(&format!("marcos de Graph y Chart ajustados a lo que contienen (diagrama {hug}, gráfico {tight})"), hug && tight, r);
+}
+
 fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    pack_stitch_checks(fonts, r);
     trace_checks(r);
     trace_subpixel_check(r);
     graph_checks(fonts, r);

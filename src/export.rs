@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn ctx<'a>(tab: &'a DocTab, fonts: &'a FontDb) -> crate::render::Ctx<'a> {
-    crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None }
+    crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false }
 }
 
 fn page_image(tab: &DocTab, fonts: &FontDb, i: usize, dpi: f64, transparent: bool) -> Option<tiny_skia::Pixmap> {
@@ -336,6 +336,17 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
             let d = bez_d(&s.geom.to_bez());
             out.push_str(&format!("<g id=\"{}\"{style}><path transform=\"{}\" d=\"{d}\" {fill} {stroke}/>", xml(&n.name), affine_attr(s.xf.a())));
             svg_chart(c, s.xf.a(), out);
+            out.push_str("</g>");
+        }
+        // A package (Pack): its printed area, then its dieline (bleed, creases and cut).
+        Kind::Shape(s @ ShapeData { geom: Geom::Pack(p), .. }) => {
+            let bbox = s.local_bounds();
+            let fill = paint_attr(&s.fill, bbox, defs, next, "fill");
+            out.push_str(&format!("<g id=\"{}\"{style}>", xml(&n.name)));
+            if let Some(net) = &p.built {
+                out.push_str(&format!("<path transform=\"{}\" d=\"{}\" {fill} fill-rule=\"nonzero\"/>", affine_attr(s.xf.a()), bez_d(&net.area)));
+                out.push_str(&crate::pack::svg(net, p, s.xf.a()));
+            }
             out.push_str("</g>");
         }
         // A diagram (Graph): its lines, shapes and text, as it is laid out.

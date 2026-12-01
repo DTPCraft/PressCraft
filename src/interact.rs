@@ -141,11 +141,12 @@ impl App {
         }
         // Graph's and Chart's tools pick any other object under them (chosen with the selection,
         // ready to move, scale or edit), so everything on the page answers in these modes too.
-        let tool = if matches!(tool, Tool::Diagram | Tool::GraphLink | Tool::Chart | Tool::Cell) {
+        let tool = if matches!(tool, Tool::Diagram | Tool::GraphLink | Tool::Chart | Tool::Cell | Tool::Pack) {
             let hit = self.docs[self.active].pages().get(page).and_then(|pg| crate::tools::hit_test(pg, pt, tol, false));
             let own = hit.and_then(|id| self.docs[self.active].doc.get(id)).is_some_and(|n| match (&n.kind, tool) {
                 (Kind::Shape(s), Tool::Chart) => matches!(s.geom, Geom::Chart(_)),
                 (Kind::Shape(s), Tool::Cell) => matches!(s.geom, Geom::Table(_)),
+                (Kind::Shape(s), Tool::Pack) => matches!(s.geom, Geom::Pack(_)),
                 (Kind::Shape(s), _) => matches!(s.geom, Geom::Diagram(_)),
                 _ => false,
             });
@@ -1710,7 +1711,7 @@ impl App {
                 return Some(pm.clone());
             }
         }
-        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false };
         let pm = std::sync::Arc::new(crate::render::composite_at(&ctx, &tab.pages()[page], scale)?);
         self.composite_cache = Some((tab.rev, page, pm.clone()));
         Some(pm)

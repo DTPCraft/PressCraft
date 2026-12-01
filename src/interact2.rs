@@ -265,7 +265,7 @@ impl App {
         }
         let n = tab.first_selected()?;
         let Kind::Shape(s) = &n.kind else { return None };
-        if matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_)) || s.frame || !(s.stroke.visible() || s.stroke.motif.is_some()) || n.locked {
+        if matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)) || s.frame || !(s.stroke.visible() || s.stroke.motif.is_some()) || n.locked {
             return None;
         }
         let g = self.width_geo(true)?;
@@ -378,6 +378,10 @@ impl App {
             }
             // Tabla: a cell chosen (⇧: the cells up to it); dragging chooses more.
             Tool::Cell => self.cell_press(page, p, mods.shift),
+            // Pack: a package where clicked (or the one clicked), then the selection tool.
+            Tool::Pack => self.pack_press(page, p),
+            // Stitch: the object clicked becomes embroidery (a picture is digitized).
+            Tool::Stitch => self.stitch_press(page, p),
             Tool::Mesh => {
                 let Some(id) = self.object_at(page, p, tol) else { return true };
                 let base = self.fill.main_color().unwrap_or(Rgba::hex(0x7B5CFF));
@@ -836,6 +840,8 @@ impl App {
         }
         // Tabla: the chosen cells, tinted and framed.
         self.paint_cells(painter, view);
+        // Stitch: the hoop round the page and the simulation's needle.
+        self.paint_stitch(painter, view);
     }
 }
 

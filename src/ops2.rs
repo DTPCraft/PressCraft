@@ -37,7 +37,7 @@ impl App {
         let items: Vec<Node> = tab.selected().iter().filter(|n| !matches!(n.kind, Kind::Pixel(_))).map(|n| (*n).clone()).collect();
         let mut outs = vec![];
         {
-            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false };
             for n in items {
                 let Some(b) = n.page_bounds() else { continue };
                 let b = b.inflate(2.0, 2.0);
@@ -76,7 +76,7 @@ impl App {
         let (w, h) = (((b.width() * scale).ceil() as u32).max(1), ((b.height() * scale).ceil() as u32).max(1));
         let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return };
         {
-            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false };
             let xf = Affine::scale(scale) * Affine::translate((-b.x0, -b.y0));
             crate::render::render_node(&ctx, &below, &mut pm, xf, None);
             crate::render::render_node(&ctx, &top, &mut pm, xf, None);
@@ -507,7 +507,7 @@ impl App {
             let (can_make, can_release) = match self.tab() {
                 Some(t) => {
                     let order = crate::ops::sel_in_order(t);
-                    let top_is_shape = order.last().and_then(|(id, _)| t.doc.get(*id)).is_some_and(|n| matches!(&n.kind, Kind::Shape(s) if !matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_))));
+                    let top_is_shape = order.last().and_then(|(id, _)| t.doc.get(*id)).is_some_and(|n| matches!(&n.kind, Kind::Shape(s) if !matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_))));
                     (order.len() >= 2 && top_is_shape, t.selected().iter().any(|n| matches!(n.kind, Kind::Shape(_)) && !n.children.is_empty()))
                 }
                 None => (false, false),

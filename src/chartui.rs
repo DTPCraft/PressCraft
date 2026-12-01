@@ -100,9 +100,10 @@ impl App {
             if !n.visible || n.locked {
                 return;
             }
-            if let Kind::Shape(ShapeData { geom: Geom::Chart(c), xf, .. }) = &n.kind {
-                let q = xf.a().inverse() * p;
-                if kurbo::Rect::new(0.0, 0.0, c.w, c.h).abs().contains(q) {
+            if let Kind::Shape(s @ ShapeData { geom: Geom::Chart(_), .. }) = &n.kind {
+                // Anywhere inside its box (what it shows).
+                let q = s.xf.a().inverse() * p;
+                if s.local_bounds().contains(q) {
                     *found = Some(n.id);
                 }
             }
@@ -174,6 +175,8 @@ impl App {
             t.sel = vec![id];
             made = id;
         });
+        // Made, it stays chosen with the selection tool.
+        self.set_tool(Tool::Move);
         self.chart.series = Some((made, 0));
         self.chart.point = None;
     }

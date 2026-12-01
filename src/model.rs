@@ -1263,6 +1263,9 @@ pub enum Geom {
     /// A chart drawn from its own table of numbers (Chart) inside (0,0)-(w,h); the object's fill
     /// and stroke are its background and border.
     Chart(Box<crate::chart::Chart>),
+    /// A package's dieline drawn from its measurements (Pack), in its own units; the object's
+    /// fill is its printed area.
+    Pack(Box<crate::pack::Package>),
 }
 
 impl Geom {
@@ -1285,7 +1288,7 @@ impl Geom {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Some((w, h)),
             Geom::Table(t) => Some((&mut t.w, &mut t.h)),
             Geom::Chart(c) => Some((&mut c.w, &mut c.h)),
-            Geom::Path(_) | Geom::Diagram(_) => None,
+            Geom::Path(_) | Geom::Diagram(_) | Geom::Pack(_) => None,
         }
     }
 
@@ -1342,6 +1345,10 @@ impl Geom {
             Geom::Path(p) => p.to_bez(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1),
             Geom::Diagram(d) => d.bounds().to_path(0.1),
+            Geom::Pack(p) => match &p.built {
+                Some(n) if !n.area.elements().is_empty() => n.area.clone(),
+                _ => p.bounds().to_path(0.1),
+            },
             Geom::Chart(c) => {
                 let r = Rect::new(0.0, 0.0, c.w, c.h);
                 let k = c.corner.clamp(0.0, c.w.abs().min(c.h.abs()) / 2.0);
@@ -1388,6 +1395,7 @@ impl Geom {
             Geom::Table(_) => "Tabla",
             Geom::Diagram(_) => "Diagrama",
             Geom::Chart(_) => "Gráfico",
+            Geom::Pack(_) => "Envase",
         }
     }
     /// The icon for this shape in the Layers panel: the same one its tool shows.
@@ -1402,6 +1410,7 @@ impl Geom {
             Geom::Table(_) => "table",
             Geom::Diagram(_) => "mode-graph",
             Geom::Chart(c) => c.kind.icon(),
+            Geom::Pack(p) => p.kind.icon(),
         }
     }
 }
@@ -1423,7 +1432,17 @@ impl ShapeData {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Rect::new(0.0, 0.0, *w, *h).abs(),
             Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).abs(),
             Geom::Diagram(d) => d.bounds(),
-            Geom::Chart(c) => Rect::new(0.0, 0.0, c.w, c.h).abs(),
+            // A chart's box is what it shows (its titles, axes, legend...) unless its background
+            // or border is drawn: then it's the whole frame.
+            Geom::Chart(c) => {
+                let frame = Rect::new(0.0, 0.0, c.w, c.h).abs();
+                if !self.fill.is_none() || self.stroke.visible() {
+                    frame
+                } else {
+                    c.built.as_ref().map(|b| b.content).filter(|r| r.width() > 0.0 && r.height() > 0.0).unwrap_or(frame)
+                }
+            }
+            Geom::Pack(p) => p.bounds(),
             Geom::Path(p) => {
                 let b = p.to_bez();
                 if b.elements().is_empty() {
@@ -2709,6 +2728,9 @@ pub struct Node {
     /// mirrored or in a line) that follow it as it changes; «Expandir» makes them objects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<Repeat>,
+    /// Stitch: how it's embroidered (None: it isn't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stitch: Option<Box<crate::stitch::StitchSpec>>,
 }
 
 /// How an advanced repeat lays out its copies (Illustrator's Repeat, Affinity's power duplicate,
@@ -2906,6 +2928,7 @@ impl Node {
             appearance: vec![],
             symbol: None,
             repeat: None,
+            stitch: None,
         }
     }
     /// The box an advanced repeat lays its copies out from: the object's own on the page.

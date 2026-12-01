@@ -1,8 +1,9 @@
 # Hoja de ruta
 
-Los modos nuevos llegan después de Pixel, con la misma ventana que el resto: la barra de
-herramientas y las opciones de la herramienta a la izquierda, y las capas a la derecha. Los que
-faltan aparecen en **Modos** (los tres puntos de la barra superior) como «En preparación».
+Los modos llegan después de Pixel, con la misma ventana que el resto: la barra de herramientas y
+las opciones de la herramienta a la izquierda, y las capas a la derecha. Su orden (el de la barra
+y el de los atajos ⌃1…⌃9), como lo pidió la persona el 30 de noviembre de 2026: Draw, Form, Pixel,
+Trace, Board, Chart, Graph, Pack y Stitch.
 
 ## Trace — vectorizado de imágenes (hecho)
 
@@ -36,7 +37,9 @@ modo en la barra (⌃4), con las herramientas Selección, Vectorizar imagen, Man
 ## Graph — diagramas (hecho)
 
 Referencias: OmniGraffle, Lucidchart, MindNode y XMind. Motor propio (src/graph.rs) y modo en la
-barra (⌃5), con las herramientas Selección, Diagrama, Enlace, Texto, Mano y Zoom.
+barra (⌃7), con las herramientas Selección, Diagrama, Enlace, Texto, Mano y Zoom. Su marco se
+ajusta a sus ideas (sin margen), queda elegido con Selección al crearlo y se elige con un clic
+dentro de él.
 
 - Seis tipos que se ordenan solos: mapa mental (ramas equilibradas a los dos lados), organigrama
   y árbol (árbol ordenado por niveles, cada jefe centrado sobre su equipo), diagrama de flujo
@@ -63,7 +66,9 @@ barra (⌃5), con las herramientas Selección, Diagrama, Enlace, Texto, Mano y Z
 ## Chart — gráficos de datos (hecho)
 
 Referencias: Numbers, Keynote, Excel, LibreOffice Calc y OnlyOffice. Motor propio (src/chart.rs)
-y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Mano y Zoom.
+y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Mano y Zoom. Su marco se
+ajusta a lo que muestra (título, ejes, leyenda) salvo que tenga fondo o borde, queda elegido con
+Selección al crearlo y se elige con un clic dentro de él.
 
 - Dieciséis tipos: columnas, barras, líneas, áreas, circular, anillo, dispersión, burbujas,
   radial, mixto (columnas, líneas y áreas con segundo eje), cascada, embudo, histograma (con
@@ -88,10 +93,10 @@ y modo en la barra (⌃6), con las herramientas Selección, Gráfico, Texto, Man
   borde) que se mueve, escala, imprime y exporta (SVG con texto real); «Convertir en objetos» lo
   deja como formas, líneas y marcos de texto editables en Draw, Form y Pixel.
 
-## Tabla — tablas (hecho)
+## Board — tablas (hecho)
 
 Referencias: InDesign, Pages, Numbers, Affinity Publisher y CorelDRAW. Sustituye a la antigua
-herramienta Tabla (su código se quitó). Modo en la barra (⌃7) con Selección, Celdas, Texto, Mano y
+herramienta Tabla (su código se quitó). Antes se llamaba «Tabla». Modo en la barra (⌃5) con Selección, Celdas, Texto, Mano y
 Zoom; sus documentos nuevos son de Form (src/tablemode.rs, src/formulas.rs).
 
 - «Crear tabla…» (paleta o Insertar ▸ Tabla…): General (nombre, columnas, filas), Opciones (filas
@@ -109,7 +114,7 @@ Zoom; sus documentos nuevos son de Form (src/tablemode.rs, src/formulas.rs).
   errores #REF!, #DIV/0!, #NOMBRE?, #VALOR!, #CICLO!; las referencias siguen a sus celdas al
   insertar o borrar filas y columnas.
 
-## Hecho el 29 de noviembre de 2026 (además de Tabla)
+## Hecho el 29 de noviembre de 2026 (además de Board)
 
 - Transformar: punto de referencia gráfico (esquinas, lados y centro) y transformar la selección
   entera o cada objeto desde su propio punto.
@@ -135,35 +140,51 @@ Zoom; sus documentos nuevos son de Form (src/tablemode.rs, src/formulas.rs).
 - Nada se sale de su paleta ni de su ventana: la comprobación PRESSCRAFT_TEST=overflow recorre
   todos los modos, herramientas, paletas y ventanas y lista lo que no cabe.
 
-## Pack — embalajes y cajas (próximo)
+## Pack — embalajes y cajas (hecho)
 
-Referencias: templatemaker.nl y Pacdora (notas en research/observe/2026-11-29).
+Referencias: templatemaker.nl y Pacdora (notas en research/observe/2026-11-29). Motor propio
+(src/pack.rs) y modo en la barra (⌃8), con Selección, Envase, Texto, Marcos de imagen, Formas y
+figuras, Mano y Zoom; sus documentos nuevos son de Form.
 
-- Plantillas paramétricas: cajas con tapa, plegables, rígidas, bandejas, con cierre lateral,
-  expositores, sobres, bolsas de papel, almohadas, briks, cajas de envío, cilindros y conos a
-  inglete, pirámides, poliedros, esferas en gajos, estrellas y cajas a medida.
-- Medidas interiores o exteriores, grosor del material, solapas, pestañas y zonas de pegado.
-- Líneas de corte, hendido, perforado y sangrado en tintas planas de troquel; exportar PDF, DXF y
-  SVG para plotters de corte.
-- El diseño de cada cara en Draw o Form, y la caja plegada en 3D (con animación de plegado).
+- Trece plantillas paramétricas: cajas de solapas invertidas y rectas, caja de envío, caja con
+  tapa (base y tapa), bandeja, almohada, sobre, bolsa de papel con fuelles, caja de cerillas
+  (cajón y funda), pirámide y caja poligonal de n lados, cilindro y los cinco sólidos platónicos.
+- Medidas interiores o exteriores, material (cartulina blanca o kraft, microcanal, cartón gris) y
+  su grosor, solapas, pegado; el troquel se rehace al cambiar cualquier medida.
+- Corte (continuo, unido en líneas seguidas), hendido (discontinuo), zonas de pegado, sangrado,
+  nombres de las caras y medidas; Corte y Hendido son tintas planas del documento.
+- Pestañas de pegado automáticas en sólidos, pirámides y prismas: se buscan las aristas que se
+  juntan al plegar.
+- Vista 3D: la caja plegada con el diseño de la página en sus caras, que se gira con el puntero y
+  se pliega y despliega paso a paso.
+- Exportar el troquel solo: PDF vectorial con las tintas planas Corte y Hendido, DXF (capas CORTE,
+  HENDIDO y SANGRADO) y SVG; «Convertir en objetos».
 
-## Stitch — bordados (próximo)
+## Stitch — bordados (hecho)
 
 Referencias: Stitch Console, Ink/Stitch, Hatch, Wilcom y Embrilliance (notas en
-research/observe/2026-11-29).
+research/observe/2026-11-29). Motor propio (src/stitch.rs) y modo en la barra (⌃9), con
+Selección, Puntadas, Texto, Formas y figuras, Dibujo, Mano y Zoom; sus documentos son de Draw y la
+página es el bastidor.
 
-- Puntadas sobre curvas: corrido, satén (columnas) y relleno (tatami), con densidad, ángulo,
-  compensación de tirón y refuerzo (underlay).
-- Autodigitalizar una imagen con Trace: colores elegidos, fondo sin bordar, formas a relleno,
-  satén o corrido.
-- Orden de bordado, cambios de hilo y menos saltos; bastidores de las máquinas habituales.
-- Vista realista del hilo y simulación puntada a puntada; recuento de puntadas.
-- Texto en arco, monogramas y letras para bordar; repetición en fila, cuadrícula o anillo.
-- Exportar DST, PES, PEC, JEF, VP3, EXP, XXX, U01 y TBF.
+- Cualquier objeto del Lienzo se borda (un clic con Puntadas o «Convertir en bordado»): formas,
+  logotipos agrupados, dibujos y textos con cualquier fuente instalada o activa (también las de
+  FontCraft); una imagen se autodigitaliza con Trace (colores, fondo sin bordar, detalle).
+- Puntadas: relleno tatami (ángulo, densidad, largo, desfase entre filas), satén (ancho del
+  trazo o propio, grosor variable incluido) y corrido (sencillo o triple), con refuerzo,
+  compensación de tirón, remates y el contorno de los rellenos; puntadas manuales importadas.
+- Diseño: puntadas, colores, saltos y cortes, tamaño, hilo y tiempo; bastidores habituales;
+  cambios de hilo y cortes donde hacen falta.
+- Vista de hilo real (sombra, volumen y brillo) y simulación puntada a puntada con la aguja.
+- Archivos para bordadoras: DST (Tajima), PES y PEC (Brother), JEF (Janome) y EXP (Melco), que
+  también se importan.
 
-## Pendiente (repaso del 29 de noviembre de 2026)
+## Pendiente (repaso del 30 de noviembre de 2026)
 
-- Pack y Stitch: los dos modos siguientes (arriba, lo observado).
+- Pack: brik (tejado a dos aguas), expositores y cajas con fondo automático; perforados.
+- Stitch: VP3, XXX, U01 y TBF; monogramas y letras digitalizadas a mano; ordenar el diseño por
+  colores para reducir cambios de hilo; recorridos por el borde en vez de saltos dentro de un
+  relleno.
 - Texto dentro de cualquier forma cerrada de Draw y Form (como las formas de Pages y Keynote):
   hoy se consigue agrupando forma y texto, como hace «Convertir en objetos».
 - Graph, lo que aún tiene Visio: contenedores y calles (diagramas de flujo funcionales), saltos

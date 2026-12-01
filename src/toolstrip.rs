@@ -96,6 +96,8 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Rect3 => "Rectángulo girado: base en dos clics y alto",
         Tool::Ellipse3 => "Elipse girada: eje en dos clics y ancho",
         Tool::Cell => "Celdas de las tablas: elegirlas, combinarlas y escribir en ellas",
+        Tool::Pack => "Cajas, sobres y bolsas a medida, con su troquel",
+        Tool::Stitch => "Convierte cualquier objeto en bordado",
         Tool::Calligraphic => "Trazo de plumilla, grueso según el ángulo",
         Tool::Mesh => "Relleno de malla con un color por nodo",
         Tool::Outline => "Grosor, estilo, puntas y flechas del trazado",

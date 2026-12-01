@@ -346,7 +346,8 @@ impl App {
             // The grid goes on the paper, under the page's objects.
             let look = tab.doc.look;
             let grid = grid.then_some(crate::render::GridDraw { size: look.grid_size, kind: look.grid_kind, major: look.grid_major, color: look.grid });
-            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline, draft, page_number: std::cell::Cell::new(None), grid };
+            let stitches = self.persona == crate::app::Persona::Stitch && self.stitch.realistic;
+            let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline, draft, page_number: std::cell::Cell::new(None), grid, stitches };
             let base = Affine::translate((dev_pan.0 as f64, dev_pan.1 as f64)) * Affine::scale(ppp as f64 * tab.zoom);
             let origins = tab.origins();
             // Pixel views show each page as the document's own pixels (twice as many for

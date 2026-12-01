@@ -763,7 +763,7 @@ impl App {
         *budget -= 1;
         let pg = tab.pages().get(pi)?;
         let scale = (200.0 / pg.w.max(pg.h)).min(1.0);
-        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(if tab.masters_view { None } else { Some(tab.doc.page_number(pi)) }), grid: None };
+        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(if tab.masters_view { None } else { Some(tab.doc.page_number(pi)) }), grid: None, stitches: false };
         let pm = crate::render::render_page_image(&rctx, pg, scale, false)?;
         let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
         let tex = ctx.load_texture(format!("thumb-{ai}-{pi}"), img, egui::TextureOptions::LINEAR);
@@ -821,20 +821,6 @@ impl App {
                     if resp.on_hover_text(crate::keys::os(&format!("{} {} (⌃{key} cambia a este estudio)", if on { "Ocultar" } else { "Mostrar" }, p.name()))).clicked() {
                         toggle = Some(p);
                     }
-                }
-                // The modes in preparation, after Pixel.
-                ui.add_space(6.0);
-                ui.label(RichText::new("Próximamente").font(crate::theme::semibold(12.0)).color(pal.muted));
-                for (name, icon, desc) in crate::app::UPCOMING_MODES {
-                    let w = ui.available_width();
-                    let galley = ui.painter().layout(desc.to_string(), FontId::proportional(11.0), pal.faint, w - 120.0);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(w, (32.0 + galley.size().y).max(56.0)), Sense::hover());
-                    let badge = Rect::from_min_size(r.min + Vec2::new(6.0, 10.0), Vec2::splat(36.0));
-                    ui.painter().rect_filled(badge, CornerRadius::same(9), pal.field);
-                    crate::icons::paint(ui, icon, badge.shrink(8.0), pal.faint);
-                    ui.painter().text(egui::pos2(badge.right() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, name, crate::theme::semibold(13.0), pal.muted);
-                    ui.painter().galley(egui::pos2(badge.right() + 10.0, r.top() + 24.0), galley, pal.faint);
-                    ui.painter().text(egui::pos2(r.right() - 6.0, r.top() + 15.0), Align2::RIGHT_CENTER, "En preparación", FontId::proportional(10.5), pal.faint);
                 }
             });
         });

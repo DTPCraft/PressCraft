@@ -23,8 +23,8 @@ const IN: f64 = 72.0;
 /// The kinds of document each mode offers ("Todos" lists all of them).
 pub fn categories(p: Persona) -> &'static [&'static str] {
     match p {
-        Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => &["Todos", "Impresión", "Pantalla y web", "Redes sociales", "Dispositivos", "Iconos y logotipos", "Ilustración"],
-        Persona::Layout | Persona::Table => &["Todos", "Impresión", "Libros", "Revistas", "Folletos y papelería", "Carteles", "Presentaciones"],
+        Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch => &["Todos", "Impresión", "Pantalla y web", "Redes sociales", "Dispositivos", "Iconos y logotipos", "Ilustración"],
+        Persona::Layout | Persona::Table | Persona::Pack => &["Todos", "Impresión", "Libros", "Revistas", "Folletos y papelería", "Carteles", "Presentaciones"],
         Persona::Pixel => &["Todos", "Fotografía", "Pantalla", "Redes sociales", "Dispositivos", "Arte digital", "Texturas"],
     }
 }
@@ -71,9 +71,9 @@ pub fn presets(p: Persona, cat: usize) -> Vec<Preset> {
     }
     // Trace's and Graph's new documents are Draw's.
     let p = match p {
-        Persona::Trace | Persona::Graph | Persona::Chart => Persona::Vector,
-        // Tabla's new documents are Form's.
-        Persona::Table => Persona::Layout,
+        Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch => Persona::Vector,
+        // Board's and Pack's new documents are Form's.
+        Persona::Table | Persona::Pack => Persona::Layout,
         p => p,
     };
     match (p, cat) {
@@ -94,7 +94,7 @@ pub fn presets(p: Persona, cat: usize) -> Vec<Preset> {
         (Persona::Pixel, 4) => vec![screen("iPhone", 1179.0, 2556.0), screen("iPhone Pro Max", 1290.0, 2796.0), screen("iPad Pro", 2048.0, 2732.0), screen("MacBook Pro", 3024.0, 1964.0), screen("Apple Watch", 410.0, 502.0)],
         (Persona::Pixel, 5) => vec![photo("Lienzo 3000 × 2000", 3000.0, 2000.0, 300.0), photo("Cuadrado 4096", 4096.0, 4096.0, 300.0), print_px("A3 a 300 ppp", 297.0, 420.0), photo("Panorámico", 6000.0, 2500.0, 300.0)],
         (Persona::Pixel, _) => vec![screen("Textura 512", 512.0, 512.0), screen("Textura 1024", 1024.0, 1024.0), screen("Textura 2048", 2048.0, 2048.0), screen("Textura 4096", 4096.0, 4096.0)],
-        (Persona::Trace | Persona::Graph | Persona::Chart | Persona::Table, _) => vec![],
+        (Persona::Trace | Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack | Persona::Stitch, _) => vec![],
     }
 }
 
@@ -124,7 +124,7 @@ fn apply_preset(st: &mut NewDocState, p: &Preset) {
 pub fn apply_mode(st: &mut NewDocState, p: Persona) {
     st.kind = p.doc_kind();
     st.category = 0;
-    let layout = matches!(p, Persona::Layout | Persona::Table);
+    let layout = matches!(p, Persona::Layout | Persona::Table | Persona::Pack);
     st.pages = if layout { 2 } else { 1 };
     st.facing = layout;
     st.margins = if layout { 12.7 * MM } else { 0.0 };
@@ -454,7 +454,7 @@ impl App {
             crate::colorui::profile_combo(ui, &pal, "start-profile", st.color, &mut st.profile, fw);
             ui.end_row();
             match mode {
-                Persona::Layout | Persona::Table => {
+                Persona::Layout | Persona::Table | Persona::Pack => {
                     ui.label("Páginas");
                     crate::theme::num_field!(ui, &mut st.pages, 1..=999, ui.add(egui::DragValue::new(&mut st.pages).range(1..=999)));
                     ui.end_row();
@@ -474,7 +474,7 @@ impl App {
                     crate::dialogs_ui::unit_field(ui, &mut st.bleed, st.unit, st.dpi);
                     ui.end_row();
                 }
-                Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => {
+                Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch => {
                     ui.label("Lienzos");
                     crate::theme::num_field!(ui, &mut st.pages, 1..=99, ui.add(egui::DragValue::new(&mut st.pages).range(1..=99)));
                     ui.end_row();

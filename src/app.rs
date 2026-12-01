@@ -33,14 +33,21 @@ pub enum Persona {
     /// Keynote, Excel, LibreOffice). They are objects of any document; its new documents are
     /// Draw's.
     Chart,
-    /// Tables (InDesign's, Pages' and Numbers'): made from a dialog, with rows and columns
+    /// Board: tables (InDesign's, Pages' and Numbers'), made from a dialog, with rows and columns
     /// inserted, deleted, merged, split and sized; each cell holds text, a formula, a picture or a
     /// graphic. Its new documents are Form's.
     Table,
+    /// Packaging dielines (templatemaker.nl, Pacdora): boxes, envelopes, bags and solids from
+    /// their measurements, folded in 3D. Its new documents are Form's.
+    Pack,
+    /// Embroidery (Stitch Console, Ink/Stitch, Hatch): any object stitched, simulated and written
+    /// for machines. Its new documents are Draw's.
+    Stitch,
 }
 
 impl Persona {
-    pub const ALL: [Persona; 7] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Graph, Persona::Chart, Persona::Table];
+    /// In the order the person set: Draw, Form, Pixel, Trace, Board, Chart, Graph, Pack, Stitch.
+    pub const ALL: [Persona; 9] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Table, Persona::Chart, Persona::Graph, Persona::Pack, Persona::Stitch];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -51,7 +58,9 @@ impl Persona {
             Persona::Trace => "Trace",
             Persona::Graph => "Graph",
             Persona::Chart => "Chart",
-            Persona::Table => "Tabla",
+            Persona::Table => "Board",
+            Persona::Pack => "Pack",
+            Persona::Stitch => "Stitch",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -64,6 +73,8 @@ impl Persona {
             Persona::Graph => "mode-graph",
             Persona::Chart => "mode-chart",
             Persona::Table => "mode-table",
+            Persona::Pack => "mode-pack",
+            Persona::Stitch => "mode-stitch",
         }
     }
     pub fn idx(self) -> usize {
@@ -75,6 +86,8 @@ impl Persona {
             Persona::Graph => 4,
             Persona::Chart => 5,
             Persona::Table => 6,
+            Persona::Pack => 7,
+            Persona::Stitch => 8,
         }
     }
     pub fn description(self) -> &'static str {
@@ -86,6 +99,8 @@ impl Persona {
             Persona::Graph => "Diagramas que se ordenan solos: mapas mentales, organigramas, diagramas de flujo, árboles, mapas radiales y redes, interactivos y reorganizables; desde un esquema de texto. Referencias: OmniGraffle, Lucidchart, MindNode y XMind.",
             Persona::Chart => "Gráficos de datos desde una tabla: columnas, barras, líneas, áreas, circulares y de anillo, dispersión, burbujas, radiales, mixtos, cascada, embudo, histograma, cajas, cotizaciones y rectángulos; con ejes, leyendas, etiquetas, tendencias y barras de error. Referencias: Numbers, Keynote, Excel, LibreOffice y OnlyOffice.",
             Persona::Table => "Tablas que se crean con nombre, filas, columnas, cabecera y estilo: insertar y eliminar filas y columnas, combinar y dividir celdas, altura y ancho óptimos o iguales; cada celda guarda texto, fórmulas, imágenes o gráficos. Referencias: InDesign, Pages, Numbers, Affinity Publisher y CorelDRAW.",
+            Persona::Pack => "Embalajes a medida: cajas de solapas, de envío, con tapa, bandejas, almohadas, sobres, bolsas, cajas de cerillas, pirámides, cajas poligonales, cilindros y poliedros, con líneas de corte, hendido, pegado y sangrado, la caja plegada en 3D con su diseño y el troquel en PDF, DXF o SVG. Referencias: templatemaker.nl y Pacdora.",
+            Persona::Stitch => "Bordados con cualquier objeto del Lienzo (logotipos, textos con las fuentes instaladas o activas, dibujos e imágenes digitalizadas): relleno, satén y corrido con densidad, ángulo, refuerzo y compensación; vista de hilo real, simulación puntada a puntada y archivos DST, PES, PEC, JEF y EXP. Referencias: Stitch Console, Ink/Stitch, Hatch y Embrilliance.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -97,19 +112,13 @@ impl Persona {
     }
     pub fn doc_kind(self) -> DocKind {
         match self {
-            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart => DocKind::Vector,
-            Persona::Layout | Persona::Table => DocKind::Layout,
+            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch => DocKind::Vector,
+            Persona::Layout | Persona::Table | Persona::Pack => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
     }
 }
 
-/// The modes being prepared (shown in Modos, after the others): name, icon, what it will do and
-/// the programs it studies.
-pub const UPCOMING_MODES: [(&str, &str, &str); 2] = [
-    ("Pack", "mode-pack", "Embalajes y cajas a medida: plantillas paramétricas (cajas con tapa, sobres, almohadas, bandejas, expositores, poliedros…) con líneas de corte, hendido y pegado, troquel en PDF, DXF o SVG y vista en 3D plegada. Referencias: templatemaker.nl y Pacdora."),
-    ("Stitch", "mode-stitch", "Bordados: diseños convertidos en puntadas (corrido, satén, relleno), con densidad, compensación, cambios de hilo y orden de bordado, vista realista y archivos para bordadoras (DST, PES, JEF, EXP). Referencias: Stitch Console, Ink/Stitch, Hatch y Embrilliance."),
-];
 
 /// How the canvas shows the document (Affinity's view modes): vectors drawn at screen resolution,
 /// the document's own pixels (or twice as many, for Retina screens), or outlines only.
@@ -403,6 +412,8 @@ impl DocTab {
         crate::graph::relayout_doc(&mut self.doc, fonts);
         // Charts build their pieces again when they change (Chart).
         crate::chart::rebuild_doc(&mut self.doc, fonts);
+        // Packages build their nets again when they change (Pack).
+        crate::pack::rebuild_doc(&mut self.doc, fonts);
         if self.layout_rev == self.rev {
             return;
         }
@@ -729,7 +740,7 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 7],
+    pub tools: [Tool; 9],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
     /// Graph: the chosen node or line of a diagram, and the text typed into it.
@@ -775,6 +786,9 @@ pub struct App {
     /// PRESSCRAFT_TEST=overflow: the check that everything fits in its palette or window, and
     /// what it is showing now.
     pub overflowtest: Option<crate::overflowtest::OverflowTest>,
+    /// Pack's and Stitch's own state (the 3D view; the simulation, digitizing and files).
+    pub pack: crate::packui::PackState,
+    pub stitch: crate::stitchui::StitchState,
     pub overflow_label: String,
     pub last_filter: Option<crate::filters::Filter>,
     pub composite_cache: Option<(u64, usize, Arc<tiny_skia::Pixmap>)>,
@@ -886,7 +900,7 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell, Tool::Pack, Tool::Move],
             trace: crate::traceui::TraceState::default(),
             graph: crate::graphui::GraphState::default(),
             chart: crate::chartui::ChartState::default(),
@@ -929,6 +943,8 @@ impl App {
             tooltest: (std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("alltools")).then(crate::tooltest::ToolTest::new),
             overflowtest: (std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("overflow")).then(crate::overflowtest::OverflowTest::new),
             overflow_label: String::new(),
+            pack: crate::packui::PackState::default(),
+            stitch: crate::stitchui::StitchState::default(),
             last_filter: None,
             composite_cache: None,
             cursor_pt: None,
@@ -1000,7 +1016,9 @@ impl App {
                     "trace" | "vectorizar" => Persona::Trace,
                     "graph" | "diagrama" | "diagramas" => Persona::Graph,
                     "chart" | "grafico" | "gráfico" | "graficos" | "gráficos" => Persona::Chart,
-                    "tabla" | "table" | "tablas" | "tables" => Persona::Table,
+                    "tabla" | "table" | "tablas" | "tables" | "board" => Persona::Table,
+                    "pack" | "envase" | "envases" | "caja" | "cajas" => Persona::Pack,
+                    "stitch" | "bordado" | "bordados" => Persona::Stitch,
                     _ => Persona::Layout,
                 };
                 app.open_sample(which);
@@ -1051,9 +1069,21 @@ impl App {
                 self.docs.push(tab);
                 self.active = self.docs.len() - 1;
             }
-            // Tabla: a page with example tables (a formula, merged cells, a picture, a chart).
+            // Board: a page with example tables (a formula, merged cells, a picture, a chart).
             Persona::Table => {
                 let tab = self.table_sample_tab();
+                self.docs.push(tab);
+                self.active = self.docs.len() - 1;
+            }
+            // Pack: a tuck box with its artwork, folded in the 3D view.
+            Persona::Pack => {
+                let tab = self.pack_sample_tab();
+                self.docs.push(tab);
+                self.active = self.docs.len() - 1;
+            }
+            // Stitch: an embroidered badge in a 100 mm hoop.
+            Persona::Stitch => {
+                let tab = self.stitch_sample_tab();
                 self.docs.push(tab);
                 self.active = self.docs.len() - 1;
             }
@@ -1310,6 +1340,7 @@ impl eframe::App for App {
         self.screenshot_step(&ctx, now);
         self.tool_test_step(&ctx);
         self.overflow_test_step(&ctx);
+        self.stitch_frame(&ctx);
         // Trace: the picture to trace, the trace being made in the background and the finished
         // one shown over the picture.
         self.trace_step(&ctx);
@@ -1753,6 +1784,8 @@ impl App {
                         Persona::Graph => "Organigramas, flujos y mapas",
                         Persona::Chart => "Barras, sectores y líneas",
                         Persona::Table => "Tablas con fórmulas e imágenes",
+                        Persona::Pack => "Cajas y troqueles, en 3D",
+                        Persona::Stitch => "Bordados para bordadora",
                     };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
                     if resp.on_hover_text(persona.description()).clicked() {

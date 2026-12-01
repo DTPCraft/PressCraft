@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
     pub page_number: std::cell::Cell<Option<u32>>,
     /// The grid, drawn on the paper under everything on the page (the screen only).
     pub grid: Option<GridDraw>,
+    /// Stitch: embroidered objects drawn as their stitches in thread (the screen only).
+    pub stitches: bool,
 }
 
 /// How the grid is drawn: spacing (points), kind (GRID_KINDS), stronger line every `major`
@@ -482,6 +484,11 @@ pub fn render_node(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: O
 
 /// Draws one node (and what it holds) once, where `xf` puts it.
 fn render_node_once(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Option<&Mask>) {
+    // Stitch: an embroidered object as its stitches, in thread.
+    if ctx.stitches && !ctx.outline && n.stitch.is_some() {
+        crate::stitch::draw_node(ctx, n, target, xf, clip);
+        return;
+    }
     if ctx.outline {
         draw_outline(ctx, n, target, xf, clip);
         return;
@@ -579,6 +586,12 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 }
                 crate::chart::draw(ctx, target, ch, a, clip);
                 draw_appearance(target, &n.appearance, &local, bbox, a, clip);
+                return;
+            }
+            // A package (Pack): its printed area in the object's fill, then its dieline.
+            if let Geom::Pack(pk) = &s.geom {
+                crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a, clip);
+                crate::pack::draw(ctx, target, pk, a, clip);
                 return;
             }
             // A diagram (Graph): its background when it has one, then its lines and nodes.

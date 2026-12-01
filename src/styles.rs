@@ -431,7 +431,7 @@ impl App {
         layer.children = s.nodes.clone();
         page.layers.push(layer);
         page.bg = None;
-        let rc = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
+        let rc = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false };
         crate::render::render_page(&rc, &page, &mut pm, Affine::scale(k), false);
         let img = egui::ColorImage::from_rgba_premultiplied([w as usize, hh as usize], pm.data());
         let t = ctx.load_texture(format!("symbol-{}", s.id), img, egui::TextureOptions::LINEAR);

@@ -32,7 +32,9 @@ pub fn palettes(p: Persona) -> Vec<u8> {
         Persona::Pixel => vec![P_COLOR, P_BRUSHES, P_ADJUST, P_EFFECTS, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_TRANSFORM, P_HISTORY],
         Persona::Trace => vec![P_COLOR, P_HISTOGRAM, P_NAVIGATOR, P_INFO, P_HISTORY],
         // Graph: a diagram is an object too (its colour, style, effects, place and size).
-        Persona::Graph | Persona::Chart | Persona::Table => vec![P_COLOR, P_STYLE, P_EFFECTS, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
+        Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack => vec![P_COLOR, P_STYLE, P_EFFECTS, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
+        // Stitch: Estilo holds a text's Carácter (its font, any installed or active one).
+        Persona::Stitch => vec![P_COLOR, P_STYLE, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
     }
 }
 

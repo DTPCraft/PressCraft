@@ -1345,18 +1345,20 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
     let mut bounds: Option<Rect> = None;
     let mut grow = |r: Rect| bounds = Some(bounds.map(|b| b.union(r)).unwrap_or(r));
     for n in &nodes {
-        grow(n.rect);
+        // Out to the outline drawn round each node.
+        grow(n.rect.inflate(0.5, 0.5));
         if n.hidden > 0 {
             grow(Rect::from_center_size(fold_badge(n), (18.0, 18.0)));
         }
     }
     for e in &edges {
-        grow(e.path.bounding_box());
+        grow(e.path.bounding_box().inflate(e.width / 2.0, e.width / 2.0));
         if !e.label.is_empty() {
             grow(Rect::from_center_size(e.label_at, (e.label.chars().count() as f64 * d.size * 0.6 + 12.0, d.size * 1.6)));
         }
     }
-    let bounds = bounds.unwrap_or(Rect::new(-60.0, -20.0, 60.0, 20.0)).inflate(6.0, 6.0);
+    // The diagram's box is its contents' edges (no margin round them).
+    let bounds = bounds.unwrap_or(Rect::new(-60.0, -20.0, 60.0, 20.0));
     Laid { key: d.content_key(), bounds, nodes, edges, places }
 }
 

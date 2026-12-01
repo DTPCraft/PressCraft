@@ -74,7 +74,8 @@ pub fn cards(p: Persona) -> [Vec<u8>; 3] {
         Persona::Pixel => [vec![P_COLOR, P_BRUSHES, P_HISTOGRAM], vec![P_LAYERS, P_ADJUST, P_EFFECTS], vec![P_NAVIGATOR, P_HISTORY, P_INFO, P_TRANSFORM]],
         Persona::Vector => [vec![P_COLOR, P_STROKE, P_GRADIENT], vec![P_LAYERS, P_EFFECTS, P_GLYPHS], vec![P_TRANSFORM, P_ALIGN, P_CHARACTER, P_PARAGRAPH, P_NAVIGATOR, P_HISTORY]],
         Persona::Trace => [vec![P_COLOR], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
-        Persona::Graph | Persona::Chart | Persona::Table => [vec![P_COLOR], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
+        Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack => [vec![P_COLOR], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
+        Persona::Stitch => [vec![P_COLOR], vec![P_LAYERS, P_CHARACTER], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
     }
 }
 
@@ -933,7 +934,7 @@ impl App {
         *budget = budget.saturating_sub(1);
         let pg = tab.pages().get(page)?;
         let scale = (420.0 / pg.w.max(pg.h)).min(2.0);
-        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(Some(tab.doc.page_number(page))), grid: None };
+        let rctx = crate::render::Ctx { doc: &tab.doc, fonts: &self.fonts, layouts: &tab.layouts, outline: false, draft: true, page_number: std::cell::Cell::new(Some(tab.doc.page_number(page))), grid: None, stitches: false };
         let pm = crate::render::render_page_image(&rctx, pg, scale, false)?;
         let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
         let tex = ctx.load_texture(format!("nav-{ai}"), img, egui::TextureOptions::LINEAR);

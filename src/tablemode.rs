@@ -887,11 +887,8 @@ impl App {
             if crate::dialogs_ui::primary(ui, &pal, "Crear tabla") {
                 let draft = d.clone();
                 self.create_table(&draft);
-                if self.persona != crate::app::Persona::Table {
-                    self.set_tool(Tool::Move);
-                } else {
-                    self.set_tool(Tool::Cell);
-                }
+                // Made, the table stays chosen with the selection tool.
+                self.set_tool(Tool::Move);
                 close = true;
             }
         });

@@ -393,6 +393,8 @@ impl App {
                     _ => drag(&mut plan, &mut f, a, b),
                 }
             }
+            // Stitch: a click on the grey square makes it embroidery.
+            Tool::Stitch => click(&mut plan, &mut f, r1, none),
             // Tabla: from the first cell of the table's middle row to the last one.
             Tool::Cell => drag(&mut plan, &mut f, TABLE_AT + kurbo::Vec2::new(50.0, 45.0), TABLE_AT + kurbo::Vec2::new(250.0, 75.0)),
             _ => drag(&mut plan, &mut f, a, b),

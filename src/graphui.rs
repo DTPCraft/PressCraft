@@ -331,7 +331,10 @@ impl App {
     /// Graph's keys while a node is chosen (before the other shortcuts): true when one was used.
     pub(crate) fn graph_keys(&mut self, ctx: &egui::Context) -> bool {
         self.graph.now = ctx.input(|i| i.time);
-        if self.persona != crate::app::Persona::Graph || !matches!(self.tool(), Tool::Diagram | Tool::GraphLink) || self.graph.typing.is_some() || ctx.text_edit_focused() {
+        // Its keys work with Graph's tools, and with the selection when an idea of a chosen
+        // diagram is chosen (as it is when a diagram has just been made).
+        let chosen_idea = self.tool() == Tool::Move && self.graph.sel.is_some_and(|(did, _)| self.tab().is_some_and(|t| t.sel == vec![did]));
+        if self.persona != crate::app::Persona::Graph || !(matches!(self.tool(), Tool::Diagram | Tool::GraphLink) || chosen_idea) || self.graph.typing.is_some() || ctx.text_edit_focused() {
             return false;
         }
         // A chosen node that no longer exists is let go.
@@ -535,6 +538,9 @@ impl App {
                     self.graph_choose(id, Some(r));
                     self.graph_type(id, r, None);
                 }
+                // Made, its frame stays chosen with the selection tool (its root being typed in;
+                // Tab and ↩ still add ideas to it).
+                self.set_tool(Tool::Move);
             }
             (Tool::GraphLink, None) => {
                 self.graph.sel = None;
@@ -1021,7 +1027,7 @@ impl App {
     /// Graph's cards in the options panel: the diagram (kind, direction), its style, the chosen
     /// node, text to diagram, and organising.
     pub(crate) fn graph_options(&mut self, ui: &mut egui::Ui) {
-        use crate::theme::{fold_section, pslider, section, segmented};
+        use crate::theme::{pslider, section, segmented};
         let pal = self.pal;
         let target = self.graph_target();
         let current: Option<Diagram> = target.and_then(|id| self.diagram_of(id).map(|(d, _, _)| d.clone()));
@@ -1450,6 +1456,7 @@ impl App {
         let root = self.diagram_of(made).and_then(|(d, _, _)| d.roots().first().copied());
         self.graph.sel = root.map(|r| (made, r));
         self.graph.outline = None;
+        self.set_tool(Tool::Move);
     }
 
     /// An example of the kind chosen, in the middle of the page.

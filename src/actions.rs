@@ -709,6 +709,10 @@ impl App {
             A::Insert(k) => self.insert_object(k),
             A::SetPersona(p) => self.set_persona(p),
             A::CreateTable => self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft::default())),
+            A::InsertPack => {
+                let k = self.pack.kind;
+                self.pack_insert(k);
+            }
             A::ToggleMode(p) => {
                 let mut v = self.settings.visible_modes();
                 if v.contains(&p) {

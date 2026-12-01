@@ -667,7 +667,7 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
     let booklet = st.imposition == 3;
     let bleed_s = plan.bleed * s;
     let mut sheets: Vec<Sheet> = vec![];
-    let ctx = crate::render::Ctx { doc: &tab.doc, fonts: app_fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None };
+    let ctx = crate::render::Ctx { doc: &tab.doc, fonts: app_fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(None), grid: None, stitches: false };
     let proof = crate::colormgmt::view_for(&tab.doc, 0.0);
     for (pi_plan, sp) in plan.sheets.iter().enumerate() {
         if done(sheets.len()) {

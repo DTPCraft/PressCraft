@@ -1927,6 +1927,26 @@ impl App {
             // Tabla's cells: the table's cards (the table, rows and columns, cells, size, options
             // and style).
             Tool::Cell => self.table_palette(ui),
+            // Pack's cards: the kind, measurements, material, dieline, 3D view and export.
+            Tool::Pack => self.pack_options(ui),
+            // Stitch's cards: the stitches, the design, threads, simulation and files.
+            Tool::Stitch => self.stitch_options(ui),
+            // A package chosen with the selection: Pack's cards, then its place.
+            Tool::Move if sel.len() == 1 && sel.first().is_some_and(|n| matches!(&n.kind, Kind::Shape(s) if matches!(s.geom, Geom::Pack(_)))) => {
+                self.pack_options(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+            }
+            // Stitch with the selection: the stitches first, then the objects' place (and a
+            // text's font: any installed or active one).
+            Tool::Move if self.persona == crate::app::Persona::Stitch => {
+                self.stitch_options(ui);
+                if !sel.is_empty() {
+                    section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                }
+                if text_sel {
+                    fold_section(ui, &pal, "prop-char", "Carácter", true, |ui| self.panel_character(ui));
+                }
+            }
             _ if matches!(tool, Tool::ArtText | Tool::FrameText) || editing_text => {
                 section(ui, &pal, "Carácter", None, |ui| self.panel_character(ui));
                 section(ui, &pal, "Párrafo", None, |ui| self.panel_paragraph(ui));

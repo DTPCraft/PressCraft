@@ -1108,7 +1108,8 @@ impl Chart {
                 _ => b.cartesian(area),
             }
         }
-        Built { key: self.content_key(), prims: b.prims, marks: b.marks, plot: area }
+        let content = prims_bounds(&b.prims).unwrap_or(Rect::new(0.0, 0.0, w, h));
+        Built { key: self.content_key(), prims: b.prims, marks: b.marks, plot: area, content }
     }
 }
 
@@ -1150,6 +1151,39 @@ pub struct Built {
     pub prims: Vec<Prim>,
     pub marks: Vec<Mark>,
     pub plot: Rect,
+    /// The box of everything it shows (its object's box when it has no background).
+    pub content: Rect,
+}
+
+/// The box of chart pieces: shapes, lines (with their width) and texts (their letters' height,
+/// turned as they are).
+pub fn prims_bounds(prims: &[Prim]) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    let mut grow = |r: Rect| out = Some(out.map(|o| o.union(r)).unwrap_or(r));
+    for p in prims {
+        match p {
+            Prim::Fill { path, .. } => {
+                if !path.elements().is_empty() {
+                    grow(path.bounding_box());
+                }
+            }
+            Prim::Line { path, width, .. } => {
+                if !path.elements().is_empty() {
+                    grow(path.bounding_box().inflate(width / 2.0, width / 2.0));
+                }
+            }
+            Prim::Text(t) => {
+                if t.text.trim().is_empty() {
+                    continue;
+                }
+                let x0 = -t.align * t.width;
+                let r = Rect::new(x0, -t.size * 0.78, x0 + t.width, t.size * 0.24);
+                let a = Affine::translate(t.at.to_vec2()) * Affine::rotate(t.angle);
+                grow(a.transform_rect_bbox(r));
+            }
+        }
+    }
+    out
 }
 
 /// The chart's type in regular and bold.

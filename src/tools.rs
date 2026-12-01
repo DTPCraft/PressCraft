@@ -54,8 +54,12 @@ pub enum Tool {
     /// Rectangle and ellipse by three points: a base at any angle, then the height.
     Rect3,
     Ellipse3,
-    /// Tabla's cells: chooses them (a drag, several) and types into them (a double click).
+    /// Board's cells: chooses them (a drag, several) and types into them (a double click).
     Cell,
+    /// Pack: a click makes a package of the chosen kind (or chooses one).
+    Pack,
+    /// Stitch: a click makes the object under it embroidery (a picture is digitized).
+    Stitch,
     /// A calligraphic line (pen with a nib).
     Calligraphic,
     /// Mesh fill: a grid of colours on the object.
@@ -137,6 +141,8 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Rect3 => i("Rectángulo de 3 puntos", "rect-3pt", 'M'),
         Tool::Ellipse3 => i("Elipse de 3 puntos", "ellipse-3pt", 'L'),
         Tool::Cell => i("Celdas", "table-cells", 'J'),
+        Tool::Pack => i("Envase", "pack-box", 'K'),
+        Tool::Stitch => i("Puntadas", "stitch-needle", 'U'),
         Tool::Calligraphic => i("Línea caligráfica", "calligraphy", 'B'),
         Tool::Mesh => i("Relleno de malla", "mesh", ' '),
         Tool::Outline => i("Trazado", "outline-pen", 'Q'),
@@ -180,6 +186,8 @@ const MOVE: Group = Group { name: "Selección", tools: &[Tool::Move] };
 const FRAMES: Group = Group { name: "Marcos de imagen", tools: &[Tool::RectFrame, Tool::EllipseFrame] };
 const ART_TEXT: Group = Group { name: "Texto", tools: &[Tool::ArtText] };
 const CELLS: Group = Group { name: "Celdas", tools: &[Tool::Cell] };
+const PACK: Group = Group { name: "Envase", tools: &[Tool::Pack] };
+const STITCH: Group = Group { name: "Puntadas", tools: &[Tool::Stitch] };
 // 3 — Shapes and lines: «Formas y figuras» (FORMS, by collection), drawing, artistic lines and
 // connectors.
 const DRAW: Group = Group { name: "Dibujo", tools: &[Tool::Pen, Tool::Pencil, Tool::Line] };
@@ -339,6 +347,12 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
         Persona::Chart => vec![Some(&MOVE), None, Some(&CHART), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
         // Tabla: the selection (whole tables), the cells, text for notes beside them, the view.
         Persona::Table => vec![Some(&MOVE), None, Some(&CELLS), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
+        // Pack: the selection, the package tool, and what designs its faces (text, pictures,
+        // shapes), the view.
+        Persona::Pack => vec![Some(&MOVE), None, Some(&PACK), None, Some(&ART_TEXT), Some(&FRAMES), Some(&*FORMS), None, Some(&HAND), Some(&ZOOM)],
+        // Stitch: the selection, the stitch tool, and what draws what's embroidered (text in any
+        // font, shapes, the pen and pencil), the view.
+        Persona::Stitch => vec![Some(&MOVE), None, Some(&STITCH), None, Some(&ART_TEXT), Some(&*FORMS), Some(&DRAW), None, Some(&HAND), Some(&ZOOM)],
     }
 }
 
@@ -381,6 +395,8 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Blur | Tool::Sharpen | Tool::Smudge => "Pinta sobre los píxeles para desenfocar, enfocar o arrastrar el color.",
         Tool::Dodge | Tool::Burn | Tool::Sponge => "Pinta para aclarar, oscurecer o quitar saturación.",
         Tool::Rect3 | Tool::Ellipse3 => "Arrastra la base (en cualquier ángulo), suelta y mueve el puntero para dar la altura; haz clic para terminar.",
+        Tool::Pack => "Haz clic en el Lienzo para crear el envase elegido (queda elegido con la herramienta Selección); haz clic en uno para elegirlo.",
+        Tool::Stitch => "Haz clic en cualquier objeto (una forma, un texto, un logotipo agrupado) para bordarlo; en una imagen, para digitalizarla.",
         Tool::Cell => "Clic: elige una celda. Arrastrar o ⇧clic: elige varias. Doble clic: escribe en ella (Retorno: la de abajo; Tab: la siguiente; Esc: termina).",
         Tool::Calligraphic => "Arrastra para trazar una línea caligráfica: el grosor cambia con la dirección, como una plumilla.",
         Tool::Mesh => "Haz clic en un objeto para darle un relleno de malla; luego elige un nodo y su color en la paleta.",
@@ -803,13 +819,10 @@ fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
             let lp = inv * pt;
             let scale = s.xf.a().determinant().abs().sqrt().max(1e-6);
             let ltol = tol / scale;
-            // A chart is taken anywhere in its box, as a picture is.
-            if let Geom::Chart(c) = &s.geom {
-                return kurbo::Rect::new(0.0, 0.0, c.w, c.h).abs().inflate(ltol, ltol).contains(lp);
-            }
-            // A diagram is taken by its nodes and lines (and its background, when it has one).
-            if let Geom::Diagram(d) = &s.geom {
-                return crate::graph::hits(d, lp, ltol) || (!s.fill.is_none() && d.bounds().contains(lp));
+            // A chart, a diagram or a package is taken anywhere in its box (a click inside its
+            // frame), as a picture is.
+            if matches!(s.geom, Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)) {
+                return s.local_bounds().inflate(ltol, ltol).contains(lp);
             }
             let bez = s.geom.to_bez();
             let sw = if s.stroke.lines.is_empty() { s.stroke.width } else { 2.0 * s.stroke.band_width() };
@@ -869,8 +882,22 @@ pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
             t.w = r.width().max(4.0);
             t.h = r.height().max(4.0);
         }
-        // A diagram scales as a whole (its layout keeps its own sizes), as a picture does.
-        Kind::Shape(s) if matches!(s.geom, Geom::Diagram(_)) => s.xf.set(m * s.xf.a()),
+        // A diagram scales as a whole (its layout keeps its own sizes), as a picture does; so
+        // does a package (its measurements are set in Pack).
+        Kind::Shape(s) if matches!(s.geom, Geom::Diagram(_) | Geom::Pack(_)) => s.xf.set(m * s.xf.a()),
+        // A chart's box is what it shows: the frame it's laid out in grows or shrinks as much.
+        Kind::Shape(s) if matches!(s.geom, Geom::Chart(_)) && own(s.xf.a()).is_some() => {
+            let xf = s.xf.a();
+            let a = own(xf).unwrap_or(Affine::IDENTITY);
+            let lb = s.local_bounds();
+            let r = a.transform_rect_bbox(lb);
+            s.xf.set(xf * Affine::translate((r.x0 - lb.x0, r.y0 - lb.y0)));
+            if let Geom::Chart(c) = &mut s.geom {
+                let (sw, sh) = ((c.w - lb.width()).max(0.0), (c.h - lb.height()).max(0.0));
+                c.w = (r.width() + sw).max(20.0);
+                c.h = (r.height() + sh).max(20.0);
+            }
+        }
         Kind::Shape(s) if !matches!(s.geom, Geom::Path(_)) && own(s.xf.a()).is_some() => {
             let xf = s.xf.a();
             let a = own(xf).unwrap_or(Affine::IDENTITY);

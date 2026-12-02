@@ -247,14 +247,6 @@ pub fn active() -> View {
     ACTIVE.with(|a| a.borrow().clone())
 }
 
-/// Runs `f` (a drawing) with an HDR exposure applied to every colour drawn (none: as they are).
-pub fn with_exposure<R>(exposure: Option<f32>, f: impl FnOnce() -> R) -> R {
-    let was = EXPOSE.with(|e| e.replace(exposure));
-    let r = f();
-    EXPOSE.with(|e| e.set(was));
-    r
-}
-
 /// Sets the HDR exposure colours are drawn with from now on; returns the one there was.
 pub fn swap_exposure(exposure: Option<f32>) -> Option<f32> {
     EXPOSE.with(|e| e.replace(exposure))

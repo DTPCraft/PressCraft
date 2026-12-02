@@ -1379,7 +1379,7 @@ impl<'a> Em<'a> {
         }
         match &s.geom {
             Geom::Table(t) => {
-                self.table(out, t, a);
+                self.table(out, &t.shown(), a);
                 return;
             }
             Geom::Chart(c) => {
@@ -1544,7 +1544,7 @@ impl<'a> Em<'a> {
     /// A diagram as graph.rs draws it: its lines (dashed, with arrowheads), its nodes' shapes
     /// and text, folded nodes' badges and the lines' labels.
     fn diagram(&mut self, out: &mut Ops, d: &crate::graph::Diagram, a: Affine) {
-        use crate::graph::{edge_body, edge_heads, fold_badge, line_h, shape_path, text_top, NodeShape};
+        use crate::graph::{edge_body, edge_heads, fold_badge, line_places, node_band, node_outline, node_rules, NodeShape};
         let fonts = self.fonts;
         let laid = match d.laid_now() {
             Some(l) => l.clone(),
@@ -1552,6 +1552,17 @@ impl<'a> Em<'a> {
         };
         let regular = fonts.face(&d.font, "Regular");
         let bold = fonts.face(&d.font, "Bold").or_else(|| regular.clone());
+        // What it draws besides (a Gantt's grid and bars, an Ishikawa's spine), under the lines.
+        for dc in &laid.decor {
+            if let Some(c) = dc.fill {
+                let mut p = dc.path.clone();
+                p.apply_affine(a);
+                self.solid(out, &p, c, Rule::NonZero);
+            }
+            if let Some((c, w)) = dc.stroke {
+                self.plain_line(out, &dc.path, c, w, Cap::Butt, Join::Miter, &dc.dash, a);
+            }
+        }
         for e in &laid.edges {
             let dash: Vec<f64> = if !e.pattern.is_empty() {
                 e.pattern.iter().map(|v| (v * e.width).max(0.1)).collect()
@@ -1570,31 +1581,50 @@ impl<'a> Em<'a> {
             }
         }
         for n in &laid.nodes {
-            let outline = shape_path(n.shape, n.rect);
+            let outline = node_outline(n);
+            // Turned round its middle as it says.
+            let na = if n.rotate.abs() > 0.01 { a * Affine::rotate_about(n.rotate.to_radians(), n.rect.center()) } else { a };
             match n.shape {
-                NodeShape::Underline => self.plain_line(out, &outline, n.accent, n.accent_w, Cap::Round, Join::Miter, &[], a),
-                NodeShape::Plain => {}
+                NodeShape::Underline if n.path.is_none() => self.plain_line(out, &outline, n.accent, n.accent_w, Cap::Round, Join::Miter, &[], na),
+                NodeShape::Plain if n.path.is_none() => {}
                 _ => {
                     match &n.paint {
-                        Some(p) => self.fill(out, &outline, p, n.rect, a, Rule::NonZero),
+                        Some(p) => self.fill(out, &outline, p, n.rect, na, Rule::NonZero),
                         None => {
                             let mut o = outline.clone();
-                            o.apply_affine(a);
+                            o.apply_affine(na);
                             self.solid(out, &o, n.fill, Rule::NonZero);
                         }
                     }
-                    self.plain_line(out, &outline, n.stroke, 1.0, Cap::Butt, Join::Miter, &[], a);
+                    // An entity's name band and the rules between compartments.
+                    if let Some((band, c)) = node_band(n) {
+                        let mut b = band;
+                        b.apply_affine(na);
+                        self.solid(out, &b, c, Rule::NonZero);
+                    }
+                    let line_c = n.outline.as_ref().and_then(|s| s.paint.main_color()).unwrap_or(n.stroke);
+                    for rule in node_rules(n) {
+                        self.plain_line(out, &rule, line_c, 1.0, Cap::Butt, Join::Miter, &[], na);
+                    }
+                    match &n.outline {
+                        Some(st) => self.stroke(out, &outline, st, n.rect, na, true),
+                        None => self.plain_line(out, &outline, n.stroke, 1.0, Cap::Butt, Join::Miter, &[], na),
+                    }
                 }
             }
-            let th: f64 = n.lines.iter().map(line_h).sum();
-            let mut y = text_top(n, th);
-            for l in &n.lines {
-                let face = if l.bold { bold.as_ref() } else { regular.as_ref() };
+            for (l, at) in n.lines.iter().zip(line_places(n)) {
+                let style = match (l.bold, l.italic) {
+                    (true, true) => "Bold Italic",
+                    (true, false) => "Bold",
+                    (false, true) => "Italic",
+                    _ => "Regular",
+                };
+                let own = n.font.as_ref().and_then(|f| fonts.face(f, style).or_else(|| fonts.face(f, if l.bold { "Bold" } else { "Regular" })).or_else(|| fonts.face(f, "Regular")));
+                let face = own.or_else(|| if l.bold { bold.clone() } else { regular.clone() });
                 let Some(face) = face else { break };
-                let base = y + diagram_baseline(l, face);
-                let path = shaped(face, &l.text, l.size, a * Affine::translate((n.rect.center().x - l.w / 2.0, base)));
-                self.solid(out, &path, n.ink, Rule::NonZero);
-                y += line_h(l);
+                let base = at.y + diagram_baseline(l, &face);
+                let path = shaped(&face, &l.text, l.size, na * Affine::translate((at.x, base)));
+                self.solid(out, &path, l.ink.unwrap_or(n.ink), Rule::NonZero);
             }
             // Folded: a badge with how many ideas it hides.
             if n.hidden > 0 {
@@ -1628,6 +1658,14 @@ impl<'a> Em<'a> {
             self.plain_line(out, &pill, e.color, 0.8, Cap::Butt, Join::Miter, &[], a);
             let path = shaped(face, &e.label, size, a * Affine::translate((e.label_at.x - w / 2.0, e.label_at.y + size * 0.35)));
             self.solid(out, &path, Rgba::hex(DIAGRAM_INK), Rule::NonZero);
+        }
+        // The diagram's own texts (a Gantt's weeks and days).
+        for lb in &laid.labels {
+            let face = if lb.bold { bold.as_ref() } else { regular.as_ref() };
+            let Some(face) = face else { break };
+            let w: f64 = face.shape(&lb.text).iter().map(|g| g.adv).sum::<f64>() * lb.size;
+            let path = shaped(face, &lb.text, lb.size, a * Affine::translate((lb.at.x - w * lb.align, lb.at.y)));
+            self.solid(out, &path, lb.color, Rule::NonZero);
         }
     }
 

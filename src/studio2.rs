@@ -505,33 +505,46 @@ impl App {
                 "La selección gira, se voltea y cambia de tamaño desde este punto."
             },
         );
-        // Rotation of a single object (from its transform).
-        let rot = self.tab().and_then(|t| if t.sel.len() == 1 { t.first_selected().and_then(|n| n.xf()) } else { None }).map(|a| {
+
+        // Its rotation and its slant (one object: as they are; several: a change for all).
+        let one = self.tab().and_then(|t| if t.sel.len() == 1 { t.first_selected().and_then(|n| n.xf()) } else { None });
+        let (r0, k0) = one.map(|a| {
             let c = a.as_coeffs();
-            c[1].atan2(c[0]).to_degrees()
+            let theta = c[1].atan2(c[0]);
+            // The slant once the turn is taken off: x' = sx·x + k·y, y' = sy·y.
+            let (cs, sn) = (theta.cos(), theta.sin());
+            let k = cs * c[2] + sn * c[3];
+            let sy = -sn * c[2] + cs * c[3];
+            (theta.to_degrees(), if sy.abs() > 1e-9 { (k / sy).atan().to_degrees() } else { 0.0 })
+        }).unwrap_or((0.0, 0.0));
+        let (mut r, mut k) = (r0, k0);
+        egui::Grid::new("xf-turn").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
+            ui.label(RichText::new("Ángulo").size(12.0));
+            if crate::theme::num_field!(ui, &mut r, -360.0..=360.0, ui.add(egui::DragValue::new(&mut r).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
+                let d = (r - r0).to_radians();
+                self.transform_selection("Rotar", &move |c| kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(d) * kurbo::Affine::translate(-c.to_vec2()));
+            }
+            ui.label(RichText::new("Inclinación").size(12.0)).on_hover_text("Deformación horizontal (el lado de arriba se desplaza respecto al de abajo)");
+            if crate::theme::num_field!(ui, &mut k, -80.0..=80.0, ui.add(egui::DragValue::new(&mut k).range(-80.0..=80.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
+                // The slant changed by itself, in the object's own frame (its turn kept).
+                let theta = r0.to_radians();
+                let dk = k.to_radians().tan() - k0.to_radians().tan();
+                self.transform_selection("Inclinar", &move |c| {
+                    let shear = kurbo::Affine::new([1.0, 0.0, dk, 1.0, 0.0, 0.0]);
+                    kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(theta) * shear * kurbo::Affine::rotate(-theta) * kurbo::Affine::translate(-c.to_vec2())
+                });
+            }
+            ui.end_row();
         });
-        if let Some(r0) = rot {
-            let mut r = r0;
-            ui.horizontal(|ui| {
-                ui.label("Rotación");
-                if crate::theme::num_field!(ui, &mut r, -360.0..=360.0, ui.add(egui::DragValue::new(&mut r).range(-360.0..=360.0).speed(0.5).suffix("°"))).changed() {
-                    let d = (r - r0).to_radians();
-                    self.transform_selection("Rotar", &move |c| kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(d) * kurbo::Affine::translate(-c.to_vec2()));
-                }
-            });
-        }
         ui.horizontal(|ui| {
             let ctx = ui.ctx().clone();
-            for (icon, tip, a) in [("flip-horizontal-2", "Voltear horizontal", Action::FlipH), ("flip-vertical-2", "Voltear vertical", Action::FlipV), ("rotate-ccw", "Rotar 90° a la izquierda", Action::Rotate(-90)), ("rotate-cw", "Rotar 90° a la derecha", Action::Rotate(90))] {
+            ui.label(RichText::new("Reflejar").size(12.0));
+            for (icon, tip, a) in [("flip-horizontal-2", "Reflejo horizontal", Action::FlipH), ("flip-vertical-2", "Reflejo vertical", Action::FlipV), ("rotate-ccw", "Girar 90° a la izquierda", Action::Rotate(-90)), ("rotate-cw", "Girar 90° a la derecha", Action::Rotate(90))] {
                 if icon_button(ui, &pal, icon, 26.0, false, tip).clicked() {
                     self.action(a, &ctx);
                 }
             }
         });
-        // Copies that each add the same change (Duplicación avanzada).
-        self.duplicate_section(ui);
-        // Live copies of the object: radial, grid, mirror or linear.
-        self.repeat_section(ui);
     }
 
     pub(crate) fn panel_align(&mut self, ui: &mut egui::Ui) {

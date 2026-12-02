@@ -41,6 +41,29 @@ pub fn is_ink(c: Rgba, ink: Rgba) -> bool {
     (c.r - ink.r).abs() < 0.0015 && (c.g - ink.g).abs() < 0.0015 && (c.b - ink.b).abs() < 0.0015
 }
 
+/// An ink at a tint (0..1: how much of it, the paper's white making up the rest).
+pub fn tint(ink: Rgba, k: f32) -> Rgba {
+    let k = k.clamp(0.0, 1.0);
+    Rgba { r: 1.0 - (1.0 - ink.r) * k, g: 1.0 - (1.0 - ink.g) * k, b: 1.0 - (1.0 - ink.b) * k, a: ink.a }
+}
+
+/// How much of ink `ink` colour `c` is, when it's a tint of it (1: the ink itself).
+pub fn tint_of(c: Rgba, ink: Rgba) -> Option<f32> {
+    // The channel the ink darkens most tells how much of it there is.
+    let d = [1.0 - ink.r, 1.0 - ink.g, 1.0 - ink.b];
+    let (i, most) = d.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if most < 0.02 {
+        return is_ink(c, ink).then_some(1.0);
+    }
+    let ch = [c.r, c.g, c.b][i];
+    let k = (1.0 - ch) / most;
+    if !(0.004..=1.0015).contains(&k) {
+        return None;
+    }
+    let t = tint(ink, k);
+    ((t.r - c.r).abs() < 0.004 && (t.g - c.g).abs() < 0.004 && (t.b - c.b).abs() < 0.004).then_some(k.min(1.0))
+}
+
 /// A colour as the plate being printed shows it (unchanged when no plate is).
 #[inline]
 pub fn filter(c: Rgba) -> Rgba {
@@ -50,7 +73,7 @@ pub fn filter(c: Rgba) -> Rgba {
     PLATE.with(|p| match &*p.borrow() {
         None => c,
         Some(Plate::Process(spots)) => {
-            if spots.iter().any(|s| is_ink(c, *s)) {
+            if spots.iter().any(|s| is_ink(c, *s) || tint_of(c, *s).is_some()) {
                 Rgba { r: 1.0, g: 1.0, b: 1.0, a: c.a }
             } else {
                 c
@@ -59,6 +82,8 @@ pub fn filter(c: Rgba) -> Rgba {
         Some(Plate::Spot(ink)) => {
             if is_ink(c, *ink) {
                 Rgba { r: 0.0, g: 0.0, b: 0.0, a: c.a }
+            } else if let Some(k) = tint_of(c, *ink) {
+                Rgba { r: 1.0 - k, g: 1.0 - k, b: 1.0 - k, a: c.a }
             } else {
                 Rgba { r: 1.0, g: 1.0, b: 1.0, a: c.a }
             }

@@ -131,7 +131,9 @@ pub fn apply_mode(st: &mut NewDocState, p: Persona) {
     st.columns = if layout { 2 } else { 1 };
     st.gutter = 4.2 * MM;
     st.bleed = if layout { 3.0 * MM } else { 0.0 };
-    st.color = if layout { ColorMode::Cmyk } else { ColorMode::Rgb };
+    // Print first: every mode's new documents start in CMYK (the person chooses otherwise).
+    let _ = layout;
+    st.color = ColorMode::Cmyk;
     st.transparent = false;
     if let Some(first) = presets(p, 0).first() {
         apply_preset(st, first);

@@ -180,6 +180,11 @@ pub fn doc_from_pixmap(pm: tiny_skia::Pixmap, title: &str) -> Document {
 }
 
 pub fn open_any(path: &Path) -> Result<Document, String> {
+    open_any_with(path, None)
+}
+
+/// The same, with the installed fonts to give an SVG's texts their own (and measure them).
+pub fn open_any_with(path: &Path, fonts: Option<&crate::text::FontDb>) -> Result<Document, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Documento".into());
     match ext.as_str() {
@@ -191,12 +196,12 @@ pub fn open_any(path: &Path) -> Result<Document, String> {
             crate::foreign::open_foreign(path, &bytes, &stem)
         }
         "svg" => {
-            let (nodes, w, h) = import_svg(path)?;
+            let mut s = read_svg(path)?;
             let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
                 title: stem,
                 kind: DocKind::Vector,
-                w: w.max(1.0),
-                h: h.max(1.0),
+                w: s.w.max(1.0),
+                h: s.h.max(1.0),
                 pages: 1,
                 facing: false,
                 margins: 0.0,
@@ -209,13 +214,38 @@ pub fn open_any(path: &Path) -> Result<Document, String> {
                 profile: None,
                 transparent: false,
             });
+            if let Some(f) = fonts {
+                crate::svgtext::resolve(&mut s.texts, f);
+            }
+            // Its texts as editable text (their ids kept: their stories point at them).
+            let texts: Vec<(Option<String>, Node)> = s.texts.iter().map(|t| (t.layer.clone(), crate::svgtext::text_node(&mut doc, t))).collect();
             let mut next = doc.next_id + 1;
-            if let Some(l) = doc.pages[0].layers.first_mut() {
-                for mut n in nodes {
-                    n.reassign_ids(&mut next);
-                    l.children.push(n);
+            // Its layers (Inkscape's, Illustrator's) as layers; the rest in the first one.
+            let mut base = doc.pages[0].layers.first().cloned().unwrap_or_else(|| Node::new(0, "Capa 1", Kind::Group));
+            base.children.clear();
+            let mut named: Vec<(String, Node)> = vec![];
+            for mut n in s.nodes {
+                n.reassign_ids(&mut next);
+                match s.layers.iter().find(|(id, _)| matches!(n.kind, Kind::Group) && *id == n.name) {
+                    Some((id, label)) => {
+                        n.name = label.clone();
+                        named.push((id.clone(), n));
+                    }
+                    None => base.children.push(n),
                 }
             }
+            for (layer, t) in texts {
+                match layer.and_then(|l| named.iter_mut().find(|(id, _)| *id == l)) {
+                    Some((_, l)) => l.children.push(t),
+                    None => base.children.push(t),
+                }
+            }
+            let mut all = vec![];
+            if !base.children.is_empty() || named.is_empty() {
+                all.push(base);
+            }
+            all.extend(named.into_iter().map(|(_, n)| n));
+            doc.pages[0].layers = all;
             doc.next_id = next;
             Ok(doc)
         }
@@ -245,6 +275,44 @@ fn usvg_color(p: &resvg::usvg::Paint, opacity: f32, bbox: kurbo::Rect, xf: Affin
     }
 }
 
+fn usvg_affine(t: resvg::usvg::Transform) -> Affine {
+    Affine::new([t.sx as f64, t.ky as f64, t.kx as f64, t.sy as f64, t.tx as f64, t.ty as f64])
+}
+
+/// A path's outline in its own group's units.
+fn usvg_bez(p: &resvg::usvg::Path) -> kurbo::BezPath {
+    let mut b = kurbo::BezPath::new();
+    for seg in p.data().segments() {
+        use resvg::tiny_skia::PathSegment as S;
+        let q = |pt: resvg::tiny_skia::Point| kurbo::Point::new(pt.x as f64, pt.y as f64);
+        match seg {
+            S::MoveTo(a) => b.move_to(q(a)),
+            S::LineTo(a) => b.line_to(q(a)),
+            S::QuadTo(c, a) => b.quad_to(q(c), q(a)),
+            S::CubicTo(c1, c2, a) => b.curve_to(q(c1), q(c2), q(a)),
+            S::Close => b.close_path(),
+        }
+    }
+    b
+}
+
+/// What a clipping path keeps, as one outline in page units.
+fn clip_outline(g: &resvg::usvg::Group, xf: Affine, out: &mut kurbo::BezPath) {
+    for n in g.children() {
+        match n {
+            resvg::usvg::Node::Path(p) => {
+                let mut b = usvg_bez(p);
+                b.apply_affine(xf);
+                for el in b.elements() {
+                    out.push(*el);
+                }
+            }
+            resvg::usvg::Node::Group(sub) => clip_outline(sub, xf * usvg_affine(sub.transform()), out),
+            _ => {}
+        }
+    }
+}
+
 fn walk_svg(g: &resvg::usvg::Group, out: &mut Vec<Node>, next: &mut u64) {
     for n in g.children() {
         match n {
@@ -252,6 +320,35 @@ fn walk_svg(g: &resvg::usvg::Group, out: &mut Vec<Node>, next: &mut u64) {
                 let mut kids = vec![];
                 walk_svg(sub, &mut kids, next);
                 if kids.is_empty() {
+                    continue;
+                }
+                // A clipping path: what it holds inside a clipping mask, both editable.
+                if let Some(cp) = sub.clip_path() {
+                    let mut outline = kurbo::BezPath::new();
+                    clip_outline(cp.root(), usvg_affine(sub.abs_transform()) * usvg_affine(cp.transform()), &mut outline);
+                    if outline.elements().len() >= 2 {
+                        *next += 1;
+                        let mut frame = Node::new(*next, "Máscara de recorte", Kind::Shape(ShapeData { geom: Geom::Path(VPath::from_bez(&outline)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::default(), frame: false }));
+                        frame.children = std::mem::take(&mut kids);
+                        // The group the clip needed, if it was only that, isn't kept.
+                        let plain = sub.id().is_empty() && sub.opacity().get() >= 0.999 && sub.filters().is_empty() && sub.mask().is_none() && format!("{:?}", sub.blend_mode()) == "Normal";
+                        if plain {
+                            out.push(frame);
+                            continue;
+                        }
+                        kids.push(frame);
+                    }
+                }
+                // A group made only to carry one object's opacity or blend mode: they go on the
+                // object itself, so it's edited without opening a group.
+                let blend = crate::foreign::blend_named(&format!("{:?}", sub.blend_mode()));
+                if sub.id().is_empty() && kids.len() == 1 && sub.clip_path().is_none() && sub.filters().is_empty() && sub.mask().is_none() && (blend == Blend::Normal || kids[0].blend == Blend::Normal) {
+                    let mut only = kids.pop().expect("one object");
+                    only.opacity *= sub.opacity().get();
+                    if blend != Blend::Normal {
+                        only.blend = blend;
+                    }
+                    out.push(only);
                     continue;
                 }
                 *next += 1;
@@ -270,24 +367,10 @@ fn walk_svg(g: &resvg::usvg::Group, out: &mut Vec<Node>, next: &mut u64) {
                 out.push(gn);
             }
             resvg::usvg::Node::Path(p) => {
-                let t = p.abs_transform();
-                let xf = Affine::new([t.sx as f64, t.ky as f64, t.kx as f64, t.sy as f64, t.tx as f64, t.ty as f64]);
-                let mut b = kurbo::BezPath::new();
-                for seg in p.data().segments() {
-                    use resvg::tiny_skia::PathSegment as S;
-                    let q = |pt: resvg::tiny_skia::Point| kurbo::Point::new(pt.x as f64, pt.y as f64);
-                    match seg {
-                        S::MoveTo(a) => b.move_to(q(a)),
-                        S::LineTo(a) => b.line_to(q(a)),
-                        S::QuadTo(c, a) => b.quad_to(q(c), q(a)),
-                        S::CubicTo(c1, c2, a) => b.curve_to(q(c1), q(c2), q(a)),
-                        S::Close => b.close_path(),
-                    }
-                }
-                let local_bbox = kurbo::Shape::bounding_box(&b);
+                let xf = usvg_affine(p.abs_transform());
+                let mut b = usvg_bez(p);
                 b.apply_affine(xf);
                 let bbox = kurbo::Shape::bounding_box(&b);
-                let _ = local_bbox;
                 let fill = p.fill().map(|f| usvg_color(f.paint(), f.opacity().get(), bbox, xf)).unwrap_or(Paint::None);
                 let stroke = match p.stroke() {
                     Some(s) => {
@@ -339,14 +422,34 @@ fn walk_svg(g: &resvg::usvg::Group, out: &mut Vec<Node>, next: &mut u64) {
 
 /// An SVG drawing as editable shapes; returns them with the drawing's size.
 pub fn import_svg(path: &Path) -> Result<(Vec<Node>, f64, f64), String> {
+    read_svg(path).map(|s| (s.nodes, s.w, s.h))
+}
+
+/// An SVG read in: its shapes, its size, its texts (to become editable text) and its layers.
+pub struct SvgImport {
+    pub nodes: Vec<Node>,
+    pub w: f64,
+    pub h: f64,
+    pub texts: Vec<crate::svgtext::SvgText>,
+    pub layers: Vec<(String, String)>,
+}
+
+pub fn read_svg(path: &Path) -> Result<SvgImport, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let opt = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(&data, &opt).map_err(|e| e.to_string())?;
     let mut out = vec![];
     let mut next = 1_000_000u64;
-    walk_svg(tree.root(), &mut out, &mut next);
+    // A drawing fitted to its page by its viewBox comes in one group of no name: its contents
+    // instead, so they're edited straight away.
+    let root = tree.root();
+    let mut kids = root.children().iter();
+    match (kids.next(), kids.next()) {
+        (Some(resvg::usvg::Node::Group(g)), None) if g.id().is_empty() && g.opacity().get() >= 0.999 && g.clip_path().is_none() && g.mask().is_none() && g.filters().is_empty() => walk_svg(g, &mut out, &mut next),
+        _ => walk_svg(root, &mut out, &mut next),
+    }
     let s = tree.size();
-    Ok((out, s.width() as f64, s.height() as f64))
+    Ok(SvgImport { nodes: out, w: s.width() as f64, h: s.height() as f64, texts: crate::svgtext::svg_texts(&data), layers: crate::svgtext::svg_layers(&data) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -377,6 +480,23 @@ pub fn ask_open() -> FileAnswer {
     }
 }
 
+/// The records for «Combinar datos»: a CSV or TSV file.
+pub fn ask_data() -> FileAnswer {
+    #[cfg(target_os = "macos")]
+    {
+        let d = rfd::AsyncFileDialog::new().set_title("Datos para combinar").add_filter("Datos (CSV, TSV, TXT)", &["csv", "tsv", "txt"]);
+        Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let r = rfd::FileDialog::new().set_title("Datos para combinar").add_filter("Datos (CSV, TSV, TXT)", &["csv", "tsv", "txt"]).pick_file().map(|p| vec![p]);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let r: Option<Vec<PathBuf>> = None;
+        Box::pin(std::future::ready(r))
+    }
+}
+
 /// «Colocar»: a picture or an SVG (a sheet on macOS, as «Abrir»).
 pub fn ask_place() -> FileAnswer {
     #[cfg(target_os = "macos")]
@@ -392,6 +512,7 @@ pub fn ask_place() -> FileAnswer {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn pick_open() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .set_title("Abrir")

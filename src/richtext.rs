@@ -258,7 +258,7 @@ pub fn from_html(src: &str) -> Vec<RichRun> {
     let mut skip_depth = 0usize;
     let chars: Vec<char> = src.chars().collect();
     let mut i = 0;
-    let mut push = |runs: &mut Vec<RichRun>, st: &St, s: &str| {
+    let push = |runs: &mut Vec<RichRun>, st: &St, s: &str| {
         if s.is_empty() {
             return;
         }

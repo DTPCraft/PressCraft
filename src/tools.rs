@@ -116,9 +116,9 @@ pub fn info(t: Tool) -> ToolInfo {
         // drag makes a text frame for paragraphs.
         Tool::ArtText => i("Texto", "type", 'T'),
         Tool::FrameText => i("Marco de texto", "text-cursor-input", 'T'),
-        Tool::Gradient => i("Degradado", "blend", 'G'),
-        Tool::Fill => i("Relleno", "paint-bucket", 'K'),
-        Tool::Knife => i("Cuchillo", "knife", 'C'),
+        Tool::Gradient => i("Relleno", "blend", 'G'),
+        Tool::Fill => i("Aplicar relleno", "paint-bucket", 'K'),
+        Tool::Knife => i("Cuchilla", "knife", 'C'),
         Tool::RectFrame => i("Marco rectangular de imagen", "frame", 'F'),
         Tool::EllipseFrame => i("Marco elíptico de imagen", "circle-dot", 'F'),
         Tool::MarqueeRect => i("Marco rectangular (selección)", "square-dashed", 'M'),
@@ -151,23 +151,13 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Extrude => i("Extrusión", "extrude", ' '),
         Tool::Envelope => i("Envoltura", "envelope-warp", ' '),
         Tool::Perspective => i("Perspectiva", "perspective", ' '),
-        Tool::PageTool => i("Página", "page-tool", ' '),
+        Tool::PageTool => i("Lienzo", "page-tool", ' '),
         Tool::Heal => i("Pincel corrector", "bandage", 'J'),
         Tool::Solarize => i("Solarizar", "sun", 'O'),
         Tool::Trace => i("Vectorizar imagen", "trace-image", 'Y'),
         Tool::Diagram => i("Diagrama", "graph-diagram", 'D'),
         Tool::GraphLink => i("Enlace", "graph-link", 'L'),
         Tool::Chart => i("Gráfico", "chart-column", 'X'),
-    }
-}
-
-/// "Name (K)" for tooltips; tools without a key show their name alone.
-pub fn label(t: Tool) -> String {
-    let inf = info(t);
-    if inf.key == ' ' {
-        inf.name.to_string()
-    } else {
-        format!("{} ({})", inf.name, inf.key)
     }
 }
 
@@ -191,7 +181,7 @@ const STITCH: Group = Group { name: "Puntadas", tools: &[Tool::Stitch] };
 // 3 — Shapes and lines: «Formas y figuras» (FORMS, by collection), drawing, artistic lines and
 // connectors.
 const DRAW: Group = Group { name: "Dibujo", tools: &[Tool::Pen, Tool::Pencil, Tool::Line] };
-const ART_LINES: Group = Group { name: "Líneas artísticas", tools: &[Tool::VBrush, Tool::Calligraphic] };
+const ART_LINES: Group = Group { name: "Líneas artísticas", tools: &[Tool::Calligraphic] };
 pub const FLOW: &[Tool] = &[
     Tool::Shape(ShapeKind::FlowProcess),
     Tool::Shape(ShapeKind::FlowDecision),
@@ -209,12 +199,12 @@ pub const FLOW: &[Tool] = &[
     Tool::Shape(ShapeKind::FlowDisplay),
 ];
 // 4 — Fill and outline.
-const FILLS: Group = Group { name: "Relleno interactivo", tools: &[Tool::Gradient, Tool::Mesh, Tool::Fill, Tool::Eyedropper] };
+const FILLS: Group = Group { name: "Relleno", tools: &[Tool::Gradient, Tool::Mesh, Tool::Fill, Tool::Eyedropper] };
 const OUTLINE: Group = Group { name: "Trazado", tools: &[Tool::Outline] };
 // 5 — Effects.
 const EFFECTS: Group = Group { name: "Efectos", tools: &[Tool::Transparency, Tool::Shadow, Tool::Extrude, Tool::Envelope, Tool::Perspective] };
 // 6 — Pages (and cutting pages and paths).
-const PAGES: Group = Group { name: "Página", tools: &[Tool::PageTool] };
+const PAGES: Group = Group { name: "Lienzo", tools: &[Tool::PageTool] };
 const CUT: Group = Group { name: "Cortar", tools: &[Tool::Crop, Tool::Knife] };
 // 7 — Pixels.
 const MARQUEE: Group = Group { name: "Selección de píxeles", tools: &[Tool::MarqueeRect, Tool::MarqueeEllipse] };
@@ -306,9 +296,6 @@ pub fn collection_of(t: Tool) -> Option<usize> {
     COLLECTIONS.iter().position(|c| c.tools.contains(&t))
 }
 
-/// The sections of the tools bar, by what they do (each studio shows the ones it uses).
-pub const SECTIONS: [&str; 9] = ["Selección", "Marcos y texto", "Formas y líneas", "Relleno y trazado", "Efectos", "Página", "Píxeles", "Vista", "Colores"];
-
 /// The tool buttons each studio shows, section by section (None separates sections). Draw, Form
 /// and Pixel share the same tools in the same places (selection; text and frames; shapes
 /// and lines; fill and outline; effects; page and cutting; view); Pixel adds its own (pixel
@@ -381,13 +368,13 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::FrameText => "Arrastra para crear un marco de texto, o haz clic en un texto para editarlo.",
         Tool::Gradient => "Arrastra sobre un objeto (o una capa de píxeles) para aplicar un degradado; ⌥ lo hace radial. En el objeto elegido: arrastra sus extremos para girarlo o estirarlo, sus colores para moverlos y su línea para moverlo entero; doble clic en la línea añade un color.",
         Tool::Fill => "Clic en un objeto para darle el color de relleno actual.",
-        Tool::Knife => "Clic sobre una curva para cortarla en ese punto.",
+        Tool::Knife => "Arrastra una línea a través de los objetos (los elegidos, o los que cruce) para partirlos en dos: las formas en dos formas, las imágenes y los textos en dos marcos. Un clic sobre una curva la corta en ese punto.",
         Tool::RectFrame | Tool::EllipseFrame => "Arrastra para crear un marco de imagen; Archivo › Colocar… lo llena.",
         Tool::MarqueeRect | Tool::MarqueeEllipse => "Arrastra para seleccionar. Mayús añade, ⌥ resta, Mayús+⌥ interseca. Clic fuera deselecciona.",
         Tool::Lasso => "Arrastra alrededor de una zona para seleccionarla.",
         Tool::PolyLasso => "Clic para cada vértice; doble clic o ↩ cierran la selección.",
         Tool::Wand => "Clic para seleccionar los píxeles de color parecido (tolerancia en la barra contextual).",
-        Tool::Crop => "Arrastra el área de la página que quieres conservar; ↩ o «Aplicar» recortan, esc cancela.",
+        Tool::Crop => "Arrastra el área de los objetos y las imágenes que quieres conservar (los elegidos, o los que estén debajo); ↩ o «Aplicar» los recortan en un marco, esc cancela. En Pixel recorta el Lienzo.",
         Tool::Brush | Tool::PixelPencil => "Pinta sobre la capa de píxeles con el color principal. [ y ] cambian el tamaño.",
         Tool::Eraser => "Borra píxeles de la capa activa.",
         Tool::Bucket => "Clic para rellenar los píxeles de color parecido con el color principal.",
@@ -454,11 +441,15 @@ pub struct ShapeOpts {
     pub corner: CornerKind,
     /// Which corners the corner type goes to (top left, top right, bottom right, bottom left).
     pub corners: [bool; 4],
+    /// New polygons and stars: how round their corners are (0..0.5).
+    pub poly_round: f64,
+    /// The triangle's and the gear's other settings (by `ShapeKind::idx`; see Geom::Preset).
+    pub figure: [[f64; 4]; ShapeKind::COUNT],
 }
 
 impl Default for ShapeOpts {
     fn default() -> Self {
-        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), user: None, chart: crate::chart::ChartKind::Column, corner: CornerKind::Rounded, corners: [true; 4] }
+        ShapeOpts { radius: 0.0, sides: 6, star_points: 5, inner: 0.5, vbrush_width: 6.0, preset: ShapeKind::ALL.map(|k| k.default_param()), user: None, chart: crate::chart::ChartKind::Column, corner: CornerKind::Rounded, corners: [true; 4], poly_round: 0.0, figure: [[0.0; 4]; ShapeKind::COUNT] }
     }
 }
 
@@ -520,7 +511,15 @@ pub enum Drag {
     /// centre, when the drag began); otherwise (⌥) among its siblings.
     GraphNode { diagram: u64, node: u32, page: usize, start: Point, cur: Point, moved: bool, base: [f64; 2], free: bool },
     /// Graph: a link being drawn from a node.
-    GraphLink { diagram: u64, from: u32, page: usize, cur: Point },
+    GraphLink { diagram: u64, from: u32, page: usize, cur: Point, side: u8 },
+    /// A diagram's node resized by a corner handle, or turned by its rotation handle.
+    GraphNodeSize { diagram: u64, node: u32 },
+    GraphNodeTurn { diagram: u64, node: u32 },
+    /// The knife's line being drawn across objects (Draw and Form).
+    KnifeLine { page: usize, start: Point, cur: Point },
+    /// A chart's title, subtitle, legend or axis title dragged where it goes (`base`: how far
+    /// it was moved when the drag began, chart units).
+    ChartPart { chart: u64, part: crate::chart::Part, page: usize, start: Point, base: [f64; 2], moved: bool },
     /// A handle of an advanced repeat on the canvas (src/repeat.rs): `b` is the object's box.
     Repeat { node: u64, part: crate::repeat::RepeatPart, page: usize, b: kurbo::Rect, orig: crate::model::Repeat },
     /// A page edge or corner (0..8, as the selection handles).
@@ -670,6 +669,10 @@ pub enum ShapeHandle {
     Inner,
     Round,
     Outer,
+    /// A triangle's apex.
+    Apex,
+    /// A gear's pitch (0), clearance (1) and root (2) circles.
+    Gear(u8),
 }
 
 /// The handles of a live shape (its own units), `min_off` the least they sit from a corner.
@@ -701,13 +704,29 @@ pub fn shape_handles(s: &ShapeData, min_off: f64) -> Vec<(ShapeHandle, Point)> {
             v.push((ShapeHandle::Round, pts[0] + (pts[1] - pts[0]) * t));
             v
         }
+        Geom::Preset { kind: ShapeKind::Triangle, w, h, a, x } => {
+            let kind = x[0].round().clamp(0.0, 2.0) as u8;
+            let [p0, _, p2] = crate::figures::triangle_points(*w, *h, *a / 100.0, kind);
+            let e = p0 - p2;
+            let along = (x[1].max(min_off)).min(e.hypot() * 0.45) / e.hypot().max(1e-9);
+            let mut v = vec![(ShapeHandle::Round, p2 + e * along)];
+            if kind == 0 {
+                v.push((ShapeHandle::Apex, p0));
+            }
+            v
+        }
+        Geom::Preset { kind: ShapeKind::Cog, w, h, x, .. } => {
+            let p = crate::figures::gear_params(x);
+            let c = Point::new(*w / 2.0, *h / 2.0);
+            (0..3).map(|i| (ShapeHandle::Gear(i as u8), Point::new(c.x, c.y - *h / 2.0 * p[i] / 100.0))).collect()
+        }
         _ => vec![],
     }
 }
 
 /// Whether a shape is edited by its own handles (and its options) rather than by nodes.
 pub fn has_shape_handles(g: &Geom) -> bool {
-    matches!(g, Geom::Rect { .. } | Geom::Polygon { .. })
+    matches!(g, Geom::Rect { .. } | Geom::Polygon { .. } | Geom::Preset { kind: ShapeKind::Triangle | ShapeKind::Cog, .. })
 }
 
 /// What dragging `handle` from `start` to `p` (the shape's own units) does to `geom`;
@@ -757,6 +776,25 @@ pub fn drag_shape_handle(geom: &mut Geom, handle: ShapeHandle, start: Point, p: 
                 let t = ((p - a).dot(e) / e.hypot2().max(1e-9)).clamp(0.0, 0.5);
                 *round = if t < 0.06 { 0.0 } else { t };
             }
+        }
+        // A scalene triangle's apex slides along its top.
+        (ShapeHandle::Apex, Geom::Preset { w, a, .. }) => {
+            *a = (p.x / w.abs().max(1e-9) * 100.0).clamp(0.0, 100.0);
+        }
+        // A triangle's rounding: how far from its corner along its left side.
+        (ShapeHandle::Round, Geom::Preset { kind: ShapeKind::Triangle, w, h, a, x }) => {
+            let kind = x[0].round().clamp(0.0, 2.0) as u8;
+            let [p0, _, p2] = crate::figures::triangle_points(*w, *h, *a / 100.0, kind);
+            let e = p0 - p2;
+            let d = ((p - p2).dot(e) / e.hypot().max(1e-9)).max(0.0);
+            x[1] = if d < 3.0 { 0.0 } else { d.min(e.hypot() * 0.45) };
+        }
+        // A gear's circles, by how far from its middle they're dragged (in % of its head).
+        (ShapeHandle::Gear(i), Geom::Preset { h, x, .. }) => {
+            let r = ((*h / 2.0 - p.y) / (*h / 2.0).max(1e-9) * 100.0).clamp(10.0, 98.0);
+            let mut g = crate::figures::gear_params(x);
+            g[i.min(2) as usize] = r;
+            *x = crate::figures::gear_params(&g);
         }
         (ShapeHandle::Outer, Geom::Polygon { w, h, .. }) => {
             // Bigger or smaller round its middle.
@@ -1367,37 +1405,6 @@ impl SnapTargets {
     }
 }
 
-pub fn snap(tab: &DocTab, page: usize, moving: kurbo::Rect, delta: kurbo::Vec2, tol: f64, skip: &[u64]) -> (kurbo::Vec2, Vec<(bool, f64)>) {
-    if tab.pages().get(page).is_none() {
-        return (delta, vec![]);
-    }
-    let (xs, ys) = snap_lines(tab, page, skip);
-    let best = |cands: &[f64], edges: [f64; 3]| -> Option<(f64, f64)> {
-        let mut b: Option<(f64, f64)> = None;
-        for &e in &edges {
-            for &c in cands {
-                let d = c - e;
-                if d.abs() <= tol && b.map(|x| d.abs() < x.0.abs()).unwrap_or(true) {
-                    b = Some((d, c));
-                }
-            }
-        }
-        b
-    };
-    let mut out = delta;
-    let mut lines = vec![];
-    let m = moving + delta;
-    if let Some((d, c)) = best(&xs, [m.x0, m.center().x, m.x1]) {
-        out.x += d;
-        lines.push((true, c));
-    }
-    if let Some((d, c)) = best(&ys, [m.y0, m.center().y, m.y1]) {
-        out.y += d;
-        lines.push((false, c));
-    }
-    (out, lines)
-}
-
 pub fn constrain(start: Point, p: Point, square: bool, center: bool) -> kurbo::Rect {
     let mut d = p - start;
     if square {
@@ -1533,10 +1540,18 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
             mk(Geom::Rect { w, h, r: o.radius, rc: None, ck: kinds.iter().any(|k| *k != CornerKind::Rounded).then_some(kinds) }, "Rectángulo", fill.clone(), stroke.clone(), false)
         }
         Tool::Ellipse => mk(Geom::Ellipse { w, h }, "Elipse", fill.clone(), stroke.clone(), false),
-        Tool::Polygon => mk(Geom::Polygon { w, h, sides: o.sides, star: false, inner: o.inner, round: 0.0, twist: 0.0 }, "Polígono", fill.clone(), stroke.clone(), false),
-        Tool::Star => mk(Geom::Polygon { w, h, sides: o.star_points, star: true, inner: o.inner, round: 0.0, twist: 0.0 }, "Estrella", fill.clone(), stroke.clone(), false),
+        Tool::Polygon => mk(Geom::Polygon { w, h, sides: o.sides, star: false, inner: o.inner, round: o.poly_round, twist: 0.0 }, "Polígono", fill.clone(), stroke.clone(), false),
+        Tool::Star => mk(Geom::Polygon { w, h, sides: o.star_points, star: true, inner: o.inner, round: o.poly_round, twist: 0.0 }, "Estrella", fill.clone(), stroke.clone(), false),
         Tool::Shape(k) => {
-            let geom = Geom::Preset { kind: k, w, h, a: o.preset[k.idx()] };
+            let x = o.figure[k.idx()];
+            // An isosceles or equilateral triangle keeps its apex in the middle; an equilateral
+            // one its height to its base.
+            let (a, h) = match (k, x[0].round() as i64) {
+                (ShapeKind::Triangle, 2) => (50.0, crate::figures::equilateral_height(w)),
+                (ShapeKind::Triangle, 1) => (50.0, h),
+                _ => (o.preset[k.idx()], h),
+            };
+            let geom = Geom::Preset { kind: k, w, h, a, x };
             if k.closed() {
                 mk(geom, k.name(), fill.clone(), stroke.clone(), false)
             } else {

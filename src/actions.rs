@@ -379,7 +379,11 @@ impl App {
             A::ApplyCrop => {
                 if let Some((page, r)) = self.crop.take() {
                     if r.width() > 1.0 && r.height() > 1.0 {
-                        self.crop_page(page, r);
+                        if matches!(self.persona, crate::app::Persona::Vector | crate::app::Persona::Layout) {
+                            self.crop_objects(page, r);
+                        } else {
+                            self.crop_page(page, r);
+                        }
                     }
                 }
             }
@@ -467,6 +471,27 @@ impl App {
             A::Unthread => self.unthread(),
             A::ShowTab(_, panel) => self.show_panel(panel),
             A::ColorHarmony => self.open_harmony(ctx),
+            A::DataMerge => self.merge.open = true,
+            A::TableInText => self.table_in_text(),
+            A::UnlockNode(id) => {
+                self.edit("Desbloquear objeto", |t| {
+                    if let Some(n) = t.doc.get_mut(id) {
+                        n.locked = false;
+                    }
+                    t.sel = vec![id];
+                });
+            }
+            A::ShowSection(k) => {
+                // The Selección's section, open and in view.
+                self.set_tool(crate::tools::Tool::Move);
+                self.settings.right_open = true;
+                let title = if k == 0 { "Duplicación avanzada" } else { "Matriz de repetición" };
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("section-reveal"), title.to_string()));
+                if self.tab().is_none_or(|t| t.sel.is_empty()) {
+                    let now = ctx.input(|i| i.time);
+                    self.notify("Elige un objeto: sus opciones aparecen en las opciones de la Selección.", now);
+                }
+            }
             A::Group => self.group(),
             A::Ungroup => self.ungroup(),
             A::Lock | A::Hide => {

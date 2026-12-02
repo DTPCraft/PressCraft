@@ -88,15 +88,6 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
     }
 }
 
-/// The resolution of the page pictures inside a PDF of pictures (`pdf`): a Pixel document's own
-/// pixels, 150 ppp for the others, never more than 4000 pixels on the long side.
-#[allow(dead_code)]
-fn preview_dpi(doc: &Document, p: &Page) -> f64 {
-    let want = if doc.kind == DocKind::Pixel { doc.dpi } else { 150.0 };
-    let long = p.w.max(p.h).max(1.0);
-    want.min(4000.0 * 72.0 / long).max(18.0)
-}
-
 /// Saves a document in PressCraft's own format: a vector PDF any viewer and design app opens with
 /// its objects editable (pdfwrite.rs), carrying the whole editable document as an attachment
 /// PressCraft reads back.
@@ -410,6 +401,15 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
         format!("\"{h}\" {}", if a < 0.999 { format!("opacity=\"{a:.3}\"") } else { String::new() })
     };
     out.push_str(&format!("<g transform=\"{}\"{style}>", affine_attr(xf)));
+    // What it draws besides (a Gantt's grid and bars, an Ishikawa's spine), under the lines.
+    for dc in &l.decor {
+        let fill = dc.fill.map(colour).unwrap_or_else(|| "\"none\"".into());
+        let stroke = match dc.stroke {
+            Some((c, w)) => format!(" stroke={} stroke-width=\"{w:.2}\"{}", colour(c), if dc.dash.is_empty() { String::new() } else { format!(" stroke-dasharray=\"{}\"", dc.dash.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(" ")) }),
+            None => String::new(),
+        };
+        out.push_str(&format!("<path d=\"{}\" fill={fill}{stroke}/>", bez_d(&dc.path)));
+    }
     for e in &l.edges {
         let dash = if !e.pattern.is_empty() {
             format!(" stroke-dasharray=\"{}\"", e.pattern.iter().map(|v| format!("{:.2}", (v * e.width).max(0.01))).collect::<Vec<_>>().join(" "))
@@ -427,26 +427,44 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
     }
     let family = xml(&d.font);
     for n in &l.nodes {
-        let path = crate::graph::shape_path(n.shape, n.rect);
-        match n.shape {
-            crate::graph::NodeShape::Underline => out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>", bez_d(&path), colour(n.accent), n.accent_w)),
-            crate::graph::NodeShape::Plain => {}
-            _ => out.push_str(&format!("<path d=\"{}\" fill={} stroke={} stroke-width=\"1\"/>", bez_d(&path), colour(n.paint.as_ref().and_then(|p| p.main_color()).unwrap_or(n.fill)), colour(n.stroke))),
+        let path = crate::graph::node_outline(n);
+        // Turned round its middle as it says.
+        let turned = n.rotate.abs() > 0.01;
+        if turned {
+            out.push_str(&format!("<g transform=\"rotate({:.3} {:.3} {:.3})\">", n.rotate, n.rect.center().x, n.rect.center().y));
         }
-        let th: f64 = n.lines.iter().map(crate::graph::line_h).sum();
-        let mut y = crate::graph::text_top(n, th);
-        for line in &n.lines {
-            let base = y + crate::graph::line_h(line) * 0.76;
+        let line_c = n.outline.as_ref().and_then(|s| s.paint.main_color()).unwrap_or(n.stroke);
+        let line_w = n.outline.as_ref().map(|s| s.width).unwrap_or(1.0);
+        match n.shape {
+            crate::graph::NodeShape::Underline if n.path.is_none() => out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>", bez_d(&path), colour(n.accent), n.accent_w)),
+            crate::graph::NodeShape::Plain if n.path.is_none() => {}
+            _ => {
+                out.push_str(&format!("<path d=\"{}\" fill={}/>", bez_d(&path), colour(n.paint.as_ref().and_then(|p| p.main_color()).unwrap_or(n.fill))));
+                if let Some((band, c)) = crate::graph::node_band(n) {
+                    out.push_str(&format!("<path d=\"{}\" fill={}/>", bez_d(&band), colour(c)));
+                }
+                for rule in crate::graph::node_rules(n) {
+                    out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"1\"/>", bez_d(&rule), colour(line_c)));
+                }
+                out.push_str(&format!("<path d=\"{}\" fill=\"none\" stroke={} stroke-width=\"{line_w:.2}\"/>", bez_d(&path), colour(line_c)));
+            }
+        }
+        let fam = n.font.as_deref().map(xml).unwrap_or_else(|| family.clone());
+        for (line, at) in n.lines.iter().zip(crate::graph::line_places(n)) {
+            let base = at.y + crate::graph::line_h(line) * 0.76;
             out.push_str(&format!(
-                "<text x=\"{:.2}\" y=\"{:.2}\" font-family=\"{family}\" font-size=\"{:.2}\"{} text-anchor=\"middle\" fill={}>{}</text>",
-                n.rect.center().x,
+                "<text x=\"{:.2}\" y=\"{:.2}\" font-family=\"{fam}\" font-size=\"{:.2}\"{}{} fill={}>{}</text>",
+                at.x,
                 base,
                 line.size,
                 if line.bold { " font-weight=\"bold\"" } else { "" },
-                colour(n.ink),
+                if line.italic { " font-style=\"italic\"" } else { "" },
+                colour(line.ink.unwrap_or(n.ink)),
                 xml(&line.text)
             ));
-            y += crate::graph::line_h(line);
+        }
+        if turned {
+            out.push_str("</g>");
         }
     }
     for e in l.edges.iter().filter(|e| !e.label.is_empty()) {
@@ -462,6 +480,19 @@ fn svg_diagram(d: &crate::graph::Diagram, xf: Affine, style: &str, out: &mut Str
             e.label_at.x,
             e.label_at.y + size * 0.35,
             xml(&e.label)
+        ));
+    }
+    // The diagram's own texts (a Gantt's weeks and days).
+    for lb in &l.labels {
+        let anchor = if lb.align <= 0.25 { "start" } else if lb.align >= 0.75 { "end" } else { "middle" };
+        out.push_str(&format!(
+            "<text x=\"{:.2}\" y=\"{:.2}\" font-family=\"{family}\" font-size=\"{:.2}\"{} text-anchor=\"{anchor}\" fill={}>{}</text>",
+            lb.at.x,
+            lb.at.y,
+            lb.size,
+            if lb.bold { " font-weight=\"bold\"" } else { "" },
+            colour(lb.color),
+            xml(&lb.text)
         ));
     }
     out.push_str("</g>");

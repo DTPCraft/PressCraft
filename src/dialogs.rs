@@ -109,7 +109,7 @@ impl Dialog {
             columns: 1,
             gutter: 0.0,
             bleed: 0.0,
-            color: ColorMode::Rgb,
+            color: ColorMode::Cmyk,
             profile: None,
             transparent: false,
         };

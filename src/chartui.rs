@@ -17,6 +17,8 @@ pub struct ChartState {
     pub series: Option<(u64, usize)>,
     /// The chosen category (a pie slice to pull out, a waterfall total, a tile's colour).
     pub point: Option<(u64, usize)>,
+    /// The chosen text of a chart (its title, legend, axis labels...), changed on its own.
+    pub part: Option<(u64, chart::Part)>,
     /// The chart whose data table is open.
     pub data: Option<u64>,
     /// The cell being typed in (row, column; row 0 the series' names, column 0 the
@@ -138,12 +140,163 @@ impl App {
     pub(crate) fn chart_press(&mut self, page: usize, p: Point) -> bool {
         let Some(id) = self.chart_at(page, p) else { return false };
         let picked = self.chart_of(id).and_then(|(c, xf, _)| c.pick(xf.inverse() * p));
+        let part = self.chart_of(id).and_then(|(c, xf, _)| c.pick_part(xf.inverse() * p)).map(|(part, _)| (id, part));
         if let Some(t) = self.tab_mut() {
             t.sel = vec![id];
         }
+        self.chart.part = part;
         self.chart.series = picked.map(|(s, _)| (id, s)).or(self.chart.series.filter(|(c, _)| *c == id));
         self.chart.point = picked.filter(|(_, i)| *i != usize::MAX).map(|(_, i)| (id, i));
         true
+    }
+
+    /// The selection pressed on a chart: a text of it (its title, legend, axis labels...) is
+    /// chosen to change on its own, and a title or the legend goes where it's dragged; a value
+    /// chooses its series (and category) and empty space the whole chart, both moved as any
+    /// object (false).
+    pub(crate) fn chart_press_inside(&mut self, page: usize, pt: Point, mods: egui::Modifiers) -> bool {
+        if mods.shift || mods.command {
+            return false;
+        }
+        let Some(tab) = self.tab() else { return false };
+        let top = tab.pages().get(page).and_then(|pg| crate::tools::hit_test(pg, pt, 4.0 / tab.zoom, false));
+        let Some(id) = top.filter(|id| self.chart_of(*id).is_some()) else { return false };
+        let Some((c, xf, _)) = self.chart_of(id) else { return false };
+        let q = xf.inverse() * pt;
+        let piece = c.pick_part(q).map(|(part, index)| (part, if part == chart::Part::Legend { index.and_then(|i| c.legend_target(i)) } else { None }, c.look(part)));
+        let value = c.pick(q);
+        if let Some((part, target, lk)) = piece {
+            if let Some(t) = self.tab_mut() {
+                t.sel = vec![id];
+            }
+            self.chart.part = Some((id, part));
+            if let Some((s, p)) = target {
+                self.chart.series = s.map(|s| (id, s));
+                self.chart.point = p.map(|p| (id, p));
+            }
+            if part.movable() {
+                self.drag = crate::tools::Drag::ChartPart { chart: id, part, page, start: pt, base: [lk.dx, lk.dy], moved: false };
+            }
+            return true;
+        }
+        self.chart.part = None;
+        match value {
+            Some((s, i)) => {
+                self.chart.series = Some((id, s));
+                self.chart.point = (i != usize::MAX).then_some((id, i));
+            }
+            None => self.chart.point = None,
+        }
+        false
+    }
+
+    /// A chart's title, subtitle, legend or axis title dragged: it goes where it's put.
+    pub(crate) fn chart_part_drag(&mut self, pos: Pos2) {
+        let (id, part, page, start, base, moved) = match &self.drag {
+            crate::tools::Drag::ChartPart { chart, part, page, start, base, moved } => (*chart, *part, *page, *start, *base, *moved),
+            _ => return,
+        };
+        let cur = self.to_page(page, pos);
+        let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0);
+        if !moved {
+            if cur.distance(start) * zoom <= 3.0 {
+                return;
+            }
+            if let Some(t) = self.tab_mut() {
+                t.snapshot("Mover una parte del gráfico");
+            }
+            if let crate::tools::Drag::ChartPart { moved, .. } = &mut self.drag {
+                *moved = true;
+            }
+        }
+        let Some((_, xf, _)) = self.chart_of(id) else { return };
+        let inv = xf.inverse();
+        let d = (inv * cur) - (inv * start);
+        if let Some(t) = self.tab_mut() {
+            if let Some(c) = chart_mut(t, id) {
+                let mut l = c.look(part);
+                l.dx = base[0] + d.x;
+                l.dy = base[1] + d.y;
+                c.set_look(part, l);
+            }
+            t.touch();
+        }
+        self.hint = format!("{}: suéltalo donde quieras", part.name());
+    }
+
+    /// The chosen text of a chart (its title, legend, axis labels...): its words, size, colour,
+    /// weight, whether it shows, and its place.
+    fn chart_part_card(&mut self, ui: &mut egui::Ui, id: u64, c: &Chart) {
+        use crate::theme::{pslider, section};
+        use chart::Part;
+        let Some(part) = self.chart.part.filter(|(cid, _)| *cid == id).map(|(_, p)| p) else { return };
+        let pal = self.pal;
+        let lk = c.look(part);
+        section(ui, &pal, part.name(), None, |ui| {
+            let words: Option<String> = match part {
+                Part::Title => Some(c.title.clone()),
+                Part::Subtitle => Some(c.subtitle.clone()),
+                Part::XTitle => Some(c.x.title.clone()),
+                Part::YTitle => Some(c.y.title.clone()),
+                _ => None,
+            };
+            if let Some(mut s) = words {
+                if ui.add(egui::TextEdit::singleline(&mut s).desired_width(f32::INFINITY).hint_text("Texto")).changed() {
+                    self.chart_live(id, "Texto del gráfico", |c| match part {
+                        Part::Title => c.title = s.clone(),
+                        Part::Subtitle => c.subtitle = s.clone(),
+                        Part::XTitle => c.x.title = s.clone(),
+                        Part::YTitle => c.y.title = s.clone(),
+                        _ => {}
+                    });
+                }
+            }
+            let mut l = lk;
+            let mut ch = false;
+            let base_size = match part {
+                Part::Title => c.size * 1.45,
+                Part::Legend | Part::XTitle | Part::YTitle => c.size * 0.95,
+                _ => c.size,
+            };
+            let mut size = l.size.unwrap_or(base_size);
+            if pslider(ui, "Tamaño", &mut size, 4.0..=72.0, " pt", 1, false).changed() {
+                l.size = Some(size);
+                ch = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Color").size(12.0));
+                let mut col = l.color.unwrap_or(c.ink);
+                if crate::colorui::edit_or_none(ui, &mut col) {
+                    l.color = Some(col);
+                    ch = true;
+                }
+                let bold = l.bold.unwrap_or(part == Part::Title);
+                if crate::theme::icon_button(ui, &pal, "bold", 22.0, bold, "Negrita").clicked() {
+                    l.bold = Some(!bold);
+                    ch = true;
+                }
+                let mut shown = !l.hidden;
+                if ui.checkbox(&mut shown, "Mostrar").changed() {
+                    l.hidden = !shown;
+                    ch = true;
+                }
+            });
+            if part.movable() {
+                ui.label(RichText::new("Arrástralo en el Lienzo para llevarlo a otro sitio.").size(11.0).color(pal.muted));
+                if (l.dx != 0.0 || l.dy != 0.0) && ui.button("Volver a su sitio").clicked() {
+                    l.dx = 0.0;
+                    l.dy = 0.0;
+                    ch = true;
+                }
+            }
+            if !lk.is_plain() && ui.button("Como el resto del gráfico").on_hover_text("Quita su tamaño, color, peso y sitio propios").clicked() {
+                l = chart::PartLook::default();
+                ch = true;
+            }
+            if ch {
+                self.chart_live(id, "Aspecto de una parte del gráfico", |c| c.set_look(part, l));
+            }
+        });
     }
 
     /// A double click on a chart opens its data table.
@@ -270,7 +423,7 @@ impl App {
             bleed: 0.0,
             dpi: 300.0,
             unit: Unit::Mm,
-            color: ColorMode::Rgb,
+            color: ColorMode::Cmyk,
             profile: None,
             transparent: false,
         });
@@ -368,6 +521,7 @@ impl App {
             }
         });
         let (Some(id), Some(c)) = (target, current) else { return };
+        self.chart_part_card(ui, id, &c);
         self.chart_style_card(ui, id, &c);
         self.chart_kind_card(ui, id, &c);
         if c.kind.cartesian() || c.kind == ChartKind::Radar {
@@ -1272,13 +1426,21 @@ impl App {
 
     /// The chosen series' values drawn over the chart on the Lienzo (with the Chart tool).
     pub(crate) fn paint_chart(&self, painter: &egui::Painter) {
-        if self.tool() != Tool::Chart {
-            return;
-        }
         let Some(id) = self.chart_target() else { return };
         let Some((c, xf, page)) = self.chart_of(id) else { return };
         let Some(b) = c.built.as_ref() else { return };
         let Some(tab) = self.tab() else { return };
+        // The chosen text: its pieces outlined (a legend entry of the chosen series alone).
+        if let Some(part) = self.chart.part.filter(|(cid, _)| *cid == id).map(|(_, p)| p) {
+            for r in b.regions.iter().filter(|r| r.part == part) {
+                let q = [Point::new(r.rect.x0, r.rect.y0), Point::new(r.rect.x1, r.rect.y1)].map(|p| crate::canvas::page_to_screen(tab, self.canvas_rect, page, xf * p));
+                let rr = egui::Rect::from_two_pos(q[0], q[1]).expand(2.0);
+                painter.rect_stroke(rr, 3.0, Stroke::new(1.5, self.pal.accent), egui::StrokeKind::Outside);
+            }
+        }
+        if !matches!(self.tool(), Tool::Chart | Tool::Move) {
+            return;
+        }
         let sel = self.chart.series.filter(|(cid, _)| *cid == id).map(|(_, s)| s);
         let point = self.chart.point.filter(|(cid, _)| *cid == id).map(|(_, i)| i);
         let accent = self.pal.accent;
@@ -1353,5 +1515,24 @@ impl App {
             self.set_tool(Tool::Chart);
             self.chart.series = Some((id, 1));
         }
+    }
+
+    /// PRESSCRAFT_TEST=chartpart: Chart's sample with the selection on its first chart's title
+    /// (larger, red, chosen) and its legend moved down and bold, as clicks and a drag would.
+    pub(crate) fn test_chart_part(&mut self) {
+        self.test_chart_data(true);
+        self.chart.data = None;
+        let Some(id) = self.tab().and_then(|t| t.sel.first().copied()) else { return };
+        if let Some(t) = self.tab_mut() {
+            if let Some(c) = chart_mut(t, id) {
+                if c.title.trim().is_empty() {
+                    c.title = "Ventas por trimestre".into();
+                }
+                c.set_look(chart::Part::Title, chart::PartLook { size: Some(22.0), color: Some(Rgba::hex(0xFF3B30)), ..Default::default() });
+                c.set_look(chart::Part::Legend, chart::PartLook { bold: Some(true), dy: 24.0, ..Default::default() });
+            }
+            t.touch();
+        }
+        self.chart.part = Some((id, chart::Part::Title));
     }
 }

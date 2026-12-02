@@ -273,7 +273,12 @@ pub fn editor(ui: &mut egui::Ui, pal: &Pal, c: Rgba, model: &mut ColorModel) -> 
     let w = ui.available_width();
     crate::theme::segmented(ui, pal, model, &ColorModel::ALL, w);
     ui.add_space(2.0);
-    let out = sliders(ui, pal, c, *model);
+    editor_body(ui, pal, c, *model)
+}
+
+/// The colour model's sliders and the colour in every system (the model chosen elsewhere).
+pub fn editor_body(ui: &mut egui::Ui, pal: &Pal, c: Rgba, model: ColorModel) -> Option<Rgba> {
+    let out = sliders(ui, pal, c, model);
     let now = out.unwrap_or(c);
     let ctx = ui.ctx().clone();
     let [cc, m, y, k] = cmyk_of(&ctx, now).map(|v| v * 100.0);

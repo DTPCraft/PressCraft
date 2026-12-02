@@ -423,10 +423,46 @@ impl App {
         if items.is_empty() {
             return;
         }
-        let target = if items.len() == 1 { tab.sel_page().and_then(|p| tab.pages().get(p)).map(|p| p.rect()).unwrap_or(items[0].1) } else { items.iter().map(|x| x.1).reduce(|a, b| a.union(b)).unwrap() };
+        let page = tab.sel_page().and_then(|p| tab.pages().get(p)).map(|p| p.rect());
+        let union = items.iter().map(|x| x.1).reduce(|a, b| a.union(b)).unwrap();
+        // What it lines up with: the Lienzo, the objects together, or the first one chosen (one
+        // object alone goes to the Lienzo).
+        let to = self.settings.align_to;
+        let target = match to {
+            _ if items.len() == 1 => page.unwrap_or(items[0].1),
+            0 => page.unwrap_or(union),
+            2 => tab.sel.first().and_then(|id| items.iter().find(|x| x.0 == *id)).map(|x| x.1).unwrap_or(union),
+            _ => union,
+        };
+        // The selection as one group: it moves whole, its objects keeping their places.
+        let as_group = self.settings.align_group && items.len() > 1 && to == 0;
+        let items = if as_group { vec![(0u64, union)] } else { items };
+        let ids_all: Vec<u64> = tab.sel.clone();
         let mut moves: Vec<(u64, kurbo::Vec2)> = vec![];
         if matches!(how, AlignTo::DistH | AlignTo::DistV) {
             let mut v = items.clone();
+            // Spread over the Lienzo: the first and last at its edges.
+            if to == 0 && v.len() >= 2 && !as_group {
+                if let Some(pg) = page {
+                    let h = how == AlignTo::DistH;
+                    v.sort_by(|a, b| if h { a.1.center().x.total_cmp(&b.1.center().x) } else { a.1.center().y.total_cmp(&b.1.center().y) });
+                    let (first, last) = (v[0].1, v[v.len() - 1].1);
+                    let (c0, c1) = if h { (pg.x0 + first.width() / 2.0, pg.x1 - last.width() / 2.0) } else { (pg.y0 + first.height() / 2.0, pg.y1 - last.height() / 2.0) };
+                    let step = (c1 - c0) / (v.len() - 1) as f64;
+                    for (i, (id, b)) in v.iter().enumerate() {
+                        let d = c0 + step * i as f64 - if h { b.center().x } else { b.center().y };
+                        moves.push((*id, if h { kurbo::Vec2::new(d, 0.0) } else { kurbo::Vec2::new(0.0, d) }));
+                    }
+                    self.edit("Distribuir", |t| {
+                        for (id, d) in moves {
+                            if let Some(n) = t.doc.get_mut(id) {
+                                n.transform_by(Affine::translate(d));
+                            }
+                        }
+                    });
+                    return;
+                }
+            }
             if v.len() < 3 {
                 return;
             }
@@ -452,6 +488,8 @@ impl App {
                 moves.push((*id, d));
             }
         }
+        // As one group: every chosen object takes the group's move.
+        let moves: Vec<(u64, kurbo::Vec2)> = if as_group { moves.first().map(|(_, d)| ids_all.iter().map(|id| (*id, *d)).collect()).unwrap_or_default() } else { moves };
         self.edit("Alinear", |t| {
             for (id, d) in moves {
                 if let Some(n) = t.doc.get_mut(id) {
@@ -511,7 +549,7 @@ impl App {
         let first_path = order[0].1.clone();
         let base = shapes[0].1.clone();
         let ids: Vec<u64> = shapes.iter().map(|s| s.0).collect();
-        self.edit("Crear trazado compuesto", |t| {
+        self.edit("Combinar", |t| {
             let mut all = kurbo::BezPath::new();
             for (_, n) in &shapes {
                 if let Kind::Shape(s) = &n.kind {
@@ -540,7 +578,7 @@ impl App {
     pub fn release_compound(&mut self) {
         let Some(tab) = self.tab() else { return };
         let ids = tab.sel.clone();
-        self.edit("Liberar trazado compuesto", |t| {
+        self.edit("Descombinar", |t| {
             let mut sel = vec![];
             for id in ids {
                 let Some(p) = t.doc.find(id) else { continue };

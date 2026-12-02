@@ -133,7 +133,7 @@ impl App {
         let font = self.fonts.face(&cf.family, &cf.style);
         fold_section(ui, &pal, "char-ot", "Tipografía (OpenType)", false, |ui| {
             let has = |t: &[u8; 4]| font.as_ref().map(|f| f.has_feature(t)).unwrap_or(true);
-            let mut tick = |ui: &mut egui::Ui, on: &mut bool, label: &str, tag: &[u8; 4]| {
+            let tick = |ui: &mut egui::Ui, on: &mut bool, label: &str, tag: &[u8; 4]| {
                 let offered = has(tag);
                 ui.add_enabled_ui(offered || *on, |ui| ui.checkbox(on, label)).response.on_hover_text(if offered { "La fuente lo ofrece" } else { "Esta fuente no lo tiene" });
             };

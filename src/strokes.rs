@@ -39,7 +39,7 @@ pub fn draw(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect, 
 pub fn stroke_area(local: &BezPath, st: &StrokeStyle, scale: f32, closed: bool) -> Option<BezPath> {
     // A line drawn as a pattern (waves, saw teeth, diamonds, bars...).
     if st.pattern != LinePattern::None {
-        return pattern_area(local, st.pattern, st.width, st.spacing, st.cap, scale);
+        return pattern_area_h(local, st.pattern, st.width, st.spacing, if st.pattern_height > 0.0 { st.pattern_height } else { 1.0 }, st.cap, scale);
     }
     let points = st.width_points();
     if points.is_some() || st.nib.is_some() || st.rough > 0.0 {
@@ -107,13 +107,16 @@ fn draw_line(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, bbox: Rect,
 pub fn multi_lines(local: &BezPath, st: &StrokeStyle, closed: bool) -> Vec<(BezPath, StrokeStyle)> {
     let lines = st.all_lines();
     let total = st.band_width();
-    let start = if !closed {
-        -total / 2.0
+    // Positions out from the outline (positive: outwards). An open line's band is centred on
+    // it; a closed shape's first line sits as the stroke says and the others go inwards.
+    let w0 = lines.first().map(|l| l.1).unwrap_or(0.0);
+    let outer0 = if !closed {
+        total / 2.0
     } else {
         match st.align {
-            StrokeAlign::Center => -total / 2.0,
-            StrokeAlign::Inside => -total,
-            StrokeAlign::Outside => 0.0,
+            StrokeAlign::Center => w0 / 2.0,
+            StrokeAlign::Inside => 0.0,
+            StrokeAlign::Outside => w0,
         }
     };
     // Which way is out: the side away from the largest loop's inside.
@@ -124,10 +127,10 @@ pub fn multi_lines(local: &BezPath, st: &StrokeStyle, closed: bool) -> Vec<(BezP
         sign = if biggest > 0.0 { -1.0 } else { 1.0 };
     }
     let mut out = vec![];
-    let mut pos = start;
+    let mut outer = outer0;
     for (paint, w, dash, gap) in lines {
-        let centre = pos + w / 2.0;
-        pos += w + gap;
+        let centre = outer - w / 2.0;
+        outer -= w + gap;
         if w <= 0.0 || paint.is_none() {
             continue;
         }
@@ -212,95 +215,177 @@ impl Walk {
     }
 }
 
+/// The area of a line drawn as a pattern along `local` (its height as designed).
+pub fn pattern_area(local: &BezPath, pat: LinePattern, w: f64, spacing: f64, cap: Cap, scale: f32) -> Option<BezPath> {
+    pattern_area_h(local, pat, w, spacing, 1.0, cap, scale)
+}
+
+/// The stretches of a flattened line between its corners (where it turns more than 25°): each
+/// is laid out on its own with whole repeats, so every corner falls where the pattern crosses
+/// the line and all corners look the same. A closed line with no corner is one stretch.
+fn stretches(pts: &[Point], closed: bool) -> Vec<Vec<Point>> {
+    let n = pts.len();
+    if n < 2 {
+        return vec![];
+    }
+    let turn = |i: usize| -> bool {
+        let (p, v, q) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (a, b) = (v - p, q - v);
+        if a.hypot() < 1e-9 || b.hypot() < 1e-9 {
+            return false;
+        }
+        let cos = (a.dot(b) / (a.hypot() * b.hypot())).clamp(-1.0, 1.0);
+        cos.acos() > 25f64.to_radians()
+    };
+    let corners: Vec<usize> = if closed { (0..n).filter(|i| turn(*i)).collect() } else { (1..n - 1).filter(|i| turn(*i)).collect() };
+    if corners.is_empty() {
+        let mut v = pts.to_vec();
+        if closed {
+            v.push(pts[0]);
+        }
+        return vec![v];
+    }
+    let mut out = vec![];
+    if closed {
+        for k in 0..corners.len() {
+            let (s, e) = (corners[k], corners[(k + 1) % corners.len()]);
+            let mut run = vec![];
+            let mut i = s;
+            loop {
+                run.push(pts[i]);
+                if i == e && run.len() > 1 {
+                    break;
+                }
+                i = (i + 1) % n;
+                if run.len() > n + 1 {
+                    break;
+                }
+            }
+            out.push(run);
+        }
+    } else {
+        let mut start = 0;
+        for c in corners.into_iter().chain([n - 1]) {
+            out.push(pts[start..=c].to_vec());
+            start = c;
+        }
+    }
+    out
+}
+
 /// The area of a line drawn as a pattern along `local`: waves, zigzag, saw and scallops as lines
 /// `w` thick swinging across the path; diamonds filled; slanted bars across it. `spacing`
-/// stretches the repeat. Lengths are in line widths so the pattern grows with the line.
-pub fn pattern_area(local: &BezPath, pat: LinePattern, w: f64, spacing: f64, cap: Cap, scale: f32) -> Option<BezPath> {
+/// stretches the repeat and `height` how far it swings. Each stretch between corners holds whole
+/// repeats that start and end on the line, so all corners are alike. Lengths are in line widths
+/// so the pattern grows with the line.
+pub fn pattern_area_h(local: &BezPath, pat: LinePattern, w: f64, spacing: f64, height: f64, cap: Cap, scale: f32) -> Option<BezPath> {
     let w = w.max(0.05);
     let k = if spacing.is_finite() { spacing.clamp(0.1, 10.0) } else { 1.0 };
-    let amp = w * 2.5;
+    let hk = if height.is_finite() { height.clamp(0.05, 10.0) } else { 1.0 };
+    let amp = w * 2.5 * hk;
     let mut lines = BezPath::new();
     let mut shapes = BezPath::new();
     for (pts, closed) in flat_subpaths(local) {
-        let walk = Walk::new(pts, closed);
-        let len = walk.len();
-        if len <= 1e-6 {
-            continue;
-        }
-        let side = |s: f64, off: f64| {
-            let (p, d) = walk.at(s);
-            p + Vec2::new(-d.y, d.x) * off
-        };
-        // Whole repeats along the line (a closed one meets itself).
-        let fit = |period: f64| {
-            let n = (len / period).round().max(1.0);
-            (n as usize, len / n)
-        };
-        match pat {
-            LinePattern::None => {}
-            LinePattern::Wave => {
-                let (n, period) = fit(w * 10.0 * k);
-                let steps = (n * 24).min(20_000);
-                for i in 0..=steps {
-                    let s = len * i as f64 / steps as f64;
-                    let q = side(s, amp * (std::f64::consts::TAU * s / period).sin());
-                    if i == 0 { lines.move_to(q) } else { lines.line_to(q) }
-                }
+        let mut first_run = true;
+        for run in stretches(&pts, closed) {
+            let walk = Walk::new(run, false);
+            let len = walk.len();
+            if len <= 1e-6 {
+                continue;
             }
-            LinePattern::Zigzag => {
-                let (n, period) = fit(w * 8.0 * k);
-                for i in 0..=(n * 2).min(20_000) {
-                    let s = (i as f64 * period / 2.0).min(len);
-                    let q = side(s, if i % 2 == 0 { -amp * 0.5 } else { amp * 0.5 });
-                    if i == 0 { lines.move_to(q) } else { lines.line_to(q) }
+            let side = |s: f64, off: f64| {
+                let (p, d) = walk.at(s);
+                p + Vec2::new(-d.y, d.x) * off
+            };
+            // Whole repeats along the stretch.
+            let fit = |period: f64| {
+                let n = (len / period).round().max(1.0);
+                (n as usize, len / n)
+            };
+            // The stretches of a line join at their corners (where the pattern is on the line).
+            let mut put = |q: Point, start: bool| {
+                if start && first_run {
+                    lines.move_to(q);
+                } else if start {
+                    lines.line_to(q);
+                } else {
+                    lines.line_to(q);
                 }
-            }
-            LinePattern::Saw => {
-                let (n, period) = fit(w * 8.0 * k);
-                lines.move_to(side(0.0, -amp * 0.5));
-                for i in 0..n.min(10_000) {
-                    let s1 = ((i + 1) as f64 * period).min(len);
-                    lines.line_to(side(s1, amp * 0.5));
-                    lines.line_to(side(s1, -amp * 0.5));
+            };
+            match pat {
+                LinePattern::None => {}
+                LinePattern::Wave => {
+                    let (n, period) = fit(w * 10.0 * k);
+                    let steps = (n * 24).min(20_000);
+                    for i in 0..=steps {
+                        let s = len * i as f64 / steps as f64;
+                        put(side(s, amp * (std::f64::consts::TAU * s / period).sin()), i == 0);
+                    }
                 }
-            }
-            LinePattern::Scallops => {
-                let (n, period) = fit(w * 8.0 * k);
-                for i in 0..n.min(10_000) {
-                    let s0 = i as f64 * period;
-                    for j in 0..=12 {
-                        let u = j as f64 / 12.0;
-                        let q = side(s0 + u * period, -amp * 0.8 * (std::f64::consts::PI * u).sin());
-                        if i == 0 && j == 0 { lines.move_to(q) } else { lines.line_to(q) }
+                LinePattern::Zigzag => {
+                    // From the line up, down across it and back: each half repeat a peak.
+                    let (n, period) = fit(w * 8.0 * k);
+                    put(side(0.0, 0.0), true);
+                    for i in 0..(n * 2).min(20_000) {
+                        let s = (i as f64 + 0.5) * period / 2.0;
+                        put(side(s, if i % 2 == 0 { -amp * 0.5 } else { amp * 0.5 }), false);
+                    }
+                    put(side(len, 0.0), false);
+                }
+                LinePattern::Saw => {
+                    // Teeth rising through the line, the corners halfway up one.
+                    let (n, period) = fit(w * 8.0 * k);
+                    put(side(0.0, 0.0), true);
+                    for i in 0..n.min(10_000) {
+                        let s0 = i as f64 * period;
+                        let mid = s0 + period / 2.0;
+                        put(side(mid, amp * 0.5), false);
+                        put(side(mid, -amp * 0.5), false);
+                        put(side((s0 + period).min(len), 0.0), false);
+                    }
+                }
+                LinePattern::Scallops => {
+                    let (n, period) = fit(w * 8.0 * k);
+                    for i in 0..n.min(10_000) {
+                        let s0 = i as f64 * period;
+                        for j in 0..=12 {
+                            let u = j as f64 / 12.0;
+                            put(side(s0 + u * period, -amp * 0.8 * (std::f64::consts::PI * u).sin()), i == 0 && j == 0);
+                        }
+                    }
+                }
+                LinePattern::Diamonds => {
+                    let (n, period) = fit(w * (4.0 + 1.6 * k));
+                    let (half_l, half_h) = (w * 2.0, w * 1.4 * hk);
+                    for i in 0..n.min(20_000) {
+                        let s = (i as f64 + 0.5) * period;
+                        let (c, d) = walk.at(s);
+                        let nrm = Vec2::new(-d.y, d.x);
+                        shapes.move_to(c - d * half_l);
+                        shapes.line_to(c + nrm * half_h);
+                        shapes.line_to(c + d * half_l);
+                        shapes.line_to(c - nrm * half_h);
+                        shapes.close_path();
+                    }
+                }
+                LinePattern::SlashRight | LinePattern::SlashLeft => {
+                    let (n, period) = fit(w * 3.5 * k);
+                    let lean = if pat == LinePattern::SlashRight { 1.0 } else { -1.0 };
+                    for i in 0..n.min(20_000) {
+                        let s = (i as f64 + 0.5) * period;
+                        let (c, d) = walk.at(s);
+                        let nrm = Vec2::new(-d.y, d.x);
+                        // «/»: from below-behind to above-ahead (page y points down).
+                        lines.move_to(c - d * (w * 1.2 * lean) + nrm * amp);
+                        lines.line_to(c + d * (w * 1.2 * lean) - nrm * amp);
                     }
                 }
             }
-            LinePattern::Diamonds => {
-                let (n, period) = fit(w * (4.0 + 1.6 * k));
-                let (half_l, half_h) = (w * 2.0, w * 1.4);
-                for i in 0..n.min(20_000) {
-                    let s = (i as f64 + 0.5) * period;
-                    let (c, d) = walk.at(s);
-                    let nrm = Vec2::new(-d.y, d.x);
-                    shapes.move_to(c - d * half_l);
-                    shapes.line_to(c + nrm * half_h);
-                    shapes.line_to(c + d * half_l);
-                    shapes.line_to(c - nrm * half_h);
-                    shapes.close_path();
-                }
-            }
-            LinePattern::SlashRight | LinePattern::SlashLeft => {
-                let (n, period) = fit(w * 3.5 * k);
-                let lean = if pat == LinePattern::SlashRight { 1.0 } else { -1.0 };
-                for i in 0..n.min(20_000) {
-                    let s = (i as f64 + 0.5) * period;
-                    let (c, d) = walk.at(s);
-                    let nrm = Vec2::new(-d.y, d.x);
-                    // «/»: from below-behind to above-ahead (page y points down).
-                    lines.move_to(c - d * (w * 1.2 * lean) + nrm * amp);
-                    lines.line_to(c + d * (w * 1.2 * lean) - nrm * amp);
-                }
-            }
+            first_run = false;
+        }
+        // A closed line's pattern closes on itself.
+        if closed && matches!(pat, LinePattern::Wave | LinePattern::Zigzag | LinePattern::Saw | LinePattern::Scallops) && !lines.elements().is_empty() {
+            lines.close_path();
         }
     }
     let mut out = BezPath::new();
@@ -413,7 +498,7 @@ pub fn inner_nodes(path: &BezPath, closed: bool) -> Vec<(Point, Vec2)> {
     let mut sub: Vec<(Point, Vec2, Vec2)> = vec![];
     let mut start = Point::ZERO;
     let mut cur = Point::ZERO;
-    let mut flush = |sub: &mut Vec<(Point, Vec2, Vec2)>, was_closed: bool, out: &mut Vec<(Point, Vec2)>| {
+    let flush = |sub: &mut Vec<(Point, Vec2, Vec2)>, was_closed: bool, out: &mut Vec<(Point, Vec2)>| {
         let n = sub.len();
         if n == 0 {
             return;
@@ -883,9 +968,79 @@ pub fn arrow_head(kind: ArrowHead, tip: Point, dir: Vec2, w: f64) -> BezPath {
                 b.push(el);
             }
         }
+        // Outlines drawn as lines as thick as the line (a stroke turned into a fill).
+        ArrowHead::HollowTriangle | ArrowHead::HollowDiamond | ArrowHead::CrowMany | ArrowHead::CrowOneMany | ArrowHead::CrowZeroMany | ArrowHead::CrowOne | ArrowHead::CrowZeroOne => {
+            let t = (w * 0.9).max(0.8);
+            let mut lines = BezPath::new();
+            let ring = |lines: &mut BezPath, c: Point, r: f64| {
+                for el in kurbo::Shape::path_elements(&kurbo::Circle::new(c, r), 0.05) {
+                    lines.push(el);
+                }
+            };
+            let crow = (len * 1.1).max(7.0);
+            let spread = (half * 1.15).max(4.5);
+            match kind {
+                ArrowHead::HollowTriangle => {
+                    let (l, h) = (len * 1.25, half * 1.3);
+                    lines.move_to((0.0, 0.0));
+                    lines.line_to((-l, -h));
+                    lines.line_to((-l, h));
+                    lines.close_path();
+                }
+                ArrowHead::HollowDiamond => {
+                    let (l, h) = (len * 1.5, half * 0.95);
+                    lines.move_to((0.0, 0.0));
+                    lines.line_to((-l / 2.0, -h));
+                    lines.line_to((-l, 0.0));
+                    lines.line_to((-l / 2.0, h));
+                    lines.close_path();
+                }
+                _ => {
+                    // The foot: three lines from a point on the line out to the end.
+                    let foot = matches!(kind, ArrowHead::CrowMany | ArrowHead::CrowOneMany | ArrowHead::CrowZeroMany);
+                    if foot {
+                        for y in [-spread, 0.0, spread] {
+                            lines.move_to((-crow, 0.0));
+                            lines.line_to((0.0, y));
+                        }
+                    }
+                    let bar = |lines: &mut BezPath, x: f64| {
+                        lines.move_to((x, -spread * 0.85));
+                        lines.line_to((x, spread * 0.85));
+                    };
+                    match kind {
+                        ArrowHead::CrowOneMany => bar(&mut lines, -crow - t * 2.2),
+                        ArrowHead::CrowOne => {
+                            bar(&mut lines, -crow * 0.45);
+                            bar(&mut lines, -crow * 0.8);
+                        }
+                        ArrowHead::CrowZeroOne => bar(&mut lines, -crow * 0.45),
+                        _ => {}
+                    }
+                    if matches!(kind, ArrowHead::CrowZeroMany | ArrowHead::CrowZeroOne) {
+                        let r = spread * 0.55;
+                        let x = if foot { -crow - t - r } else { -crow * 0.45 - t * 1.5 - r };
+                        ring(&mut lines, Point::new(x, 0.0), r);
+                    }
+                }
+            }
+            let style = kurbo::Stroke::new(t).with_caps(kurbo::Cap::Butt).with_join(kurbo::Join::Miter);
+            b = kurbo::stroke(lines, &style, &kurbo::StrokeOpts::default(), 0.02);
+        }
     }
     b.apply_affine(m);
     b
+}
+
+/// How far back from its tip a line stops under an arrowhead (0: it runs to the tip).
+pub fn head_back(kind: ArrowHead, w: f64) -> f64 {
+    let len = (w * 4.0).max(5.0);
+    match kind {
+        ArrowHead::Triangle => len * 0.95 * 0.8,
+        ArrowHead::HollowTriangle => len * 1.25,
+        ArrowHead::HollowDiamond => len * 1.5,
+        _ => 0.0,
+    }
 }
 
 /// The area a variable-width or calligraphic line covers: its sides offset by half the width
@@ -1051,7 +1206,8 @@ pub fn stroke_bounds(path: &BezPath, st: &StrokeStyle) -> Rect {
     let peak = points.as_ref().map(|p| p.iter().map(|w| w.w).fold(0.0f64, f64::max)).unwrap_or(1.0);
     // A stroke of several lines reaches as far as all of them together; a pattern as far as it
     // swings.
-    let w = if st.pattern != LinePattern::None { st.width * st.pattern.reach() * 2.0 } else if st.lines.is_empty() { st.width * peak.max(0.0) } else { st.band_width() };
+    let h = if st.pattern_height > 0.0 { st.pattern_height.max(0.2) } else { 1.0 };
+    let w = if st.pattern != LinePattern::None { st.width * st.pattern.reach() * 2.0 * h.max(1.0) } else if st.lines.is_empty() { st.width * peak.max(0.0) } else { st.band_width() };
     let reach = if closed {
         match st.align {
             StrokeAlign::Inside => 0.0,

@@ -237,6 +237,10 @@ impl App {
                     });
                 }
             }
+            // Draw and Form: a line across objects splits them (a click on a curve still cuts it).
+            Tool::Knife if matches!(self.persona, Persona::Vector | Persona::Layout) => {
+                self.drag = Drag::KnifeLine { page, start: pt, cur: pt };
+            }
             Tool::Knife => {
                 let tab = &self.docs[self.active];
                 if let Some(id) = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol * 2.0, true)) {
@@ -400,6 +404,11 @@ impl App {
         }
         // A chosen diagram pressed again on one of its nodes: that node moves on its own.
         if self.graph_press_inside(page, pt, mods) {
+            return;
+        }
+        // A chart: its texts are chosen (and its titles and legend dragged) on their own, its
+        // values choose their series; empty space chooses the whole chart.
+        if self.chart_press_inside(page, pt, mods) {
             return;
         }
         let tab = &self.docs[self.active];
@@ -1201,7 +1210,11 @@ impl App {
         let ai = self.active;
         match drag {
             // Turned about the centre point, which stays where it was (in the new box).
-            Drag::Rotate { center, .. } => self.docs[ai].set_pivot(center),
+            Drag::Rotate { center, .. } => {
+                self.docs[ai].set_pivot(center);
+                self.hint.clear();
+                self.docs[ai].touch();
+            }
             // The nodes inside the box are chosen; a click off everything lets the shape go.
             Drag::NodeMarquee { start, cur, add, .. } => {
                 let tab = &self.docs[ai];
@@ -1318,7 +1331,7 @@ impl App {
                 }
                 tab.touch();
             }
-            Drag::Scale { .. } | Drag::Rotate { .. } => {
+            Drag::Scale { .. } => {
                 self.hint.clear();
                 self.docs[ai].touch();
             }

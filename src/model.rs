@@ -138,9 +138,6 @@ impl Gradient {
     pub fn linear(a: Rgba, b: Rgba) -> Gradient {
         Gradient { mids: vec![], stops: vec![(0.0, a), (1.0, b)], start: [0.0, 0.5], end: [1.0, 0.5] }
     }
-    pub fn radial(a: Rgba, b: Rgba) -> Gradient {
-        Gradient { mids: vec![], stops: vec![(0.0, a), (1.0, b)], start: [0.5, 0.5], end: [1.0, 0.5] }
-    }
     /// The midpoint between colour `i` and the next (0.5 when not set).
     pub fn mid(&self, i: usize) -> f32 {
         self.mids.get(i).copied().unwrap_or(0.5).clamp(0.02, 0.98)
@@ -386,6 +383,13 @@ pub struct StrokeStyle {
     /// How far apart its dashes, dots or pattern repeats are (1: as designed; 2: twice as far).
     #[serde(default = "default_spacing")]
     pub spacing: f64,
+    /// How high the pattern swings across the line (1: as designed; 0 is read as 1).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub pattern_height: f64,
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn default_line_gap() -> f64 {
@@ -641,7 +645,7 @@ pub fn builtin_motifs() -> Vec<Motif> {
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None, lines: vec![], line_gap: 2.0, pattern: LinePattern::None, spacing: 1.0 }
+        StrokeStyle { paint: Paint::None, width: 1.0, cap: Cap::Butt, join: Join::Miter, miter: 4.0, dash: vec![], align: StrokeAlign::Center, start_arrow: ArrowHead::None, end_arrow: ArrowHead::None, nib: None, profile: None, widths: vec![], start_marker: None, end_marker: None, mid_marker: None, rough: 0.0, motif: None, lines: vec![], line_gap: 2.0, pattern: LinePattern::None, spacing: 1.0, pattern_height: 0.0 }
     }
 }
 
@@ -1277,6 +1281,11 @@ fn fit_unit(mut b: BezPath) -> BezPath {
     b
 }
 
+/// Whether a preset shape has no settings beyond its first (they aren't written then).
+fn no_extras(x: &[f64; 4]) -> bool {
+    x.iter().all(|v| *v == 0.0)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geom {
     /// A rectangle from (0,0) to (w,h) with rounded corners: `r` all of them, or `rc` each one
@@ -1306,8 +1315,17 @@ pub enum Geom {
         #[serde(default)]
         twist: f64,
     },
-    /// One of the Shape tool's other shapes inside (0,0)-(w,h), with its setting `a`.
-    Preset { kind: ShapeKind, w: f64, h: f64, a: f64 },
+    /// One of the Shape tool's other shapes inside (0,0)-(w,h), with its setting `a` and, for
+    /// the triangle and the gear, more of them in `x` (0: its default): a triangle's kind and
+    /// the rounding of its corners; a gear's pitch, clearance and root circles and its tooth face.
+    Preset {
+        kind: ShapeKind,
+        w: f64,
+        h: f64,
+        a: f64,
+        #[serde(default, skip_serializing_if = "no_extras")]
+        x: [f64; 4],
+    },
     Path(VPath),
     /// A table of text cells inside (0,0)-(w,h).
     Table(Box<TableData>),
@@ -1391,13 +1409,17 @@ impl Geom {
                 b.close_path();
                 b
             }
-            Geom::Preset { kind, w, h, a } => {
+            // The triangle and the gear are drawn in their own size (their rounding and circles
+            // keep their shape whatever the box).
+            Geom::Preset { kind: ShapeKind::Triangle, w, h, a, x } => crate::figures::triangle_path(*w, *h, *a / 100.0, x[0].round().clamp(0.0, 2.0) as u8, x[1]),
+            Geom::Preset { kind: ShapeKind::Cog, w, h, a, x } => crate::figures::gear_path(*w, *h, *a, x),
+            Geom::Preset { kind, w, h, a, .. } => {
                 let mut b = kind.unit_path(*a);
                 b.apply_affine(Affine::scale_non_uniform(*w, *h));
                 b
             }
             Geom::Path(p) => p.to_bez(),
-            Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1),
+            Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.shown_h()).to_path(0.1),
             Geom::Diagram(d) => d.bounds().to_path(0.1),
             Geom::Pack(p) => match &p.built {
                 Some(n) if !n.area.elements().is_empty() => n.area.clone(),
@@ -1438,20 +1460,6 @@ impl Geom {
             })
             .collect()
     }
-    pub fn kind_name(&self) -> &'static str {
-        match self {
-            Geom::Rect { .. } => "Rectángulo",
-            Geom::Ellipse { .. } => "Elipse",
-            Geom::Polygon { star: true, .. } => "Estrella",
-            Geom::Polygon { .. } => "Polígono",
-            Geom::Preset { kind, .. } => kind.name(),
-            Geom::Path(_) => "Curva",
-            Geom::Table(_) => "Tabla",
-            Geom::Diagram(_) => "Diagrama",
-            Geom::Chart(_) => "Gráfico",
-            Geom::Pack(_) => "Envase",
-        }
-    }
     /// The icon for this shape in the Layers panel: the same one its tool shows.
     pub fn icon(&self) -> &'static str {
         match self {
@@ -1484,7 +1492,7 @@ impl ShapeData {
     pub fn local_bounds(&self) -> Rect {
         match &self.geom {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Rect::new(0.0, 0.0, *w, *h).abs(),
-            Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.h).abs(),
+            Geom::Table(t) => Rect::new(0.0, 0.0, t.w, t.shown_h()).abs(),
             Geom::Diagram(d) => d.bounds(),
             // A chart's box is what it shows (its titles, axes, legend...) unless its background
             // or border is drawn: then it's the whole frame.
@@ -1941,12 +1949,16 @@ pub struct Para {
     pub runs: Vec<Run>,
     pub style: String,
     pub fmt: ParaFmt,
+    /// An object anchored in the text as this paragraph (a table): it takes the paragraph's
+    /// place in the flow and moves with the text, from frame to frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<u64>,
 }
 
 impl Para {
     pub fn new(text: &str, style: &str, cf: CharFmt, pf: ParaFmt) -> Para {
         let n = text.chars().count();
-        Para { text: text.to_string(), runs: vec![Run { len: n, fmt: cf }], style: style.into(), fmt: pf }
+        Para { text: text.to_string(), runs: vec![Run { len: n, fmt: cf }], style: style.into(), fmt: pf, anchor: None }
     }
     pub fn len(&self) -> usize {
         self.text.chars().count()
@@ -2118,7 +2130,7 @@ impl Para {
         }
         self.runs = head;
         self.normalize();
-        let mut p = Para { text: tail_text, runs: tail, style: self.style.clone(), fmt: self.fmt.clone() };
+        let mut p = Para { text: tail_text, runs: tail, style: self.style.clone(), fmt: self.fmt.clone(), anchor: None };
         p.normalize();
         p
     }
@@ -2251,15 +2263,6 @@ pub enum PathAlign {
 }
 
 impl PathAlign {
-    pub const ALL: [PathAlign; 4] = [PathAlign::Baseline, PathAlign::Ascender, PathAlign::Descender, PathAlign::Center];
-    pub fn name(self) -> &'static str {
-        match self {
-            PathAlign::Baseline => "Línea de base",
-            PathAlign::Ascender => "Ascendentes",
-            PathAlign::Descender => "Descendentes",
-            PathAlign::Center => "Centro",
-        }
-    }
 }
 
 /// How each letter follows a path (Illustrator's path type effects, CorelDRAW's text orientation).
@@ -2770,6 +2773,11 @@ pub struct Node {
     pub fill_blend: Blend,
     #[serde(default)]
     pub stroke_blend: Blend,
+    /// How opaque its own fill and its own stroke are (0..1), each on its own.
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    pub fill_opacity: f32,
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    pub stroke_opacity: f32,
     pub kind: Kind,
     /// Groups: their members. Shapes and pixels: content clipped to them (a picture in a frame).
     pub children: Vec<Node>,
@@ -2785,6 +2793,10 @@ pub struct Node {
     /// last one added is on top and comes first in the palette's list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub appearance: Vec<Appearance>,
+    /// Each of those fills' and strokes' own opacity and blend mode (by its place in
+    /// `appearance`; one missing is plain).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appearance_mix: Vec<Mix>,
     /// A symbol's instance: which symbol and how it is placed (its contents are the symbol's,
     /// copied here and redone when the symbol changes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2960,17 +2972,9 @@ impl Repeat {
         }
         out
     }
-    /// Mirror: the axis, as a point it goes through and its direction.
-    pub fn mirror_axis(&self, b: Rect) -> (Point, kurbo::Vec2) {
-        axis_of(b, self.axis_angle, self.axis_offset)
-    }
     /// Mirror: the reflection across the axis.
     pub fn mirror_map(&self, b: Rect) -> Affine {
         mirror_across(b, self.axis_angle, self.axis_offset)
-    }
-    /// The page box all the copies cover, for an object whose box is `b`.
-    pub fn extent(&self, b: Rect) -> Rect {
-        self.instances(b).iter().map(|(t, _)| t.transform_rect_bbox(b)).reduce(|a, c| a.union(c)).unwrap_or(b)
     }
 }
 
@@ -3004,6 +3008,34 @@ impl Appearance {
     }
 }
 
+/// A fill's or a stroke's own opacity and blend mode over what's under it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mix {
+    pub opacity: f32,
+    pub blend: Blend,
+}
+
+impl Default for Mix {
+    fn default() -> Self {
+        Mix { opacity: 1.0, blend: Blend::Normal }
+    }
+}
+
+impl Mix {
+    pub fn plain(&self) -> bool {
+        self.opacity >= 0.999 && self.blend == Blend::Normal
+    }
+}
+
+fn opaque() -> f32 {
+    1.0
+}
+
+fn is_opaque(v: &f32) -> bool {
+    *v >= 0.999
+}
+
 impl Node {
     pub fn new(id: u64, name: &str, kind: Kind) -> Node {
         Node {
@@ -3015,6 +3047,8 @@ impl Node {
             blend: Blend::Normal,
             fill_blend: Blend::Normal,
             stroke_blend: Blend::Normal,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
             kind,
             children: vec![],
             effects: Effects::default(),
@@ -3024,22 +3058,58 @@ impl Node {
             expanded: true,
             vfx: VectorFx::default(),
             appearance: vec![],
+            appearance_mix: vec![],
             symbol: None,
             repeat: None,
             stitch: None,
         }
     }
+    /// The opacity and blend of one of its added fills and strokes.
+    pub fn mix_of(&self, k: usize) -> Mix {
+        self.appearance_mix.get(k).copied().unwrap_or_default()
+    }
+    /// Sets the opacity and blend of one of its added fills and strokes.
+    pub fn set_mix(&mut self, k: usize, m: Mix) {
+        if self.appearance_mix.len() < self.appearance.len() {
+            self.appearance_mix.resize(self.appearance.len(), Mix::default());
+        }
+        if let Some(x) = self.appearance_mix.get_mut(k) {
+            *x = m;
+        }
+        if self.appearance_mix.iter().all(|m| m.plain()) {
+            self.appearance_mix.clear();
+        }
+    }
+    /// Adds a fill or stroke on top of the others (its mix plain).
+    pub fn push_look(&mut self, a: Appearance) {
+        if !self.appearance_mix.is_empty() {
+            self.appearance_mix.resize(self.appearance.len(), Mix::default());
+            self.appearance_mix.push(Mix::default());
+        }
+        self.appearance.push(a);
+    }
+    /// Takes one of its added fills and strokes away (with its mix).
+    pub fn remove_look(&mut self, k: usize) {
+        if k < self.appearance.len() {
+            self.appearance.remove(k);
+        }
+        if k < self.appearance_mix.len() {
+            self.appearance_mix.remove(k);
+        }
+    }
+    /// Swaps two of its added fills and strokes (their places in the stack, with their mixes).
+    pub fn swap_looks(&mut self, a: usize, b: usize) {
+        if a < self.appearance.len() && b < self.appearance.len() {
+            self.appearance.swap(a, b);
+            if !self.appearance_mix.is_empty() {
+                self.appearance_mix.resize(self.appearance.len(), Mix::default());
+                self.appearance_mix.swap(a, b);
+            }
+        }
+    }
     /// The box an advanced repeat lays its copies out from: the object's own on the page.
     pub fn repeat_box(&self) -> Option<Rect> {
         self.box_page_bounds().or_else(|| self.page_bounds())
-    }
-    /// Its page box with every copy of its advanced repeat (`page_bounds` is the object's own).
-    pub fn full_page_bounds(&self) -> Option<Rect> {
-        let own = self.page_bounds()?;
-        match (&self.repeat, self.repeat_box()) {
-            (Some(r), Some(b)) => Some(r.instances(b).iter().map(|(t, _)| t.transform_rect_bbox(own)).fold(own, |a, c| a.union(c))),
-            _ => Some(own),
-        }
     }
     /// Its copies (the object first) when it has an advanced repeat.
     pub fn repeat_instances(&self) -> Option<Vec<(Affine, f32)>> {
@@ -3048,17 +3118,6 @@ impl Node {
     }
     pub fn is_group(&self) -> bool {
         matches!(self.kind, Kind::Group)
-    }
-    pub fn kind_label(&self) -> &'static str {
-        match &self.kind {
-            Kind::Group => "Grupo",
-            Kind::Shape(s) if s.frame => "Marco de imagen",
-            Kind::Shape(s) => s.geom.kind_name(),
-            Kind::Text(t) if t.kind == TextKind::Frame => "Marco de texto",
-            Kind::Text(_) => "Texto artístico",
-            Kind::Pixel(_) => "Píxel",
-            Kind::Adjust(a) => a.name(),
-        }
     }
     /// The node's own transform (groups have none).
     pub fn xf(&self) -> Option<Affine> {
@@ -3360,15 +3419,6 @@ pub enum ColorMode {
 
 impl ColorMode {
     pub const ALL: [(ColorMode, &'static str); 5] = [(ColorMode::Rgb, "RGB"), (ColorMode::Cmyk, "CMYK"), (ColorMode::Lab, "LAB"), (ColorMode::Gray, "Gris"), (ColorMode::Hdr, "HDR")];
-    pub fn name(self) -> &'static str {
-        match self {
-            ColorMode::Rgb => "RGB",
-            ColorMode::Cmyk => "CMYK",
-            ColorMode::Gray => "Gris",
-            ColorMode::Lab => "LAB",
-            ColorMode::Hdr => "HDR (RGB 32 bits)",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3658,15 +3708,6 @@ impl Document {
             }
         }
         out
-    }
-    pub fn pasteboard_bounds(&self) -> Rect {
-        let o = self.page_origins();
-        let mut r: Option<Rect> = None;
-        for (i, p) in self.pages.iter().enumerate() {
-            let pr = Rect::new(o[i].x, o[i].y, o[i].x + p.w, o[i].y + p.h);
-            r = Some(r.map(|x| x.union(pr)).unwrap_or(pr));
-        }
-        r.unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0))
     }
     /// Is the page on the left of its spread (facing pages)?
     pub fn is_left_page(&self, i: usize) -> bool {

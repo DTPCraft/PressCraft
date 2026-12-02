@@ -49,6 +49,12 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
             }
         }
     }
+    // Cells with a fill of their own.
+    for l in &t.cell_looks {
+        if let (Some(c), true) = (l.fill, l.row < t.rows && l.col < t.cols && !t.covered(l.row, l.col)) {
+            fill_rect(target, &mut paint, t.span_rect(l.row, l.col), c);
+        }
+    }
     // A cell's own clip (its box, merged cells together).
     let cell_mask = |target: &Pixmap, cell: Rect| -> Option<Mask> {
         let mut m = Mask::new(target.width(), target.height())?;
@@ -175,6 +181,18 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
         if let Some(sp) = to_skia_path(&b) {
             paint.set_color(skia_color(t.border));
             let st = tiny_skia::Stroke { width: t.border_w as f32, ..Default::default() };
+            target.stroke_path(&sp, &paint, &st, skia_xf(a), clip);
+        }
+    }
+    // Cells with an outline of their own, over the table's rules.
+    for l in &t.cell_looks {
+        let Some((c, w)) = l.border else { continue };
+        if w <= 0.0 || l.row >= t.rows || l.col >= t.cols || t.covered(l.row, l.col) {
+            continue;
+        }
+        if let Some(sp) = to_skia_path(&kurbo::Shape::to_path(&t.span_rect(l.row, l.col), 0.1)) {
+            paint.set_color(skia_color(c));
+            let st = tiny_skia::Stroke { width: w as f32, ..Default::default() };
             target.stroke_path(&sp, &paint, &st, skia_xf(a), clip);
         }
     }

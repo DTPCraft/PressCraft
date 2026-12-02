@@ -912,7 +912,7 @@ fn dot(pb: &mut tiny_skia::PathBuilder, shape: DotShape, c: kurbo::Point, r: f64
         }
         DotShape::Triangle => poly(pb, &[(0.0, -r), (r * 0.87, r * 0.5), (-r * 0.87, r * 0.5)]),
         DotShape::Hexagon => {
-            let pts: Vec<(f32, f32)> = (0..6).map(|i| (i as f32 * std::f32::consts::TAU / 6.0)).map(|t| (r * t.cos(), r * t.sin())).collect();
+            let pts: Vec<(f32, f32)> = (0..6).map(|i| i as f32 * std::f32::consts::TAU / 6.0).map(|t| (r * t.cos(), r * t.sin())).collect();
             poly(pb, &pts);
         }
         DotShape::Cross => {

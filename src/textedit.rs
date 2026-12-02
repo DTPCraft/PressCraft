@@ -2,7 +2,7 @@
 //! word, line and paragraph, selecting, copy, cut and paste; and applying character formats,
 //! paragraph formats and styles to the selection (or to whole frames when they are selected).
 
-use crate::app::{App, TextEdit};
+use crate::app::App;
 use crate::model::*;
 use eframe::egui;
 
@@ -766,8 +766,4 @@ impl App {
         });
     }
 
-    /// Editing state for the canvas: (story, caret) if text is being edited.
-    pub fn text_edit(&self) -> Option<TextEdit> {
-        self.tab().and_then(|t| t.text.clone())
-    }
 }

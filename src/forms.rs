@@ -6,10 +6,10 @@
 //! and «Restablecer estilo».
 
 use crate::app::App;
-use crate::model::{Geom, Kind, Node, Paint, Rgba, ShapeData, StrokeStyle};
-use crate::theme::{chevron, Dir, Pal};
+use crate::model::Kind;
+use crate::theme::Pal;
 use crate::tools::{collection_of, info, Tool, COLLECTIONS};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Vec2};
 
 /// A collection chip: a small capsule, the chosen one in the accent colour.
 fn chip(ui: &mut egui::Ui, pal: &Pal, label: &str, on: bool) -> bool {
@@ -43,6 +43,12 @@ pub enum FormPick {
 /// the collections. Returns the shape clicked.
 #[allow(clippy::too_many_arguments)]
 pub fn forms_list(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16, u16)>, libs: &[crate::shapelib::UserLibrary], key: egui::Id, width: f32, max_h: f32) -> Option<FormPick> {
+    forms_list_as(ui, pal, current, user, libs, key, width, max_h, false)
+}
+
+/// The shapes list; `grid`: a chosen collection as pictures too (the tool's options).
+#[allow(clippy::too_many_arguments)]
+pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16, u16)>, libs: &[crate::shapelib::UserLibrary], key: egui::Id, width: f32, max_h: f32, grid: bool) -> Option<FormPick> {
     let current = if user.is_some() { Tool::Move } else { current };
     let mut filter: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(key)).unwrap_or_else(|| user.map(|(l, _)| COLLECTIONS.len() + l as usize).or_else(|| collection_of(current)));
     if filter.is_some_and(|f| f >= COLLECTIONS.len() + libs.len()) {
@@ -157,6 +163,37 @@ pub fn forms_list(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(u16
             }
             return;
         }
+        // One collection as pictures (the options' list): its shapes in rows of icons, the
+        // chosen one marked, each one's name and what it is on hover.
+        if grid {
+            let cell = 40.0;
+            let per_row = ((width / cell).floor() as usize).max(1);
+            for (i, c) in COLLECTIONS.iter().enumerate() {
+                if filter.is_some_and(|f| f != i) {
+                    continue;
+                }
+                for row in c.tools.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        for t in row {
+                            let inf = info(*t);
+                            let (r, resp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                            let on = current == *t;
+                            if on {
+                                ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(8), pal.sel);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(8), pal.hover);
+                            }
+                            crate::icons::paint(ui, inf.icon, Rect::from_center_size(r.center(), Vec2::splat(22.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
+                            if resp.on_hover_text(format!("{} — {}", inf.name, crate::keys::os(crate::toolstrip::about(*t)))).clicked() {
+                                pick = Some(FormPick::Tool(*t));
+                            }
+                        }
+                    });
+                }
+            }
+            return;
+        }
         for (i, c) in COLLECTIONS.iter().enumerate() {
             if filter.is_some_and(|f| f != i) {
                 continue;
@@ -207,168 +244,38 @@ impl App {
         }
     }
 
-    /// The options of «Formas y figuras», in Pixelmator Pro's cards.
+    /// The options of «Formas y figuras»: the shapes as a list of pictures by collection (all of
+    /// them with «Todas»), then the chosen shape's own settings, then the person's own shapes.
+    /// Fill, stroke and effects aren't here: the Relleno and Trazado tools and the Selección
+    /// have them.
     pub(crate) fn forms_options(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let tool = self.tool();
-        let inf = info(tool);
-        // The shape picker: the chosen shape with its collection; it opens the browser.
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
-        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-        let fill = if pal.dark { Color32::from_white_alpha(if resp.hovered() || open { 16 } else { 9 }) } else { Color32::from_black_alpha(if resp.hovered() || open { 14 } else { 7 }) };
-        ui.painter().rect_filled(r, CornerRadius::same(10), fill);
-        ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, if pal.dark { Color32::from_white_alpha(16) } else { Color32::from_black_alpha(16) }), egui::StrokeKind::Inside);
-        let total: usize = COLLECTIONS.iter().map(|c| c.tools.len()).sum();
-        let mine: usize = self.settings.shape_libs.iter().map(|l| l.shapes.len()).sum();
-        let count = if mine > 0 { format!("{} formas y figuras", total + mine) } else { format!("{total} formas y figuras") };
-        if let (Some(us), Some((l, _))) = (self.user_shape().cloned(), self.shape_opts.user) {
-            // One of the person's own shapes.
-            crate::shapelib::paint_icon(ui.painter(), Rect::from_center_size(egui::pos2(r.left() + 24.0, r.center().y), Vec2::splat(30.0)), &us, pal.ink);
-            ui.painter().text(egui::pos2(r.left() + 48.0, r.top() + 17.0), Align2::LEFT_CENTER, &us.name, crate::theme::semibold(13.0), pal.ink);
-            let lib = self.settings.shape_libs.get(l as usize).map(|x| x.name.clone()).unwrap_or_default();
-            ui.painter().text(egui::pos2(r.left() + 48.0, r.top() + 33.0), Align2::LEFT_CENTER, format!("{lib} · {count}"), FontId::proportional(11.0), pal.muted);
-        } else {
-            crate::icons::paint(ui, inf.icon, Rect::from_center_size(egui::pos2(r.left() + 24.0, r.center().y), Vec2::splat(28.0)), pal.ink);
-            ui.painter().text(egui::pos2(r.left() + 48.0, r.top() + 17.0), Align2::LEFT_CENTER, inf.name, crate::theme::semibold(13.0), pal.ink);
-            let coll = collection_of(tool).map(|i| COLLECTIONS[i].name).unwrap_or("");
-            ui.painter().text(egui::pos2(r.left() + 48.0, r.top() + 33.0), Align2::LEFT_CENTER, format!("{coll} · {count}"), FontId::proportional(11.0), pal.muted);
-        }
-        chevron(ui.painter(), egui::pos2(r.right() - 16.0, r.center().y), 9.0, Dir::Down, pal.muted);
-        let resp = if open { resp } else { resp.on_hover_text("Elegir otra forma o figura, por colección (tus bibliotecas al final)") };
-        let mut pick = None;
-        // As tall as the window allows: a whole collection shows without scrolling.
-        let tall = (ui.ctx().content_rect().height() - 150.0).max(300.0);
         let (user, libs) = (self.shape_opts.user, self.settings.shape_libs.clone());
-        egui::Popup::menu(&resp).show(|ui| {
-            ui.set_width(320.0);
-            pick = forms_list(ui, &pal, tool, user, &libs, egui::Id::new("forms-browser"), 320.0, tall);
-            if pick.is_some() {
-                ui.close();
-            }
+        let mut pick = None;
+        crate::theme::section(ui, &pal, "Formas y figuras", None, |ui| {
+            let w = ui.available_width();
+            pick = forms_list_as(ui, &pal, tool, user, &libs, egui::Id::new("forms-inline"), w, 100_000.0, true);
         });
         if let Some(p) = pick {
             self.apply_form_pick(p);
         }
-        // The shape's own settings.
-        crate::theme::section(ui, &pal, "Ajustes", None, |ui| self.form_settings(ui, tool));
+        let tool = self.tool();
+        let name = if self.shape_opts.user.is_some() { "Ajustes de la forma".to_string() } else { format!("Ajustes · {}", info(tool).name) };
+        // A chosen shape of the same kind shows (and takes) its own settings.
+        let target = self.tab().and_then(|t| t.first_selected()).and_then(|n| match &n.kind {
+            Kind::Shape(s) if crate::figures::tool_for_geom(&s.geom).is_some_and(|t| t == tool || (matches!(t, Tool::Rect) && tool == Tool::Rect3) || (matches!(t, Tool::Ellipse) && tool == Tool::Ellipse3)) => Some((n.id, s.geom.clone())),
+            _ => None,
+        });
+        crate::theme::section(ui, &pal, &name, None, |ui| {
+            if self.shape_opts.user.is_some() {
+                ui.label(RichText::new("Una forma de tus bibliotecas: arrástrala en el Lienzo para darle tamaño.").size(11.0).color(pal.muted));
+            } else {
+                self.figure_settings(ui, tool, target);
+            }
+        });
         // The person's own shapes, kept from the canvas (Pixelmator's «Añadir a las formas»).
-        crate::theme::fold_section(ui, &pal, "forms-mine", "Mis formas", true, |ui| self.libraries_card(ui));
-        // Fill and outline, each with its switch.
-        let mut fill_on = !self.fill.is_none();
-        let fill_was = fill_on;
-        crate::theme::section(ui, &pal, "Relleno", Some(&mut fill_on), |ui| self.panel_fill(ui));
-        if fill_on != fill_was {
-            let key = egui::Id::new("forms-last-fill");
-            if fill_on {
-                self.fill = ui.data(|d| d.get_temp::<Paint>(key)).unwrap_or(Paint::Solid(Rgba::hex(0x7B5CFF)));
-            } else {
-                let last = self.fill.clone();
-                ui.data_mut(|d| d.insert_temp(key, last));
-                self.fill = Paint::None;
-            }
-            self.apply_paint_to_selection(true);
-        }
-        let mut stroke_on = !self.stroke.paint.is_none();
-        let stroke_was = stroke_on;
-        crate::theme::section(ui, &pal, "Trazado", Some(&mut stroke_on), |ui| self.panel_outline(ui));
-        if stroke_on != stroke_was {
-            let key = egui::Id::new("forms-last-stroke");
-            if stroke_on {
-                self.stroke.paint = ui.data(|d| d.get_temp::<Paint>(key)).unwrap_or(Paint::Solid(Rgba::hex(0x1D1D1F)));
-                if self.stroke.width <= 0.0 {
-                    self.stroke.width = 1.0;
-                }
-            } else {
-                let last = self.stroke.paint.clone();
-                ui.data_mut(|d| d.insert_temp(key, last));
-                self.stroke.paint = Paint::None;
-            }
-            self.apply_paint_to_selection(false);
-        }
-        ui.add_space(6.0);
-        if ui.add_sized(Vec2::new(ui.available_width(), 24.0), egui::Button::new("Restablecer estilo")).on_hover_text("Relleno violeta y trazado negro de 1 pt").clicked() {
-            self.fill = Paint::Solid(Rgba::hex(0x7B5CFF));
-            self.stroke = StrokeStyle::solid(Rgba::hex(0x1D1D1F), 1.0);
-            self.apply_paint_to_selection(true);
-            self.apply_paint_to_selection(false);
-        }
+        crate::theme::fold_section(ui, &pal, "forms-mine", "Mis formas", false, |ui| self.libraries_card(ui));
     }
 
-    /// The chosen shape's own settings, with sliders; they also change the selected shapes of
-    /// the same kind.
-    fn form_settings(&mut self, ui: &mut egui::Ui, tool: Tool) {
-        let pal = self.pal;
-        let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
-        use crate::theme::pslider;
-        match tool {
-            Tool::Rect | Tool::Rect3 => {
-                // How the corners are cut, for new rectangles and the chosen ones.
-                ui.label(egui::RichText::new("Tipo de esquina").size(11.0).color(pal.muted));
-                if let Some(k) = crate::palettes::corner_picker(ui, &pal, Some(self.shape_opts.corner)) {
-                    self.shape_opts.corner = k;
-                    self.live_edit("Tipo de esquina", |t| {
-                        for id in &ids {
-                            if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { ck, .. }, .. }), .. }) = t.doc.get_mut(*id) {
-                                *ck = (k != crate::model::CornerKind::Rounded).then_some([k; 4]);
-                            }
-                        }
-                    });
-                }
-                let mut r = self.shape_opts.radius;
-                if pslider(ui, "Esquinas redondeadas", &mut r, 0.0..=200.0, " pt", 1, false).changed() {
-                    self.shape_opts.radius = r;
-                    self.live_edit("Esquinas", |t| {
-                        for id in &ids {
-                            if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Rect { r: rr, rc, .. }, .. }), .. }) = t.doc.get_mut(*id) {
-                                *rr = r;
-                                *rc = None;
-                            }
-                        }
-                    });
-                }
-            }
-            Tool::Polygon => {
-                pslider(ui, "Lados", &mut self.shape_opts.sides, 3..=32, "", 0, false);
-            }
-            Tool::Star => {
-                pslider(ui, "Puntas", &mut self.shape_opts.star_points, 3..=32, "", 0, false);
-                pslider(ui, "Radio interior", &mut self.shape_opts.inner, 0.1..=0.95, "", 2, false);
-            }
-            Tool::Shape(k) => {
-                if let Some(p) = k.param() {
-                    let mut v = self.shape_opts.preset[k.idx()];
-                    if pslider(ui, p.label, &mut v, p.min..=p.max, p.suffix, if p.whole { 0 } else { 1 }, false).changed() {
-                        let v = if p.whole { v.round() } else { v };
-                        self.shape_opts.preset[k.idx()] = v;
-                        self.live_edit(p.label, |t| {
-                            for id in &ids {
-                                if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Preset { kind, a, .. }, .. }), .. }) = t.doc.get_mut(*id) {
-                                    if *kind == k {
-                                        *a = v;
-                                    }
-                                }
-                            }
-                        });
-                    }
-                } else {
-                    ui.label(RichText::new("Esta figura no tiene ajustes: arrástrala para darle tamaño.").size(11.0).color(pal.muted));
-                }
-            }
-            _ => {
-                ui.label(RichText::new("Arrastra para dibujarla; con Mayús guarda las proporciones.").size(11.0).color(pal.muted));
-            }
-        }
-        let mut w = self.stroke.width;
-        if pslider(ui, "Grosor del trazado", &mut w, 0.0..=50.0, " pt", 1, false).changed() {
-            self.stroke.width = w;
-            self.live_edit("Grosor de trazo", |t| {
-                for id in &ids {
-                    if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(*id) {
-                        s.stroke.width = w;
-                    }
-                }
-            });
-        }
-        ui.label(RichText::new(crate::keys::os("Mayús guarda las proporciones; ⌥ dibuja desde el centro.")).size(11.0).color(pal.muted));
-    }
 }

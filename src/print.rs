@@ -1137,14 +1137,3 @@ pub fn issues(tab: &DocTab, st: &PrintState) -> Vec<String> {
     }
     v
 }
-
-pub fn open_with_system(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(path).status();
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).status();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(path).status();
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    let _ = path;
-}

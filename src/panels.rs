@@ -5,136 +5,10 @@ use crate::app::{App, ColorTarget, Persona};
 use crate::menus::Action;
 use crate::model::*;
 use crate::theme::{icon_button, Pal};
-use crate::tools::{groups_for, info, Tool};
+use crate::tools::{info, Tool};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2};
 
 impl App {
-    pub fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let ctx = ui.ctx().clone();
-        let mut act: Option<Action> = None;
-        ui.horizontal_centered(|ui| {
-            // The modes bar: a slim vertical handle left of the studios that opens the list of
-            // modes to show or hide (Affinity's studio manager).
-            let (bar, bar_resp) = ui.allocate_exact_size(Vec2::new(14.0, 30.0), Sense::click());
-            let bar_on = self.modes_open || bar_resp.hovered();
-            ui.painter().rect_filled(bar, CornerRadius::same(5), if bar_on { pal.hover } else { Color32::TRANSPARENT });
-            for k in 0..3 {
-                let c = egui::pos2(bar.center().x, bar.center().y - 6.0 + 6.0 * k as f32);
-                ui.painter().circle_filled(c, 1.6, if bar_on { pal.ink } else { pal.muted });
-            }
-            if bar_resp.on_hover_text("Modos: elige qué estudios aparecen").clicked() {
-                self.modes_open = !self.modes_open;
-            }
-            ui.data_mut(|d| d.insert_temp(egui::Id::new("modes-bar-rect"), bar));
-            ui.add_space(4.0);
-            // The studio switcher: the visible modes, always Vector, Layout, Pixel.
-            let mut p = self.persona;
-            let modes = self.settings.visible_modes();
-            let seg = 108.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(seg * modes.len() as f32, 30.0), Sense::hover());
-            let track = if pal.dark { Color32::from_rgb(0x2C, 0x2C, 0x30) } else { Color32::from_rgb(0xE3, 0xE3, 0xE8) };
-            ui.painter().rect_filled(rect, CornerRadius::same(9), track);
-            if pal.dark {
-                ui.painter().rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
-            }
-            for (i, persona) in modes.iter().enumerate() {
-                let r = Rect::from_min_size(egui::pos2(rect.left() + seg * i as f32, rect.top()), Vec2::new(seg, rect.height())).shrink(2.0);
-                let key = Persona::ALL.iter().position(|x| x == persona).unwrap_or(0) + 1;
-                let resp = ui.interact(r, ui.id().with(("persona", i)), Sense::click()).on_hover_text(crate::keys::os(&format!("Modo {} (⌃{key})\n{}", persona.name(), persona.description())));
-                let on = p == *persona;
-                if on {
-                    ui.painter().add(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(45) }.as_shape(r, CornerRadius::same(7)));
-                    ui.painter().rect_filled(r, CornerRadius::same(7), if pal.dark { Color32::from_rgb(0x5A, 0x5A, 0x60) } else { Color32::WHITE });
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(7), pal.hover);
-                }
-                let col = if on { pal.accent } else { pal.muted };
-                crate::icons::paint(ui, persona.icon(), Rect::from_center_size(egui::pos2(r.left() + 22.0, r.center().y), Vec2::splat(15.0)), col);
-                ui.painter().text(egui::pos2(r.left() + 37.0, r.center().y), Align2::LEFT_CENTER, persona.name(), crate::theme::semibold(12.5), if on { pal.ink } else { pal.muted });
-                if resp.clicked() {
-                    p = *persona;
-                }
-            }
-            if p != self.persona {
-                self.set_persona(p);
-            }
-            ui.add_space(10.0);
-            sep(ui, &pal);
-            // View modes (Affinity's Vector and Pixel views).
-            use crate::app::ViewMode;
-            let now_vm = self.view_mode;
-            let seg_v = 86.0;
-            let (vr, _) = ui.allocate_exact_size(Vec2::new(seg_v * 2.0, 28.0), Sense::hover());
-            ui.painter().rect_filled(vr, CornerRadius::same(8), track);
-            if pal.dark {
-                ui.painter().rect_stroke(vr, CornerRadius::same(8), Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
-            }
-            for (i, (m, icon, label, tip)) in [
-                (ViewMode::Vector, "view-vector", "Vector", "Vista Vector: las curvas y el texto se dibujan nítidos a la resolución de la pantalla."),
-                (ViewMode::Pixel, "view-pixel", "Píxeles", "Vista Píxeles: muestra los píxeles que tendrá la imagen exportada a la resolución del documento (⌥⌘Y; ⌥⇧⌘Y para Retina)."),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let r = Rect::from_min_size(egui::pos2(vr.left() + seg_v * i as f32, vr.top()), Vec2::new(seg_v, vr.height())).shrink(2.0);
-                let resp = ui.interact(r, ui.id().with(("view-mode", i)), Sense::click()).on_hover_text(crate::keys::os(tip));
-                let on = now_vm == *m || (*m == ViewMode::Pixel && now_vm == ViewMode::Retina);
-                if on {
-                    ui.painter().add(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(40) }.as_shape(r, CornerRadius::same(6)));
-                    ui.painter().rect_filled(r, CornerRadius::same(6), if pal.dark { Color32::from_rgb(0x5A, 0x5A, 0x60) } else { Color32::WHITE });
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(6), pal.hover);
-                }
-                let c = if on { pal.ink } else { pal.muted };
-                crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 17.0, r.center().y), Vec2::splat(14.0)), c);
-                ui.painter().text(egui::pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, *label, FontId::proportional(12.0), c);
-                if resp.clicked() && !on {
-                    act = Some(Action::SetViewMode(*m));
-                }
-            }
-            sep(ui, &pal);
-            for (icon, tip, a, on) in [
-                ("magnet", "Ajustar a guías y objetos", Action::ToggleSnap, self.settings.snap),
-                ("ruler", "Reglas", Action::ToggleRulers, self.settings.rulers),
-                ("grid-3x3", "Cuadrícula", Action::ToggleGrid, self.settings.grid),
-                ("layout-panel-top", "Guías, márgenes y columnas", Action::ToggleGuides, self.settings.guides),
-            ] {
-                if icon_button(ui, &pal, icon, 30.0, on, tip).clicked() {
-                    act = Some(a);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dark = self.pal.dark;
-                if icon_button(ui, &pal, "settings", 30.0, false, &crate::keys::os("Ajustes (⌘,)")).clicked() {
-                    act = Some(Action::Settings);
-                }
-                if icon_button(ui, &pal, "appearance", 30.0, false, if dark { "Apariencia: pasar al modo claro" } else { "Apariencia: pasar al modo oscuro" }).clicked() {
-                    act = Some(Action::Appearance(Some(!dark)));
-                }
-                if icon_button(ui, &pal, "panel-right", 30.0, self.settings.right_open, "Paneles del estudio (Tab)").clicked() {
-                    act = Some(Action::ToggleStudio);
-                }
-                if icon_button(ui, &pal, "panel-left", 30.0, self.settings.left_open, "Herramientas y páginas").clicked() {
-                    act = Some(Action::ToggleTools);
-                }
-                sep(ui, &pal);
-                if icon_button(ui, &pal, "share", 30.0, false, &crate::keys::os("Exportar (⌥⇧⌘W)")).clicked() {
-                    act = Some(Action::Export);
-                }
-                if icon_button(ui, &pal, "image-plus", 30.0, false, &crate::keys::os("Colocar imagen o SVG (⇧⌘P)")).clicked() {
-                    act = Some(Action::Place);
-                }
-                if icon_button(ui, &pal, "printer", 30.0, false, &crate::keys::os("Imprimir (⌘P)")).clicked() {
-                    act = Some(Action::Print);
-                }
-            });
-        });
-        if let Some(a) = act {
-            self.action(a, &ctx);
-        }
-    }
-
     /// The current tool's options.
     pub fn context_bar(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
@@ -172,7 +46,7 @@ impl App {
                     if shapes >= 2 {
                         sep(ui, &pal);
                         use crate::booleans::BoolOp as B;
-                        for (icon, tip, a) in [("squares-unite", "Añadir", B::Add), ("squares-subtract", "Sustraer", B::Subtract), ("squares-intersect", "Formar intersección", B::Intersect), ("squares-exclude", "Excluir superposición", B::Xor)] {
+                        for (icon, tip, a) in [("squares-unite", "Añadir", B::Add), ("squares-subtract", "Sustraer", B::Subtract), ("squares-intersect", "Intersección", B::Intersect), ("squares-exclude", "Excluir", B::Xor)] {
                             if icon_button(ui, &pal, icon, 26.0, false, tip).clicked() {
                                 act = Some(Action::Boolean(a));
                             }
@@ -340,7 +214,8 @@ impl App {
                     }
                 }
                 Tool::Crop => {
-                    ui.label(RichText::new("Arrastra el área que quieres conservar").size(12.0).color(pal.muted));
+                    let objects = matches!(self.persona, crate::app::Persona::Vector | crate::app::Persona::Layout);
+                    ui.label(RichText::new(if objects { "Arrastra el área de los objetos que quieres conservar" } else { "Arrastra el área que quieres conservar" }).size(12.0).color(pal.muted));
                     if ui.add_enabled(self.crop.is_some(), egui::Button::new("Aplicar")).clicked() {
                         act = Some(Action::ApplyCrop);
                     }
@@ -548,121 +423,6 @@ impl App {
         }
         if resp.double_clicked() {
             std::mem::swap(&mut self.fg, &mut self.bg);
-        }
-    }
-
-    pub fn left_column(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let full = ui.max_rect();
-        let groups = groups_for(self.persona);
-        let n_buttons = groups.iter().filter(|g| g.is_some()).count();
-        let two_cols = n_buttons > 22;
-        let tools_w = if two_cols { 76.0 } else { 46.0 };
-        let card = Rect::from_min_size(full.min, Vec2::new(tools_w, full.height()));
-        crate::theme::paint_card(ui, card, &pal);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(6.0)), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-            let cur = self.tool();
-            let mut pick: Option<Tool> = None;
-            let mut open: Option<(usize, Rect)> = None;
-            let mut close = false;
-            let now = ui.input(|i| i.time);
-            let mut col = 0;
-            let mut row_start: Option<egui::Pos2> = None;
-            for (gi, g) in groups.iter().enumerate() {
-                let Some(g) = g else {
-                    ui.add_space(3.0);
-                    let r = ui.allocate_exact_size(Vec2::new(tools_w - 16.0, 1.0), Sense::hover()).0;
-                    ui.painter().rect_filled(r, 0.0, pal.line);
-                    ui.add_space(3.0);
-                    col = 0;
-                    continue;
-                };
-                // The button shows the group's last-used tool (its current one when chosen).
-                let shown = if g.tools.contains(&cur) { cur } else { self.group_pick.get(g.name).copied().filter(|t| g.tools.contains(t)).unwrap_or(g.tools[0]) };
-                let inf = info(shown);
-                let pos = if two_cols && col == 1 { row_start.map(|p| p + Vec2::new(34.0, 0.0)) } else { None };
-                let rect = match pos {
-                    Some(p) => Rect::from_min_size(p, Vec2::splat(32.0)),
-                    None => {
-                        let r = ui.allocate_exact_size(Vec2::new(if two_cols { 66.0 } else { 32.0 }, 32.0), Sense::hover()).0;
-                        row_start = Some(r.min);
-                        Rect::from_min_size(r.min, Vec2::splat(32.0))
-                    }
-                };
-                col = if two_cols { (col + 1) % 2 } else { 0 };
-                let resp = ui.interact(rect, ui.id().with(("tool-group", gi)), Sense::click_and_drag());
-                let on = g.tools.contains(&cur);
-                let flyout_open = self.flyout.map(|f| f.group == gi && f.persona == self.persona).unwrap_or(false);
-                if on || flyout_open {
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), pal.sel);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), pal.hover);
-                }
-                let col_ic = if on || resp.hovered() { pal.ink } else { pal.muted };
-                crate::icons::paint(ui, inf.icon, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), col_ic);
-                let many = g.tools.len() > 1;
-                if many {
-                    // The flyout mark: a small triangle in the lower right corner.
-                    let c = rect.right_bottom() + Vec2::new(-4.0, -4.0);
-                    ui.painter().add(egui::Shape::convex_polygon(vec![c, c + Vec2::new(-5.0, 0.0), c + Vec2::new(0.0, -5.0)], col_ic, Stroke::NONE));
-                }
-                let tip = if many { format!("{} ({})\n{}: mantén pulsado o haz clic derecho para ver sus {} herramientas", inf.name, inf.key, g.name, g.tools.len()) } else { format!("{} ({})", inf.name, inf.key) };
-                let resp = resp.on_hover_text(tip);
-                // A long press, a right click or a click on the corner mark opens the flyout; the
-                // release that ends a long press doesn't count as a click.
-                let lp_id = egui::Id::new("tool-longpress");
-                let consumed = ui.data(|d| d.get_temp::<usize>(lp_id));
-                let held = resp.is_pointer_button_down_on();
-                let long = many && held && ui.input(|i| i.pointer.press_start_time()).map(|t| now - t > 0.35).unwrap_or(false);
-                let corner = resp.interact_pointer_pos().map(|p| p.x > rect.right() - 11.0 && p.y > rect.bottom() - 11.0).unwrap_or(false);
-                if held {
-                    ui.ctx().request_repaint();
-                }
-                if long {
-                    if consumed != Some(gi) {
-                        ui.data_mut(|d| d.insert_temp(lp_id, gi));
-                        open = Some((gi, rect));
-                    }
-                } else if resp.clicked() || resp.drag_stopped() {
-                    if consumed == Some(gi) {
-                        ui.data_mut(|d| d.remove::<usize>(lp_id));
-                    } else if resp.clicked() {
-                        if many && corner {
-                            if flyout_open {
-                                close = true;
-                            } else {
-                                open = Some((gi, rect));
-                            }
-                        } else {
-                            pick = Some(shown);
-                        }
-                    }
-                } else if many && resp.secondary_clicked() {
-                    open = Some((gi, rect));
-                }
-            }
-            if let Some((gi, rect)) = open {
-                self.flyout = Some(crate::app::Flyout { persona: self.persona, group: gi, anchor: rect, left: false });
-            } else if close {
-                self.flyout = None;
-            }
-            ui.add_space(8.0);
-            if self.persona == Persona::Pixel {
-                self.fg_bg_chips(ui);
-            } else {
-                self.paint_chips(ui, 20.0);
-            }
-            if let Some(t) = pick {
-                self.set_tool(t);
-            }
-        });
-        if self.persona == Persona::Layout && self.settings.left_open {
-            let pr = Rect::from_min_max(egui::pos2(card.right() + 8.0, full.top()), full.max);
-            if pr.width() > 60.0 {
-                crate::theme::paint_card(ui, pr, &pal);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(pr.shrink(8.0)), |ui| self.pages_panel(ui));
-            }
         }
     }
 

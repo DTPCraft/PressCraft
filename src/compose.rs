@@ -76,6 +76,9 @@ pub struct FrameLayout {
     pub natural: (f64, f64),
     /// Text on a path: how its straight line maps onto the path (carets, selection, clicks).
     pub warp: Option<Arc<PathWarp>>,
+    /// Objects anchored in the text (tables): where their top left goes in the frame, and the
+    /// rows of it that go there (a table may go on in the next frame).
+    pub anchors: Vec<(u64, Point, usize, usize)>,
 }
 
 /// A path that text follows: positions along the straight line of text (x along it, y down
@@ -1276,6 +1279,79 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
         }
         if !first_in_col {
             y += pf.space_before;
+        }
+        // An object anchored here (a table): its own height in the flow. A table that may split
+        // goes on row by row in the next columns and frames (its header rows again on top when
+        // it repeats them); anything else, when it doesn't fit, goes whole to the next one.
+        if let Some(aid) = para.anchor {
+            if let Some(b) = doc.get(aid).and_then(|n| n.page_bounds()) {
+                let table = match doc.get(aid).map(|n| &n.kind) {
+                    Some(Kind::Shape(ShapeData { geom: Geom::Table(t), xf, .. })) => Some((t, xf.a())),
+                    _ => None,
+                };
+                // Its rows' heights on the page (the whole table, whatever part it shows now).
+                let (rows_h, heads, split) = match table {
+                    Some((t, a)) => {
+                        let ky = (a.as_coeffs()[2].powi(2) + a.as_coeffs()[3].powi(2)).sqrt();
+                        let rows: Vec<f64> = (0..t.rows).map(|r| t.row_abs(r) * ky).collect();
+                        let heads = if t.header && t.repeat_header { t.header_count().min(t.rows.saturating_sub(1)) } else { 0 };
+                        (rows, heads, !t.keep_whole && !artistic && t.rows > 1)
+                    }
+                    None => (vec![b.height()], 0, false),
+                };
+                let n_rows = rows_h.len().max(1);
+                if !split {
+                    let h: f64 = rows_h.iter().sum();
+                    let (cx0, _cx1, _ctop, cbottom) = cols[col];
+                    if !artistic && y + h > cbottom + 0.01 && !first_in_col {
+                        if !next_column!() {
+                            out.overset = true;
+                            break 'paras;
+                        }
+                    }
+                    let (cx0, _, _, _) = if fi < frames.len() { cols[col] } else { (cx0, 0.0, 0.0, 0.0) };
+                    cur.anchors.push((aid, Point::new(cx0 + pf.left_indent, y), 0, n_rows));
+                    y += h + pf.space_after;
+                    first_in_col = false;
+                    continue 'paras;
+                }
+                let mut start = 0;
+                loop {
+                    let (cx0, _, _, cbottom) = cols[col];
+                    let head_h: f64 = if start > 0 { rows_h[..heads].iter().sum() } else { 0.0 };
+                    let (mut end, mut used) = (start, head_h);
+                    while end < n_rows && y + used + rows_h[end] <= cbottom + 0.01 {
+                        used += rows_h[end];
+                        end += 1;
+                    }
+                    if end == start {
+                        if first_in_col {
+                            // Not even one row fits an empty column: it goes in anyway.
+                            used += rows_h[start];
+                            end = start + 1;
+                        } else {
+                            if !next_column!() {
+                                out.overset = true;
+                                break 'paras;
+                            }
+                            continue;
+                        }
+                    }
+                    cur.anchors.push((aid, Point::new(cx0 + pf.left_indent, y), start, end));
+                    y += used;
+                    first_in_col = false;
+                    if end >= n_rows {
+                        break;
+                    }
+                    start = end;
+                    if !next_column!() {
+                        out.overset = true;
+                        break 'paras;
+                    }
+                }
+                y += pf.space_after;
+                continue 'paras;
+            }
         }
         let base_size = para.runs.first().map(|r| r.fmt.size).unwrap_or(12.0);
         let line_h_for = |sz: f64| match pf.leading {

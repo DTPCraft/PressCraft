@@ -724,10 +724,20 @@ impl App {
                 self.drag_repeat(*node, *part, *page, *b, orig, pos, mods);
                 true
             }
-            Drag::GraphNode { .. } | Drag::GraphLink { .. } => {
+            Drag::GraphNode { .. } | Drag::GraphLink { .. } | Drag::GraphNodeSize { .. } | Drag::GraphNodeTurn { .. } => {
                 self.drag = std::mem::replace(&mut drag, Drag::None);
                 self.graph_drag(pos, mods);
                 drag = std::mem::replace(&mut self.drag, Drag::None);
+                true
+            }
+            Drag::ChartPart { .. } => {
+                self.drag = std::mem::replace(&mut drag, Drag::None);
+                self.chart_part_drag(pos);
+                drag = std::mem::replace(&mut self.drag, Drag::None);
+                true
+            }
+            Drag::KnifeLine { page, cur, .. } => {
+                *cur = self.to_page(*page, pos);
                 true
             }
             Drag::PageResize { page, handle, start, w0, h0 } => {
@@ -755,7 +765,7 @@ impl App {
         handled
     }
 
-    pub fn release_extra(&mut self, _tool: Tool, pos: Pos2, mods: egui::Modifiers) -> bool {
+    pub fn release_extra(&mut self, _tool: Tool, pos: Pos2, _mods: egui::Modifiers) -> bool {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         let ai = self.active;
         match drag {
@@ -809,9 +819,24 @@ impl App {
                 true
             }
             Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } | Drag::Repeat { .. } => true,
-            graph @ (Drag::GraphNode { .. } | Drag::GraphLink { .. }) => {
+            graph @ (Drag::GraphNode { .. } | Drag::GraphLink { .. } | Drag::GraphNodeSize { .. } | Drag::GraphNodeTurn { .. }) => {
                 self.drag = graph;
                 self.graph_release(pos);
+                true
+            }
+            Drag::ChartPart { .. } => {
+                self.hint.clear();
+                true
+            }
+            Drag::KnifeLine { page, start, .. } => {
+                let end = self.to_page(page, pos);
+                let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0);
+                if end.distance(start) * zoom < 4.0 {
+                    // A click: cut the curve there, as before.
+                    self.knife_click(page, start);
+                } else {
+                    self.knife_line(page, start, end);
+                }
                 true
             }
             other => {

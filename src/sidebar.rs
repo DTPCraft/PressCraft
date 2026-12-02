@@ -133,20 +133,29 @@ impl App {
                     crate::theme::section_frame(&pal).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let (name, icon) = panel_name(*id);
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+                        let open_key = egui::Id::new(("dock-open", *id));
+                        let mut open = ui.data(|d| d.get_temp::<bool>(open_key)).unwrap_or(true) || focus == Some(*id);
+                        let (r, row) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click());
                         crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 7.0, r.center().y), Vec2::splat(13.0)), pal.muted);
                         ui.painter().text(egui::pos2(r.left() + 19.0, r.center().y), Align2::LEFT_CENTER, name, crate::theme::semibold(12.0), if focus == Some(*id) { pal.accent } else { pal.ink });
-                        let pin = Rect::from_center_size(egui::pos2(r.right() - 8.0, r.center().y), Vec2::splat(18.0));
+                        // The chevron at the far right folds it; the pin just before it.
+                        crate::theme::chevron(ui.painter(), egui::pos2(r.right() - 6.0, r.center().y), 8.0, if open { crate::theme::Dir::Down } else { crate::theme::Dir::Right }, if row.hovered() { pal.ink } else { pal.muted });
+                        let pin = Rect::from_center_size(egui::pos2(r.right() - 28.0, r.center().y), Vec2::splat(18.0));
                         let pr = ui.interact(pin, ui.id().with(("unpin", *id)), Sense::click()).on_hover_text("Quitar de la barra lateral");
                         crate::icons::paint(ui, "pin-off", pin.shrink(3.0), if pr.hovered() { pal.ink } else { pal.accent });
                         if pr.clicked() {
                             self.toggle_dock(*id);
+                        } else if row.clicked() {
+                            open = !open;
                         }
+                        ui.data_mut(|d| d.insert_temp(open_key, open));
                         if focus == Some(*id) {
                             ui.scroll_to_rect(r, Some(egui::Align::TOP));
                         }
-                        ui.add_space(5.0);
-                        self.panel(ui, *id);
+                        if open {
+                            ui.add_space(5.0);
+                            self.panel(ui, *id);
+                        }
                     });
                 }
             });

@@ -35,10 +35,44 @@ pub enum DiagramKind {
     Tree,
     Radial,
     Network,
+    Blocks,
+    Dfd,
+    Ishikawa,
+    Synoptic,
+    Pyramid,
+    Funnel,
+    Venn,
+    Er,
+    Uml,
+    Gantt,
 }
 
 impl DiagramKind {
-    pub const ALL: [DiagramKind; 6] = [DiagramKind::MindMap, DiagramKind::OrgChart, DiagramKind::Flow, DiagramKind::Tree, DiagramKind::Radial, DiagramKind::Network];
+    pub const ALL: [DiagramKind; 16] = [
+        DiagramKind::MindMap,
+        DiagramKind::OrgChart,
+        DiagramKind::Flow,
+        DiagramKind::Tree,
+        DiagramKind::Radial,
+        DiagramKind::Network,
+        DiagramKind::Blocks,
+        DiagramKind::Dfd,
+        DiagramKind::Ishikawa,
+        DiagramKind::Synoptic,
+        DiagramKind::Pyramid,
+        DiagramKind::Funnel,
+        DiagramKind::Venn,
+        DiagramKind::Er,
+        DiagramKind::Uml,
+        DiagramKind::Gantt,
+    ];
+    /// The kinds by what they're for (Graph's picker shows them so).
+    pub const GROUPS: [(&'static str, &'static [DiagramKind]); 4] = [
+        ("Ideas y jerarquías", &[DiagramKind::MindMap, DiagramKind::OrgChart, DiagramKind::Tree, DiagramKind::Radial, DiagramKind::Synoptic]),
+        ("Procesos y proyectos", &[DiagramKind::Flow, DiagramKind::Blocks, DiagramKind::Dfd, DiagramKind::Ishikawa, DiagramKind::Gantt]),
+        ("Niveles y conjuntos", &[DiagramKind::Pyramid, DiagramKind::Funnel, DiagramKind::Venn]),
+        ("Sistemas y datos", &[DiagramKind::Network, DiagramKind::Er, DiagramKind::Uml]),
+    ];
     pub fn name(self) -> &'static str {
         match self {
             DiagramKind::MindMap => "Mapa mental",
@@ -47,11 +81,29 @@ impl DiagramKind {
             DiagramKind::Tree => "Árbol",
             DiagramKind::Radial => "Radial",
             DiagramKind::Network => "Red",
+            DiagramKind::Blocks => "Diagrama de bloques",
+            DiagramKind::Dfd => "Flujo de datos (DFD)",
+            DiagramKind::Ishikawa => "Ishikawa (causa y efecto)",
+            DiagramKind::Synoptic => "Cuadro sinóptico",
+            DiagramKind::Pyramid => "Pirámide",
+            DiagramKind::Funnel => "Embudo",
+            DiagramKind::Venn => "Diagrama de Venn",
+            DiagramKind::Er => "Entidad-relación (ER)",
+            DiagramKind::Uml => "Diagrama de clases (UML)",
+            DiagramKind::Gantt => "Diagrama de Gantt",
         }
     }
     pub fn short(self) -> &'static str {
         match self {
             DiagramKind::Flow => "Flujo",
+            DiagramKind::Blocks => "Bloques",
+            DiagramKind::Dfd => "DFD",
+            DiagramKind::Ishikawa => "Ishikawa",
+            DiagramKind::Synoptic => "Sinóptico",
+            DiagramKind::Venn => "Venn",
+            DiagramKind::Er => "ER",
+            DiagramKind::Uml => "UML",
+            DiagramKind::Gantt => "Gantt",
             other => other.name(),
         }
     }
@@ -63,6 +115,16 @@ impl DiagramKind {
             DiagramKind::Tree => "graph-tree",
             DiagramKind::Radial => "graph-radial",
             DiagramKind::Network => "graph-network",
+            DiagramKind::Blocks => "graph-blocks",
+            DiagramKind::Dfd => "graph-dfd",
+            DiagramKind::Ishikawa => "graph-fishbone",
+            DiagramKind::Synoptic => "graph-synoptic",
+            DiagramKind::Pyramid => "graph-pyramid",
+            DiagramKind::Funnel => "graph-funnel",
+            DiagramKind::Venn => "graph-venn",
+            DiagramKind::Er => "graph-er",
+            DiagramKind::Uml => "graph-uml",
+            DiagramKind::Gantt => "graph-gantt",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -73,14 +135,38 @@ impl DiagramKind {
             DiagramKind::Tree => "Jerarquías de izquierda a derecha: índices y clasificaciones.",
             DiagramKind::Radial => "Anillos alrededor de un centro; cada rama, una cuña.",
             DiagramKind::Network => "Nodos unidos libremente que se ordenan solos por fuerzas.",
+            DiagramKind::Blocks => "Las partes de un sistema como bloques unidos por flechas.",
+            DiagramKind::Dfd => "Entidades externas, procesos y almacenes con los datos que pasan entre ellos.",
+            DiagramKind::Ishikawa => "El problema en la cabeza del pez; sus causas por categorías en las espinas.",
+            DiagramKind::Synoptic => "Un tema y sus partes agrupadas con llaves, de izquierda a derecha.",
+            DiagramKind::Pyramid => "Niveles apilados de la cima a la base: cada nodo es un nivel.",
+            DiagramKind::Funnel => "Etapas que se estrechan de arriba abajo: cada nodo es una etapa.",
+            DiagramKind::Venn => "Conjuntos que se cruzan; un elemento unido a otro conjunto va en el cruce.",
+            DiagramKind::Er => "Entidades con sus campos y relaciones con su cardinalidad (patas de gallo).",
+            DiagramKind::Uml => "Clases con atributos y métodos; herencias y asociaciones.",
+            DiagramKind::Gantt => "Tareas y fases en el tiempo, con su duración, avance y dependencias.",
         }
     }
-    /// Whether every node hangs from one parent (flows and networks link freely too).
+    /// Whether every node hangs from one parent (flows, networks and the like link freely too,
+    /// and a node taken away leaves its children).
     pub fn tree(self) -> bool {
-        !matches!(self, DiagramKind::Flow | DiagramKind::Network)
+        !matches!(self, DiagramKind::Flow | DiagramKind::Network | DiagramKind::Blocks | DiagramKind::Dfd | DiagramKind::Er | DiagramKind::Uml | DiagramKind::Pyramid | DiagramKind::Funnel)
+    }
+    /// Kinds whose nodes are placed by hand (they stay where they're put).
+    pub fn free(self) -> bool {
+        self == DiagramKind::Network
+    }
+    /// Whether the person can choose the way it grows.
+    pub fn has_dir(self) -> bool {
+        matches!(self, DiagramKind::OrgChart | DiagramKind::Flow | DiagramKind::Tree | DiagramKind::Blocks | DiagramKind::Dfd | DiagramKind::Er | DiagramKind::Uml)
     }
     /// The text a new node starts with.
     pub fn new_text(self, root: bool) -> &'static str {
+        self.text_at(if root { 0 } else { 1 })
+    }
+    /// The text a new node starts with at a depth (0: the root).
+    pub fn text_at(self, depth: u32) -> &'static str {
+        let root = depth == 0;
         match (self, root) {
             (DiagramKind::MindMap, true) => "Idea central",
             (DiagramKind::MindMap, false) => "Nueva idea",
@@ -93,11 +179,48 @@ impl DiagramKind {
             (DiagramKind::Radial, true) => "Centro",
             (DiagramKind::Radial, false) => "Tema",
             (DiagramKind::Network, _) => "Nodo",
+            (DiagramKind::Blocks, true) => "Entrada",
+            (DiagramKind::Blocks, false) => "Bloque",
+            (DiagramKind::Dfd, true) => "Cliente",
+            (DiagramKind::Dfd, false) => "Procesar datos",
+            (DiagramKind::Ishikawa, true) => "Problema",
+            (DiagramKind::Ishikawa, false) => {
+                if depth == 1 {
+                    "Categoría"
+                } else {
+                    "Causa"
+                }
+            }
+            (DiagramKind::Synoptic, true) => "Tema",
+            (DiagramKind::Synoptic, false) => "Idea",
+            (DiagramKind::Pyramid, true) => "Cima",
+            (DiagramKind::Pyramid, false) => "Nivel",
+            (DiagramKind::Funnel, true) => "Visitas",
+            (DiagramKind::Funnel, false) => "Etapa",
+            (DiagramKind::Venn, true) => "Conjuntos",
+            (DiagramKind::Venn, false) => {
+                if depth == 1 {
+                    "Conjunto"
+                } else {
+                    "Elemento"
+                }
+            }
+            (DiagramKind::Er, _) => "Entidad\nid (PK)\nnombre",
+            (DiagramKind::Uml, true) => "Clase\n- nombre: Texto\n+ guardar()",
+            (DiagramKind::Uml, false) => "Subclase\n+ método()",
+            (DiagramKind::Gantt, true) => "Proyecto",
+            (DiagramKind::Gantt, false) => {
+                if depth == 1 {
+                    "Fase"
+                } else {
+                    "Tarea"
+                }
+            }
         }
     }
     pub fn default_dir(self) -> Dir {
         match self {
-            DiagramKind::OrgChart | DiagramKind::Flow => Dir::Down,
+            DiagramKind::OrgChart | DiagramKind::Flow | DiagramKind::Uml => Dir::Down,
             _ => Dir::Right,
         }
     }
@@ -115,14 +238,6 @@ pub enum Dir {
 
 impl Dir {
     pub const ALL: [Dir; 4] = [Dir::Down, Dir::Right, Dir::Up, Dir::Left];
-    pub fn name(self) -> &'static str {
-        match self {
-            Dir::Down => "Hacia abajo",
-            Dir::Right => "Hacia la derecha",
-            Dir::Up => "Hacia arriba",
-            Dir::Left => "Hacia la izquierda",
-        }
-    }
     pub fn arrow(self) -> &'static str {
         match self {
             Dir::Down => "↓",
@@ -152,10 +267,12 @@ pub enum NodeShape {
     Hexagon,
     Underline,
     Plain,
+    /// A data store (data flow diagrams): open on its right, its number apart on its left.
+    Store,
 }
 
 impl NodeShape {
-    pub const ALL: [NodeShape; 12] = [
+    pub const ALL: [NodeShape; 13] = [
         NodeShape::Auto,
         NodeShape::RoundRect,
         NodeShape::Rect,
@@ -168,6 +285,7 @@ impl NodeShape {
         NodeShape::Hexagon,
         NodeShape::Underline,
         NodeShape::Plain,
+        NodeShape::Store,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -183,6 +301,7 @@ impl NodeShape {
             NodeShape::Hexagon => "Hexágono (preparación)",
             NodeShape::Underline => "Subrayado",
             NodeShape::Plain => "Solo texto",
+            NodeShape::Store => "Almacén de datos",
         }
     }
     /// Shapes with no fill of their own (their text sits on the page).
@@ -276,11 +395,56 @@ pub struct GNode {
     pub assist: bool,
     /// Its own fill (Draw's fills: gradients, patterns, textures...) instead of its colour.
     pub paint: Option<crate::model::Paint>,
+    /// Its own box (width, height) instead of the one its text needs.
+    pub size: Option<[f64; 2]>,
+    /// Turned round its middle (degrees); its lines meet its turned outline.
+    pub rotate: f64,
+    /// Its own outline (Draw's stroke: colour, width, dashes...).
+    pub stroke: Option<crate::model::StrokeStyle>,
+    /// Its text's own type (as Form's text): family, size, bold, italic, colour and alignment
+    /// (0 centre, 1 left, 2 right).
+    pub font: Option<String>,
+    pub font_size: Option<f64>,
+    pub bold: Option<bool>,
+    pub italic: bool,
+    pub ink: Option<Rgba>,
+    pub align: u8,
+    /// Gantt: the day it starts (from the project's first, 0) and how many days it lasts (None:
+    /// after the one before it, three days), and how much of it is done (0..1).
+    pub start: Option<f64>,
+    pub days: Option<f64>,
+    pub done: f64,
 }
 
 impl Default for GNode {
     fn default() -> Self {
-        GNode { id: 0, text: String::new(), parent: None, shape: NodeShape::Auto, fill: None, collapsed: false, left: None, pin: None, label: String::new(), look: LineLook::default(), offset: None, assist: false, paint: None }
+        GNode {
+            id: 0,
+            text: String::new(),
+            parent: None,
+            shape: NodeShape::Auto,
+            fill: None,
+            collapsed: false,
+            left: None,
+            pin: None,
+            label: String::new(),
+            look: LineLook::default(),
+            offset: None,
+            assist: false,
+            paint: None,
+            size: None,
+            rotate: 0.0,
+            stroke: None,
+            font: None,
+            font_size: None,
+            bold: None,
+            italic: false,
+            ink: None,
+            align: 0,
+            start: None,
+            days: None,
+            done: 0.0,
+        }
     }
 }
 
@@ -351,6 +515,10 @@ pub struct LineLook {
     pub width: Option<f64>,
     /// A mark halfway along it (Draw's node markers): an arrowhead showing its way.
     pub mid: Option<crate::model::ArrowHead>,
+    /// How large its arrowheads are at the end and at the start (as for a line this wide, in
+    /// points), whatever the line's own width.
+    pub head_size: Option<f64>,
+    pub tail_size: Option<f64>,
 }
 
 impl LineLook {
@@ -359,6 +527,7 @@ impl LineLook {
     }
     fn hash_into(&self, h: &mut impl Hasher) {
         (self.route, self.start, self.end, self.dash, self.mid).hash(h);
+        (self.head_size.map(f64::to_bits), self.tail_size.map(f64::to_bits)).hash(h);
         self.color.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).hash(h);
         self.width.map(f64::to_bits).hash(h);
     }
@@ -390,6 +559,9 @@ pub struct Diagram {
     /// A colour scheme of the document over the theme (its first colour for the root).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<Rgba>,
+    /// Gantt: the project's first day (AAAA-MM-DD; empty: days and weeks by number).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub day0: String,
     /// The layout, worked out from all the above (none until laid out; never saved).
     #[serde(skip)]
     pub laid: Option<Arc<Laid>>,
@@ -421,6 +593,18 @@ pub struct LNode {
     pub out: Vec2,
     /// Its own fill (Draw's), over `fill`.
     pub paint: Option<crate::model::Paint>,
+    /// Turned round its middle (degrees), its own outline, its type's family and alignment.
+    pub rotate: f64,
+    pub outline: Option<crate::model::StrokeStyle>,
+    pub font: Option<String>,
+    pub align: u8,
+    /// Its own outline (a pyramid's level, a funnel's stage, a Venn's set) instead of its
+    /// shape's in its box.
+    pub path: Option<BezPath>,
+    /// Where its text sits (None: in its box).
+    pub text_rect: Option<Rect>,
+    /// Entities: the first compartment (its name) filled with this colour.
+    pub band: Option<Rgba>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -429,6 +613,52 @@ pub struct TextLine {
     pub w: f64,
     pub size: f64,
     pub bold: bool,
+    pub italic: bool,
+    /// Room above it, a rule across the node in that room (between compartments), set to the
+    /// left whatever the node's alignment, and its own colour.
+    pub pad: f64,
+    pub rule: bool,
+    pub left: bool,
+    pub ink: Option<Rgba>,
+}
+
+impl TextLine {
+    fn new(text: String, w: f64, size: f64, bold: bool, italic: bool) -> TextLine {
+        TextLine { text, w, size, bold, italic, pad: 0.0, rule: false, left: false, ink: None }
+    }
+}
+
+/// What a diagram draws besides its nodes and lines: a Gantt's grid and bars, an Ishikawa's
+/// spine... (under the lines). One that belongs to a node picks it when clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decor {
+    pub path: BezPath,
+    pub fill: Option<Rgba>,
+    pub stroke: Option<(Rgba, f64)>,
+    /// Its dashes (points; empty: solid).
+    pub dash: Vec<f64>,
+    pub node: Option<u32>,
+}
+
+impl Decor {
+    pub fn fill(path: BezPath, c: Rgba) -> Decor {
+        Decor { path, fill: Some(c), stroke: None, dash: vec![], node: None }
+    }
+    pub fn line(path: BezPath, c: Rgba, w: f64) -> Decor {
+        Decor { path, fill: None, stroke: Some((c, w)), dash: vec![], node: None }
+    }
+}
+
+/// A text of the diagram itself (a Gantt's days and weeks): its baseline's point, where it's
+/// anchored along it (0 left, 0.5 middle, 1 right).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DLabel {
+    pub text: String,
+    pub at: Point,
+    pub size: f64,
+    pub bold: bool,
+    pub color: Rgba,
+    pub align: f64,
 }
 
 /// A laid-out line between two nodes.
@@ -456,6 +686,9 @@ pub struct LEdge {
     /// A mark halfway along it: where and which way it points, and which.
     pub mid: Option<(Point, Vec2)>,
     pub mid_head: crate::model::ArrowHead,
+    /// Its arrowheads' own sizes (0: as wide as the line says).
+    pub head_w: f64,
+    pub tail_w: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -466,6 +699,9 @@ pub struct Laid {
     pub edges: Vec<LEdge>,
     /// Networks: every node's centre (the next layout starts from it).
     pub places: HashMap<u32, Point>,
+    /// What it draws besides nodes and lines (under the lines), and its own texts (over all).
+    pub decor: Vec<Decor>,
+    pub labels: Vec<DLabel>,
 }
 
 impl Laid {
@@ -484,6 +720,16 @@ impl Diagram {
             DiagramKind::Tree => (8.0, 40.0, 12.0, 170.0),
             DiagramKind::Radial => (12.0, 46.0, 12.0, 120.0),
             DiagramKind::Network => (24.0, 90.0, 12.0, 130.0),
+            DiagramKind::Blocks => (26.0, 44.0, 12.0, 130.0),
+            DiagramKind::Dfd => (30.0, 56.0, 11.5, 104.0),
+            DiagramKind::Ishikawa => (12.0, 30.0, 11.0, 130.0),
+            DiagramKind::Synoptic => (6.0, 34.0, 12.0, 190.0),
+            DiagramKind::Pyramid | DiagramKind::Funnel => (4.0, 30.0, 13.0, 220.0),
+            DiagramKind::Venn => (8.0, 30.0, 12.0, 120.0),
+            DiagramKind::Er => (40.0, 64.0, 11.0, 190.0),
+            DiagramKind::Uml => (34.0, 52.0, 11.0, 220.0),
+            // A Gantt's level gap is a day's width, its gap the room round a row's text.
+            DiagramKind::Gantt => (8.0, 22.0, 11.0, 220.0),
         };
         let mut d = Diagram {
             kind,
@@ -494,7 +740,7 @@ impl Diagram {
             shape: NodeShape::Auto,
             links_as: LinkStyle::Auto,
             link_width: 1.5,
-            arrows: matches!(kind, DiagramKind::Flow),
+            arrows: matches!(kind, DiagramKind::Flow | DiagramKind::Blocks | DiagramKind::Dfd),
             gap,
             level_gap,
             font: DEFAULT_FONT.into(),
@@ -502,6 +748,7 @@ impl Diagram {
             max_w,
             next: 1,
             colors: vec![],
+            day0: String::new(),
             laid: None,
         };
         d.add_root(kind.new_text(true));
@@ -524,7 +771,7 @@ impl Diagram {
         // places in the new kind.
         for n in &mut self.nodes {
             n.offset = None;
-            if kind != DiagramKind::Network {
+            if !kind.free() {
                 n.pin = None;
             }
         }
@@ -590,7 +837,7 @@ impl Diagram {
     /// A new last child of `parent` (unfolded to show it).
     pub fn add_child(&mut self, parent: u32) -> u32 {
         let id = self.fresh_id();
-        let text = self.kind.new_text(false).to_string();
+        let text = self.kind.text_at(self.depth(parent) + 1).to_string();
         if let Some(p) = self.node_mut(parent) {
             p.collapsed = false;
         }
@@ -612,7 +859,7 @@ impl Diagram {
     pub fn add_sibling(&mut self, of: u32) -> u32 {
         let Some(parent) = self.node(of).and_then(|n| n.parent) else { return self.add_child(of) };
         let id = self.fresh_id();
-        let text = self.kind.new_text(false).to_string();
+        let text = self.kind.text_at(self.depth(of)).to_string();
         let left = self.node(of).and_then(|n| n.left);
         let at = self.nodes.iter().position(|n| n.id == of).map(|i| i + 1).unwrap_or(self.nodes.len());
         self.nodes.insert(at, GNode { id, text, parent: Some(parent), left, ..Default::default() });
@@ -693,7 +940,7 @@ impl Diagram {
     /// A number that changes with anything the layout depends on.
     pub fn content_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.kind, self.dir, self.theme, self.shape, self.links_as, self.arrows, &self.font).hash(&mut h);
+        (self.kind, self.dir, self.theme, self.shape, self.links_as, self.arrows, &self.font, &self.day0).hash(&mut h);
         for c in &self.colors {
             [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()].hash(&mut h);
         }
@@ -707,6 +954,13 @@ impl Diagram {
             n.pin.map(|p| [p[0].to_bits(), p[1].to_bits()]).hash(&mut h);
             n.offset.map(|p| [p[0].to_bits(), p[1].to_bits()]).hash(&mut h);
             n.assist.hash(&mut h);
+            n.size.map(|p| [p[0].to_bits(), p[1].to_bits()]).hash(&mut h);
+            (n.rotate.to_bits(), &n.font, n.font_size.map(f64::to_bits), n.bold, n.italic, n.align).hash(&mut h);
+            n.ink.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).hash(&mut h);
+            (n.start.map(f64::to_bits), n.days.map(f64::to_bits), n.done.to_bits()).hash(&mut h);
+            if let Some(s) = &n.stroke {
+                format!("{s:?}").hash(&mut h);
+            }
             if let Some(p) = &n.paint {
                 format!("{p:?}").hash(&mut h);
             }
@@ -760,23 +1014,79 @@ impl Measure {
 /// A node's text in lines: the central idea larger and bold; an org chart's first line (the
 /// name) bold.
 fn text_lines(m: &Measure, d: &Diagram, n: &GNode, depth: u32) -> Vec<TextLine> {
-    let big = depth == 0 && matches!(d.kind, DiagramKind::MindMap | DiagramKind::Radial);
-    let size = if big { d.size * 1.3 } else { d.size };
-    let max_w = if big { d.max_w * 1.25 } else { d.max_w };
+    let big = depth == 0 && matches!(d.kind, DiagramKind::MindMap | DiagramKind::Radial | DiagramKind::Synoptic);
+    let size = n.font_size.unwrap_or(if big { d.size * 1.3 } else { d.size }).clamp(2.0, 400.0);
+    let mut max_w = if big { d.max_w * 1.25 } else { d.max_w };
+    // A box of its own: the text wraps inside it.
+    if let Some(s) = n.size {
+        max_w = (s[0] - size * 1.8).max(size * 2.0);
+    }
     let text = if n.text.is_empty() { " " } else { n.text.as_str() };
+    // Entities and classes: their name, then their compartments.
+    if matches!(d.kind, DiagramKind::Er | DiagramKind::Uml) {
+        return compartments(m, d, n, text, size, max_w);
+    }
     let mut out = vec![];
     let (first, rest) = match text.split_once('\n') {
         Some((a, b)) => (a, Some(b)),
         None => (text, None),
     };
-    let first_bold = big || d.kind == DiagramKind::OrgChart || (depth == 0 && d.kind == DiagramKind::Tree);
+    let heads = match d.kind {
+        DiagramKind::OrgChart => true,
+        DiagramKind::Tree => depth == 0,
+        DiagramKind::Synoptic | DiagramKind::Ishikawa | DiagramKind::Venn => depth <= 1,
+        // A Gantt's phases (what has tasks under it) in bold.
+        DiagramKind::Gantt => depth == 0 || d.nodes.iter().any(|k| k.parent == Some(n.id)),
+        _ => false,
+    };
+    let first_bold = n.bold.unwrap_or(big || heads);
     for (t, w) in m.wrap(first, size, max_w, first_bold) {
-        out.push(TextLine { text: t, w, size, bold: first_bold });
+        out.push(TextLine::new(t, w, size, first_bold, n.italic));
     }
     if let Some(rest) = rest {
-        let small = if d.kind == DiagramKind::OrgChart { size * 0.88 } else { size };
-        for (t, w) in m.wrap(rest, small, max_w, false) {
-            out.push(TextLine { text: t, w, size: small, bold: false });
+        let small = if d.kind == DiagramKind::OrgChart && n.font_size.is_none() { size * 0.88 } else { size };
+        let bold = n.bold.unwrap_or(false);
+        for (t, w) in m.wrap(rest, small, max_w, bold) {
+            out.push(TextLine::new(t, w, small, bold, n.italic));
+        }
+    }
+    // A Gantt's names start at the left of their column.
+    if d.kind == DiagramKind::Gantt {
+        for l in &mut out {
+            l.left = true;
+        }
+    }
+    out
+}
+
+/// An entity's or a class's text: its name in bold, then its fields (an entity's; keys in bold,
+/// foreign keys in italics) or its attributes and its methods (a class's: lines with brackets are
+/// methods), each compartment under a rule and to the left.
+fn compartments(m: &Measure, d: &Diagram, n: &GNode, text: &str, size: f64, max_w: f64) -> Vec<TextLine> {
+    let mut parts = text.split('\n');
+    let name = parts.next().filter(|s| !s.trim().is_empty()).unwrap_or(" ");
+    let rest: Vec<&str> = parts.map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let mut out = vec![];
+    let name_bold = n.bold.unwrap_or(true);
+    for (t, w) in m.wrap(name.trim(), size, max_w, name_bold) {
+        out.push(TextLine::new(t, w, size, name_bold, n.italic));
+    }
+    let (fields, methods): (Vec<&str>, Vec<&str>) = if d.kind == DiagramKind::Uml { rest.iter().partition(|l| !l.contains('(')) } else { (rest.clone(), vec![]) };
+    let small = if n.font_size.is_none() { size * 0.92 } else { size };
+    for group in [fields, methods] {
+        for (k, line) in group.iter().enumerate() {
+            let upper = line.to_uppercase();
+            let key = d.kind == DiagramKind::Er && (upper.contains("PK") || line.starts_with('#'));
+            let foreign = d.kind == DiagramKind::Er && upper.contains("FK");
+            for (j, (t, w)) in m.wrap(line, small, max_w, key).into_iter().enumerate() {
+                let mut l = TextLine::new(t, w, small, key, n.italic || foreign);
+                l.left = true;
+                if k == 0 && j == 0 {
+                    l.rule = true;
+                    l.pad = size * 0.6;
+                }
+                out.push(l);
+            }
         }
     }
     out
@@ -800,6 +1110,7 @@ fn shape_box(shape: NodeShape, tw: f64, th: f64, size: f64) -> (f64, f64) {
         NodeShape::Diamond => (tw * 2.0 + px, th * 2.0 + py * 1.5),
         NodeShape::Parallelogram | NodeShape::Hexagon => (bw + bh * 0.7, bh),
         NodeShape::Document => (bw, bh * 1.2),
+        NodeShape::Store => (bw + size * 1.6, bh),
         NodeShape::Underline => (tw + size * 0.5, th + size * 0.5),
         NodeShape::Plain => (tw + size * 0.4, th + size * 0.3),
         _ => (bw, bh),
@@ -858,6 +1169,18 @@ pub fn shape_path(shape: NodeShape, r: Rect) -> BezPath {
             b
         }
         NodeShape::Plain => BezPath::new(),
+        NodeShape::Store => {
+            // Open on the right (its fill closes it), a line apart for its number on the left.
+            let s = (h * 0.55).min(w * 0.25);
+            let mut b = BezPath::new();
+            b.move_to((x1, y0));
+            b.line_to((x0, y0));
+            b.line_to((x0, y1));
+            b.line_to((x1, y1));
+            b.move_to((x0 + s, y0));
+            b.line_to((x0 + s, y1));
+            b
+        }
         _ => kurbo::RoundedRect::from_rect(r, (h * 0.28).min(9.0)).to_path(0.1),
     }
 }
@@ -896,7 +1219,7 @@ struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    fn new(d: &'a Diagram, m: &Measure) -> Work<'a> {
+    fn new(d: &'a Diagram, m: &Measure, fonts: &FontDb) -> Work<'a> {
         let roots = d.roots();
         let mut vis = vec![];
         let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -960,11 +1283,18 @@ impl<'a> Work<'a> {
             let Some(n) = d.node(id) else { continue };
             let dp = w.depth[&id];
             let shape = resolve_shape(d, n, dp, has_out.contains(&id), !led_to.contains(&id));
-            let lines = text_lines(m, d, n, dp);
+            // Its own type measures its text.
+            let own = n.font.as_ref().map(|f| Measure::new(fonts, f));
+            let lines = text_lines(own.as_ref().unwrap_or(m), d, n, dp);
             let tw = lines.iter().map(|l| l.w).fold(0.0, f64::max);
-            let th: f64 = lines.iter().map(line_h).sum();
+            let th: f64 = lines.iter().map(|l| line_h(l) + l.pad).sum();
             let s = lines.first().map(|l| l.size).unwrap_or(d.size);
-            w.size.insert(id, shape_box(shape, tw, th, s));
+            // A box of its own size, else the one its text needs.
+            let size = match n.size {
+                Some(b) => (b[0].clamp(6.0, 4000.0), b[1].clamp(6.0, 4000.0)),
+                None => shape_box(shape, tw, th, s),
+            };
+            w.size.insert(id, size);
             w.lines.insert(id, lines);
             w.shape.insert(id, shape);
         }
@@ -1006,15 +1336,47 @@ fn resolve_shape(d: &Diagram, n: &GNode, depth: u32, has_out: bool, source: bool
             }
         }
         DiagramKind::Network => NodeShape::Pill,
+        DiagramKind::Blocks | DiagramKind::Er | DiagramKind::Uml | DiagramKind::Pyramid | DiagramKind::Funnel => NodeShape::Rect,
+        DiagramKind::Dfd => {
+            // A data store by its number (D1, D2...) or its name; a process by what it does (a
+            // verb, «Facturar», or a number, «1. Validar»); an outside entity otherwise.
+            let t = n.text.trim().to_lowercase();
+            let numbered = t.starts_with('d') && t.chars().nth(1).is_some_and(|c| c.is_ascii_digit());
+            let first = t.split_whitespace().next().unwrap_or("");
+            let word = first.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')');
+            let verb = word.chars().count() > 3 && ["ar", "er", "ir", "ír"].iter().any(|e| word.ends_with(e));
+            let process = verb || first.chars().next().is_some_and(|c| c.is_ascii_digit());
+            if numbered || ["base de datos", "archivo", "almacén de", "registro de"].iter().any(|k| t.contains(k)) {
+                NodeShape::Store
+            } else if process {
+                NodeShape::Circle
+            } else {
+                let _ = (source, has_out);
+                NodeShape::Rect
+            }
+        }
+        DiagramKind::Ishikawa => match depth {
+            0 => NodeShape::Rect,
+            1 => NodeShape::RoundRect,
+            _ => NodeShape::Plain,
+        },
+        DiagramKind::Venn => {
+            if depth == 1 {
+                NodeShape::Circle
+            } else {
+                NodeShape::Plain
+            }
+        }
+        DiagramKind::Synoptic | DiagramKind::Gantt => NodeShape::Plain,
     }
 }
 
 fn links_style(d: &Diagram) -> LinkStyle {
     match d.links_as {
         LinkStyle::Auto => match d.kind {
-            DiagramKind::MindMap | DiagramKind::Radial => LinkStyle::Curved,
-            DiagramKind::OrgChart | DiagramKind::Flow | DiagramKind::Tree => LinkStyle::Elbow,
-            DiagramKind::Network => LinkStyle::Straight,
+            DiagramKind::MindMap | DiagramKind::Radial | DiagramKind::Dfd => LinkStyle::Curved,
+            DiagramKind::OrgChart | DiagramKind::Flow | DiagramKind::Tree | DiagramKind::Blocks | DiagramKind::Er | DiagramKind::Uml | DiagramKind::Gantt => LinkStyle::Elbow,
+            DiagramKind::Network | DiagramKind::Ishikawa | DiagramKind::Synoptic | DiagramKind::Pyramid | DiagramKind::Funnel | DiagramKind::Venn => LinkStyle::Straight,
         },
         s => s,
     }
@@ -1239,6 +1601,8 @@ fn apply_look(e: &mut LEdge, look: &LineLook, rects: &HashMap<u32, Rect>, shapes
             e.pattern = other.pattern().unwrap_or(&[]).to_vec();
         }
     }
+    e.head_w = look.head_size.unwrap_or(0.0);
+    e.tail_w = look.tail_size.unwrap_or(0.0);
     e.mid_head = look.mid.unwrap_or(crate::model::ArrowHead::None);
     e.mid = if e.mid_head == crate::model::ArrowHead::None { None } else { midway(&e.path) };
     let end = look.end.unwrap_or(if e.arrow.is_some() { crate::model::ArrowHead::Triangle } else { crate::model::ArrowHead::None });
@@ -1305,22 +1669,28 @@ pub fn layout(d: &Diagram, fonts: &FontDb) -> Laid {
 
 fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid {
     let m = Measure::new(fonts, &d.font);
-    let w = Work::new(d, &m);
+    let w = Work::new(d, &m, fonts);
     let mut rects: HashMap<u32, Rect> = HashMap::new();
     let mut edges: Vec<LEdge> = vec![];
     let mut outs: HashMap<u32, Vec2> = HashMap::new();
     let mut places: HashMap<u32, Point> = HashMap::new();
     let style = links_style(d);
     let theme = &theme_of(d);
+    let mut ex = kinds::Extra::default();
     match d.kind {
         DiagramKind::MindMap => mind_map(&w, &mut rects, &mut outs),
-        DiagramKind::OrgChart | DiagramKind::Tree => tree(&w, d.dir, &mut rects, &mut outs),
+        DiagramKind::OrgChart | DiagramKind::Tree | DiagramKind::Uml => tree(&w, d.dir, &mut rects, &mut outs),
+        DiagramKind::Synoptic => tree(&w, Dir::Right, &mut rects, &mut outs),
         DiagramKind::Radial => radial(&w, &mut rects, &mut outs),
-        DiagramKind::Flow => flow(&w, d.dir, style, &mut rects, &mut edges, &mut outs),
+        DiagramKind::Flow | DiagramKind::Blocks | DiagramKind::Dfd | DiagramKind::Er => flow(&w, d.dir, style, &mut rects, &mut edges, &mut outs),
         DiagramKind::Network => network(&w, prev, &mut rects, &mut places, &mut outs),
+        DiagramKind::Ishikawa => kinds::ishikawa(&w, &mut rects, &mut outs, &mut ex),
+        DiagramKind::Pyramid | DiagramKind::Funnel => kinds::levels(&w, d.kind == DiagramKind::Funnel, &mut rects, &mut outs, &mut ex),
+        DiagramKind::Venn => kinds::venn(&w, &mut rects, &mut outs, &mut ex),
+        DiagramKind::Gantt => kinds::gantt(&w, theme, &mut rects, &mut edges, &mut outs, &mut ex),
     }
     // Nodes moved by hand go where they were put; a flow's lines to them follow.
-    let moved = apply_offsets(d, &w, &mut rects);
+    let moved = apply_offsets(d, &w, &mut rects, &mut ex);
     if !moved.is_empty() {
         for e in &mut edges {
             if e.from == e.to || !(moved.contains(&e.from) || moved.contains(&e.to)) {
@@ -1337,10 +1707,32 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
         }
     }
     // The nodes' look.
+    let order: HashMap<u32, usize> = w.vis.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let base = |id: u32| -> Rgba {
         let dp = w.depth.get(&id).copied().unwrap_or(0);
         let br = w.branch.get(&id).copied().unwrap_or(0);
         match d.kind {
+            DiagramKind::Blocks | DiagramKind::Er | DiagramKind::Uml => hex(theme.colors[(dp as usize) % 6]),
+            DiagramKind::Dfd => hex(match w.shape.get(&id) {
+                Some(NodeShape::Store) => theme.colors[2],
+                Some(NodeShape::Rect) => theme.colors[1],
+                _ => theme.colors[0],
+            }),
+            DiagramKind::Ishikawa | DiagramKind::Venn | DiagramKind::Gantt => {
+                if dp == 0 {
+                    hex(theme.root)
+                } else {
+                    hex(theme.colors[br % 6])
+                }
+            }
+            DiagramKind::Synoptic => {
+                if dp == 0 {
+                    hex(theme.root)
+                } else {
+                    hex(theme.colors[(dp as usize - 1) % 6])
+                }
+            }
+            DiagramKind::Pyramid | DiagramKind::Funnel => hex(theme.colors[order.get(&id).copied().unwrap_or(0) % 6]),
             DiagramKind::MindMap | DiagramKind::Radial => {
                 if dp == 0 {
                     hex(theme.root)
@@ -1378,15 +1770,76 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
         }
         None
     };
+    // A turned node: drawn in its own box turned, its lines meeting the box round it.
+    let drawn = rects.clone();
+    let mut turned: HashSet<u32> = HashSet::new();
+    for id in &w.vis {
+        let Some(n) = d.node(*id) else { continue };
+        if n.rotate.abs() > 0.01 {
+            if let Some(r) = rects.get_mut(id) {
+                *r = kurbo::Affine::rotate_about(n.rotate.to_radians(), r.center()).transform_rect_bbox(*r);
+                turned.insert(*id);
+            }
+        }
+    }
+    if !turned.is_empty() {
+        for e in &mut edges {
+            if e.from == e.to || !(turned.contains(&e.from) || turned.contains(&e.to)) {
+                continue;
+            }
+            if let (Some(ra), Some(rb)) = (rects.get(&e.from).copied(), rects.get(&e.to).copied()) {
+                let (sa, sb) = (w.shape.get(&e.from).copied().unwrap_or_default(), w.shape.get(&e.to).copied().unwrap_or_default());
+                e.path = free_route(ra, sa, rb, sb, style);
+                e.label_at = halfway(&e.path);
+                if e.arrow.is_some() {
+                    e.arrow = arrival(&e.path);
+                }
+            }
+        }
+    }
     let mut nodes = vec![];
     for id in &w.vis {
-        let Some(r) = rects.get(id).copied() else { continue };
+        let Some(r) = drawn.get(id).copied() else { continue };
         let Some(n) = d.node(*id) else { continue };
         let shape = w.shape[id];
         let tree_colour = matches!(d.kind, DiagramKind::MindMap | DiagramKind::Radial).then(|| branch_fill(*id)).flatten();
         let colour = n.paint.as_ref().and_then(|p| p.main_color()).or(n.fill).or(tree_colour).unwrap_or_else(|| base(*id));
         let dp = w.depth[id];
-        let (fill, ink) = if shape.open() { (Rgba::CLEAR, hex(INK)) } else { (colour, if luminance(colour) < 0.62 { Rgba::WHITE } else { hex(INK) }) };
+        let on = |c: Rgba| if luminance(c) < 0.62 { Rgba::WHITE } else { hex(INK) };
+        let (mut fill, ink) = if shape.open() { (Rgba::CLEAR, hex(INK)) } else { (colour, on(colour)) };
+        let mut stroke = darker(colour, 0.22);
+        let mut band = None;
+        let mut lines = w.lines[id].clone();
+        let ink = match d.kind {
+            // An entity: its name on a band of its colour, its fields on a pale body.
+            DiagramKind::Er if n.paint.is_none() => {
+                fill = mix(colour, Rgba::WHITE, 0.9);
+                band = Some(colour);
+                stroke = darker(colour, 0.3);
+                if let Some(first) = lines.first_mut() {
+                    first.ink = Some(n.ink.unwrap_or(on(colour)));
+                }
+                hex(INK)
+            }
+            // A class: a pale box with dark lines.
+            DiagramKind::Uml if n.paint.is_none() => {
+                fill = mix(colour, Rgba::WHITE, 0.84);
+                stroke = darker(colour, 0.35);
+                hex(INK)
+            }
+            // A set: its colour seen through (where sets cross, their colours mix); its name
+            // outside it.
+            DiagramKind::Venn if dp == 1 => {
+                fill = Rgba { a: 0.3 * fill.a.max(0.01), ..fill };
+                stroke = darker(colour, 0.12);
+                darker(colour, 0.45)
+            }
+            DiagramKind::Synoptic if dp <= 1 => darker(colour, if dp == 0 { 0.0 } else { 0.25 }),
+            // A text set beside its shape (it didn't fit in it): dark, on the page.
+            _ if ex.text_rects.get(id).is_some_and(|t| t.intersect(r).area() <= 0.0) => darker(colour, 0.45),
+            _ => ink,
+        };
+        let ink = n.ink.unwrap_or(ink);
         let accent_w = d.link_width * match dp {
             0 | 1 => 2.4,
             2 => 1.6,
@@ -1397,19 +1850,36 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
             rect: r,
             shape,
             fill,
-            stroke: darker(colour, 0.22),
+            stroke,
             ink,
             accent: colour,
             accent_w,
-            lines: w.lines[id].clone(),
+            lines,
             depth: dp,
             hidden: w.hidden.get(id).copied().unwrap_or(0),
             out: outs.get(id).copied().unwrap_or(Vec2::new(1.0, 0.0)),
             paint: if shape.open() { None } else { n.paint.clone() },
+            rotate: n.rotate,
+            outline: n.stroke.clone(),
+            font: n.font.clone(),
+            align: n.align,
+            path: ex.paths.get(id).cloned(),
+            text_rect: ex.text_rects.get(id).copied(),
+            band,
         });
     }
+    // A Venn's sets under what's in them (picked last when clicked where they overlap).
+    if d.kind == DiagramKind::Venn {
+        nodes.sort_by_key(|n| n.depth != 1);
+    }
+    // Lines of their own: an Ishikawa's ribs and bones, a synoptic chart's braces.
+    match d.kind {
+        DiagramKind::Ishikawa => kinds::ishikawa_lines(d, &w, &rects, &ex.anchors, theme, &mut edges, &mut ex.decor),
+        DiagramKind::Synoptic => kinds::braces(d, &w, &rects, theme, &mut edges),
+        _ => {}
+    }
     // The lines of trees: each child's to its parent.
-    if d.kind != DiagramKind::Flow {
+    if matches!(d.kind, DiagramKind::MindMap | DiagramKind::OrgChart | DiagramKind::Tree | DiagramKind::Radial | DiagramKind::Network | DiagramKind::Uml) {
         for id in &w.vis {
             let Some(p) = d.node(*id).and_then(|n| n.parent) else { continue };
             let (Some(rp), Some(rc)) = (rects.get(&p).copied(), rects.get(id).copied()) else { continue };
@@ -1428,7 +1898,7 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
             let label = d.node(*id).map(|n| n.label.clone()).unwrap_or_default();
             let arrow = if d.arrows { arrival(&path) } else { None };
             let label_at = halfway(&path);
-            edges.push(LEdge { from: p, to: *id, path, width, color: colour, arrow, dashed: assistant, label, label_at, link: None, head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false, pattern: vec![], mid: None, mid_head: crate::model::ArrowHead::None });
+            edges.push(LEdge { from: p, to: *id, path, width, color: colour, arrow, dashed: assistant, label, label_at, link: None, head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false, pattern: vec![], mid: None, mid_head: crate::model::ArrowHead::None, head_w: 0.0, tail_w: 0.0 });
         }
         // Links across the tree (dashed in mind maps, radial maps, org charts and trees).
         for (i, l) in d.links.iter().enumerate() {
@@ -1437,7 +1907,7 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
             let (a, b) = (boundary(ra, sa, rb.center()), boundary(rb, sb, ra.center()));
             let mut path = BezPath::new();
             path.move_to(a);
-            if d.kind == DiagramKind::Network {
+            if matches!(d.kind, DiagramKind::Network | DiagramKind::Uml) {
                 path.line_to(b);
             } else {
                 // A gentle arc beside the straight line.
@@ -1446,24 +1916,40 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
                 path.quad_to(mid + n, b);
             }
             let arrow = if d.arrows || d.kind != DiagramKind::Network { arrival(&path) } else { None };
-            let dashed = d.kind != DiagramKind::Network;
+            let dashed = !matches!(d.kind, DiagramKind::Network | DiagramKind::Uml);
             let label_at = halfway(&path);
-            edges.push(LEdge { from: l.from, to: l.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed, label: l.label.clone(), label_at, link: Some(i), head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false, pattern: vec![], mid: None, mid_head: crate::model::ArrowHead::None });
+            edges.push(LEdge { from: l.from, to: l.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed, label: l.label.clone(), label_at, link: Some(i), head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false, pattern: vec![], mid: None, mid_head: crate::model::ArrowHead::None, head_w: 0.0, tail_w: 0.0 });
         }
     }
     for e in &mut edges {
-        let look = match e.link {
+        let mut look = match e.link {
             Some(i) => d.links.get(i).map(|l| l.look),
             None => d.node(e.to).map(|n| n.look),
         }
         .unwrap_or_default();
+        // The kind's own ends (a class's inheritance, an entity's cardinalities) unless the line
+        // has its own.
+        let (start, end) = kinds::default_heads(d.kind, e.link.is_some());
+        look.start = look.start.or(start);
+        look.end = look.end.or(end);
         apply_look(e, &look, &rects, &w.shape);
     }
     let mut bounds: Option<Rect> = None;
     let mut grow = |r: Rect| bounds = Some(bounds.map(|b| b.union(r)).unwrap_or(r));
+    for dc in &ex.decor {
+        let sw = dc.stroke.map(|s| s.1 / 2.0).unwrap_or(0.0);
+        grow(dc.path.bounding_box().inflate(sw, sw));
+    }
+    for lb in &ex.labels {
+        let wd = lb.text.chars().count() as f64 * lb.size * 0.58;
+        grow(Rect::new(lb.at.x - lb.align * wd, lb.at.y - lb.size, lb.at.x + (1.0 - lb.align) * wd, lb.at.y + lb.size * 0.3));
+    }
     for n in &nodes {
         // Out to the outline drawn round each node.
         grow(n.rect.inflate(0.5, 0.5));
+        if let Some(t) = n.text_rect {
+            grow(t);
+        }
         if n.hidden > 0 {
             grow(Rect::from_center_size(fold_badge(n), (18.0, 18.0)));
         }
@@ -1476,7 +1962,40 @@ fn layout_from(d: &Diagram, fonts: &FontDb, prev: &HashMap<u32, Point>) -> Laid 
     }
     // The diagram's box is its contents' edges (no margin round them).
     let bounds = bounds.unwrap_or(Rect::new(-60.0, -20.0, 60.0, 20.0));
-    Laid { key: d.content_key(), bounds, nodes, edges, places }
+    Laid { key: d.content_key(), bounds, nodes, edges, places, decor: ex.decor, labels: ex.labels }
+}
+
+/// A colour taken `t` of the way to another.
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+impl LEdge {
+    /// A plain line from one node to another along `path` (its look comes after).
+    fn new(from: u32, to: u32, path: BezPath, width: f64, color: Rgba) -> LEdge {
+        let label_at = halfway(&path);
+        LEdge {
+            from,
+            to,
+            path,
+            width,
+            color,
+            arrow: None,
+            dashed: false,
+            label: String::new(),
+            label_at,
+            link: None,
+            head: crate::model::ArrowHead::Triangle,
+            tail: None,
+            tail_head: crate::model::ArrowHead::None,
+            dotted: false,
+            pattern: vec![],
+            mid: None,
+            mid_head: crate::model::ArrowHead::None,
+            head_w: 0.0,
+            tail_w: 0.0,
+        }
+    }
 }
 
 /// A child's line to its parent in a tree, mind map or radial map.
@@ -1601,9 +2120,10 @@ fn assistant_line(dir: Dir, rp: Rect, rc: Rect, has_kids: bool) -> BezPath {
 
 /// Nodes moved by hand: each by its offset (in trees with everything under it, parents first so
 /// offsets add up; in flows alone). Returns the nodes that moved.
-fn apply_offsets(d: &Diagram, w: &Work, rects: &mut HashMap<u32, Rect>) -> HashSet<u32> {
+fn apply_offsets(d: &Diagram, w: &Work, rects: &mut HashMap<u32, Rect>, ex: &mut kinds::Extra) -> HashSet<u32> {
     let mut moved = HashSet::new();
-    if d.kind == DiagramKind::Network {
+    // A network's nodes are pinned instead; a Gantt's go by their days.
+    if matches!(d.kind, DiagramKind::Network | DiagramKind::Gantt) {
         return moved;
     }
     let whole = d.kind.tree();
@@ -1613,11 +2133,19 @@ fn apply_offsets(d: &Diagram, w: &Work, rects: &mut HashMap<u32, Rect>) -> HashS
         if !(v.x.is_finite() && v.y.is_finite()) || v.hypot() < 1e-9 {
             continue;
         }
+        // The first node moves alone (its lines follow); any other takes its branch along.
+        let whole = whole && d.node(*id).is_some_and(|n| n.parent.is_some());
         let mut stack = vec![*id];
         while let Some(c) = stack.pop() {
             if let Some(r) = rects.get_mut(&c) {
                 *r = *r + v;
                 moved.insert(c);
+            }
+            if let Some(p) = ex.paths.get_mut(&c) {
+                p.apply_affine(kurbo::Affine::translate(v));
+            }
+            if let Some(t) = ex.text_rects.get_mut(&c) {
+                *t = *t + v;
             }
             if whole {
                 stack.extend(w.kids_of(c).iter().copied());
@@ -2226,7 +2754,7 @@ fn flow(w: &Work, dir: Dir, style: LinkStyle, rects: &mut HashMap<u32, Rect>, ed
             None => ra.center(),
         };
         let _ = horizontal;
-        edges.push(LEdge { from: e.from, to: e.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed: false, label: e.label.clone(), label_at, link: e.link, head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false, pattern: vec![], mid: None, mid_head: crate::model::ArrowHead::None });
+        edges.push(LEdge { from: e.from, to: e.to, path, width: d.link_width, color: hex(theme.line), arrow, dashed: false, label: e.label.clone(), label_at, link: e.link, head: crate::model::ArrowHead::Triangle, tail: None, tail_head: crate::model::ArrowHead::None, dotted: false, pattern: vec![], mid: None, mid_head: crate::model::ArrowHead::None, head_w: 0.0, tail_w: 0.0 });
     }
 }
 
@@ -2384,7 +2912,15 @@ fn network(w: &Work, prev: &HashMap<u32, Point>, rects: &mut HashMap<u32, Rect>,
 
 /// The node under a point (diagram units), the topmost first.
 pub fn node_at(l: &Laid, p: Point, tol: f64) -> Option<u32> {
-    l.nodes.iter().rev().find(|n| n.rect.inflate(tol, tol).contains(p)).map(|n| n.id)
+    let inside = |n: &LNode| match &n.path {
+        // A set or a level: inside its own outline (or on its text outside it).
+        Some(path) => kurbo::Shape::contains(path, p) || n.text_rect.is_some_and(|t| t.inflate(tol, tol).contains(p)),
+        None => n.rect.inflate(tol, tol).contains(p),
+    };
+    l.nodes.iter().rev().find(|n| inside(n)).map(|n| n.id).or_else(|| {
+        // A Gantt's bar picks its task.
+        l.decor.iter().rev().find(|dc| dc.node.is_some() && dc.path.bounding_box().inflate(tol, tol).contains(p)).and_then(|dc| dc.node)
+    })
 }
 
 /// The line near a point (its index in `Laid::edges`).
@@ -2405,6 +2941,10 @@ pub fn edge_at(l: &Laid, p: Point, tol: f64) -> Option<usize> {
 // Drawing
 
 /// Draws a diagram with `a` mapping its units to the target's pixels.
+#[path = "graphkinds.rs"]
+mod kinds;
+pub use kinds::{gantt_days, parse_day, today_iso};
+
 pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagram, a: kurbo::Affine, clip: Option<&tiny_skia::Mask>) {
     use crate::render::{skia_color, skia_xf, to_skia_path};
     let laid = match d.laid_now() {
@@ -2415,16 +2955,32 @@ pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagra
     let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
     let regular = ctx.fonts.face(&d.font, "Regular");
     let bold = ctx.fonts.face(&d.font, "Bold").or_else(|| regular.clone());
-    let text = |target: &mut tiny_skia::Pixmap, paint: &tiny_skia::Paint, face: &FontData, s: &str, x: f64, base: f64, size: f64| {
+    let text = |target: &mut tiny_skia::Pixmap, paint: &tiny_skia::Paint, face: &FontData, s: &str, x: f64, base: f64, size: f64, at: kurbo::Affine| {
         let mut x = x;
         for g in face.shape(s).iter() {
             if let Some(gp) = face.glyph_path(g.gid) {
-                let ga = a * kurbo::Affine::translate((x + g.dx * size, base - g.dy * size)) * kurbo::Affine::scale(size);
+                let ga = at * kurbo::Affine::translate((x + g.dx * size, base - g.dy * size)) * kurbo::Affine::scale(size);
                 target.fill_path(&gp, paint, tiny_skia::FillRule::Winding, skia_xf(ga), clip);
             }
             x += g.adv * size;
         }
     };
+    // What it draws besides, under everything.
+    for dc in &laid.decor {
+        let Some(sp) = to_skia_path(&dc.path) else { continue };
+        if let Some(c) = dc.fill {
+            paint.set_color(skia_color(c));
+            target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
+        }
+        if let Some((c, w)) = dc.stroke {
+            paint.set_color(skia_color(c));
+            let mut st = tiny_skia::Stroke { width: w as f32, line_cap: tiny_skia::LineCap::Butt, ..Default::default() };
+            if !dc.dash.is_empty() {
+                st.dash = tiny_skia::StrokeDash::new(dc.dash.iter().map(|v| v.max(0.1) as f32).collect(), 0.0);
+            }
+            target.stroke_path(&sp, &paint, &st, xf, clip);
+        }
+    }
     // The lines first, under the nodes.
     for e in &laid.edges {
         let path = edge_body(e);
@@ -2447,42 +3003,79 @@ pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagra
             }
         }
     }
-    // The nodes.
+    // The nodes: each turned round its middle as it says, with its fill, its outline (its own
+    // Draw stroke, or a thin one) and its text in its own type.
     for n in &laid.nodes {
-        let outline = shape_path(n.shape, n.rect);
+        let outline = node_outline(n);
+        let na = if n.rotate.abs() > 0.01 { a * kurbo::Affine::rotate_about(n.rotate.to_radians(), n.rect.center()) } else { a };
+        let nxf = skia_xf(na);
         if let Some(sp) = to_skia_path(&outline) {
             match n.shape {
                 NodeShape::Underline => {
                     paint.set_color(skia_color(n.accent));
                     let st = tiny_skia::Stroke { width: n.accent_w as f32, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
-                    target.stroke_path(&sp, &paint, &st, xf, clip);
+                    target.stroke_path(&sp, &paint, &st, nxf, clip);
                 }
                 NodeShape::Plain => {}
                 _ => {
                     match &n.paint {
-                        Some(p) => crate::paints::fill_path_rule(target, &sp, &outline, p, n.rect, a, clip, tiny_skia::FillRule::Winding),
+                        Some(p) => crate::paints::fill_path_rule(target, &sp, &outline, p, n.rect, na, clip, tiny_skia::FillRule::Winding),
                         None => {
                             paint.set_color(skia_color(n.fill));
-                            target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, clip);
+                            target.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, nxf, clip);
                         }
                     }
-                    paint.set_color(skia_color(n.stroke));
-                    let st = tiny_skia::Stroke { width: 1.0, ..Default::default() };
-                    target.stroke_path(&sp, &paint, &st, xf, clip);
+                    // An entity's name band and the rules between compartments.
+                    if let Some((band, c)) = node_band(n) {
+                        if let Some(bp) = to_skia_path(&band) {
+                            paint.set_color(skia_color(c));
+                            target.fill_path(&bp, &paint, tiny_skia::FillRule::Winding, nxf, clip);
+                        }
+                    }
+                    let line_c = n.outline.as_ref().and_then(|s| s.paint.main_color()).unwrap_or(n.stroke);
+                    for rule in node_rules(n) {
+                        if let Some(rp) = to_skia_path(&rule) {
+                            paint.set_color(skia_color(line_c));
+                            let st = tiny_skia::Stroke { width: 1.0, ..Default::default() };
+                            target.stroke_path(&rp, &paint, &st, nxf, clip);
+                        }
+                    }
+                    match &n.outline {
+                        Some(st) => crate::strokes::draw(target, &outline, st, n.rect, na, clip, true),
+                        None => {
+                            paint.set_color(skia_color(n.stroke));
+                            let st = tiny_skia::Stroke { width: 1.0, ..Default::default() };
+                            target.stroke_path(&sp, &paint, &st, nxf, clip);
+                        }
+                    }
                 }
             }
         }
-        // Its text, centred.
-        let th: f64 = n.lines.iter().map(line_h).sum();
-        let r = n.rect;
-        let mut y = text_top(n, th);
-        paint.set_color(skia_color(n.ink));
-        for l in &n.lines {
-            let face = if l.bold { bold.as_ref() } else { regular.as_ref() };
+        // Its text, in its own type when it has one, aligned as it says.
+        let places = line_places(n);
+        let own = n.font.as_ref().map(|f| {
+            let face = |style: &str| ctx.fonts.face(f, style);
+            (face("Regular"), face("Bold").or_else(|| face("Regular")), face("Italic").or_else(|| face("Regular")), face("Bold Italic").or_else(|| face("Bold")).or_else(|| face("Regular")))
+        });
+        for (l, at) in n.lines.iter().zip(places) {
+            let face = match &own {
+                Some((rg, bd, it, bi)) => match (l.bold, l.italic) {
+                    (true, true) => bi.as_ref(),
+                    (true, false) => bd.as_ref(),
+                    (false, true) => it.as_ref(),
+                    _ => rg.as_ref(),
+                },
+                None => {
+                    if l.bold {
+                        bold.as_ref()
+                    } else {
+                        regular.as_ref()
+                    }
+                }
+            };
             let Some(face) = face else { break };
-            let base = y + baseline(l, face);
-            text(target, &paint, face, &l.text, r.center().x - l.w / 2.0, base, l.size);
-            y += line_h(l);
+            paint.set_color(skia_color(l.ink.unwrap_or(n.ink)));
+            text(target, &paint, face, &l.text, at.x, at.y + baseline(l, face), l.size, na);
         }
         // Folded: a badge with how many ideas it hides, on the side its children grow.
         if n.hidden > 0 {
@@ -2500,7 +3093,7 @@ pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagra
                 let size = 8.5;
                 let w: f64 = face.shape(&label).iter().map(|g| g.adv).sum::<f64>() * size;
                 paint.set_color(skia_color(n.accent));
-                text(target, &paint, face, &label, c.x - w / 2.0, c.y + size * 0.36, size);
+                text(target, &paint, face, &label, c.x - w / 2.0, c.y + size * 0.36, size, a);
             }
         }
     }
@@ -2521,18 +3114,87 @@ pub fn draw(ctx: &crate::render::Ctx, target: &mut tiny_skia::Pixmap, d: &Diagra
             target.stroke_path(&sp, &paint, &st, xf, clip);
         }
         paint.set_color(skia_color(hex(INK)));
-        text(target, &paint, face, &e.label, e.label_at.x - w / 2.0, e.label_at.y + size * 0.35, size);
+        text(target, &paint, face, &e.label, e.label_at.x - w / 2.0, e.label_at.y + size * 0.35, size, a);
+    }
+    // The diagram's own texts (a Gantt's days and weeks).
+    for lb in &laid.labels {
+        let face = if lb.bold { bold.as_ref() } else { regular.as_ref() };
+        let Some(face) = face else { break };
+        let w: f64 = face.shape(&lb.text).iter().map(|g| g.adv).sum::<f64>() * lb.size;
+        paint.set_color(skia_color(lb.color));
+        text(target, &paint, face, &lb.text, lb.at.x - w * lb.align, lb.at.y, lb.size, a);
     }
 }
 
 /// Where a node's text block starts (its top).
 pub fn text_top(n: &LNode, th: f64) -> f64 {
-    let r = n.rect;
-    if n.shape == NodeShape::Underline {
+    let r = n.text_rect.unwrap_or(n.rect);
+    if n.shape == NodeShape::Underline && n.text_rect.is_none() {
         r.y1 - n.accent_w - th - 2.0
     } else {
         r.center().y - th / 2.0
     }
+}
+
+/// A node's outline: its own, or its shape's in its box.
+pub fn node_outline(n: &LNode) -> BezPath {
+    n.path.clone().unwrap_or_else(|| shape_path(n.shape, n.rect))
+}
+
+/// How tall a node's text is, with the room between its compartments.
+pub fn text_height(n: &LNode) -> f64 {
+    n.lines.iter().map(|l| line_h(l) + l.pad).sum()
+}
+
+/// Where each of a node's text lines starts: its left end and its top (unturned).
+pub fn line_places(n: &LNode) -> Vec<Point> {
+    let tb = n.text_rect.unwrap_or(n.rect);
+    let mut y = text_top(n, text_height(n));
+    let pad = n.lines.first().map(|l| l.size * 0.9).unwrap_or(8.0);
+    let mut out = vec![];
+    for l in &n.lines {
+        y += l.pad;
+        let x = match if l.left { 1 } else { n.align } {
+            1 => tb.x0 + pad,
+            2 => tb.x1 - pad - l.w,
+            _ => tb.center().x - l.w / 2.0,
+        };
+        out.push(Point::new(x, y));
+        y += line_h(l);
+    }
+    out
+}
+
+/// The rules across a node between its compartments (entities, classes).
+pub fn node_rules(n: &LNode) -> Vec<BezPath> {
+    let mut out = vec![];
+    for (l, at) in n.lines.iter().zip(line_places(n)) {
+        if l.rule {
+            let y = at.y - l.pad / 2.0;
+            let mut p = BezPath::new();
+            p.move_to((n.rect.x0, y));
+            p.line_to((n.rect.x1, y));
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// An entity's name band: the node's top down to its first rule.
+pub fn node_band(n: &LNode) -> Option<(BezPath, Rgba)> {
+    let c = n.band?;
+    let y = n.lines.iter().zip(line_places(n)).find(|(l, _)| l.rule).map(|(l, at)| at.y - l.pad / 2.0).unwrap_or(n.rect.y1);
+    let r = Rect::new(n.rect.x0, n.rect.y0, n.rect.x1, y);
+    let k = 2.0f64.min(r.height() / 2.0);
+    let mut p = BezPath::new();
+    p.move_to((r.x0, r.y1));
+    p.line_to((r.x0, r.y0 + k));
+    p.quad_to((r.x0, r.y0), (r.x0 + k, r.y0));
+    p.line_to((r.x1 - k, r.y0));
+    p.quad_to((r.x1, r.y0), (r.x1, r.y0 + k));
+    p.line_to((r.x1, r.y1));
+    p.close_path();
+    Some((p, c))
 }
 
 /// A line's baseline below its top.
@@ -2556,12 +3218,18 @@ pub fn fold_badge(n: &LNode) -> Point {
 /// A line's stroke: stopped short of a pointed arrowhead so its tip stays sharp.
 pub fn edge_body(e: &LEdge) -> BezPath {
     let mut path = e.path.clone();
-    let len = (e.width * 4.0).max(5.0);
-    if let (Some((tip, dir)), crate::model::ArrowHead::Triangle) = (e.arrow, e.head) {
-        path = trim_end(&path, tip, dir, len * 0.95);
+    let (hw, tw) = (if e.head_w > 0.0 { e.head_w } else { e.width }, if e.tail_w > 0.0 { e.tail_w } else { e.width });
+    if let Some((tip, dir)) = e.arrow {
+        let back = crate::strokes::head_back(e.head, hw);
+        if back > 0.0 {
+            path = trim_end(&path, tip, dir, back / 0.8);
+        }
     }
-    if let (Some((tip, dir)), crate::model::ArrowHead::Triangle) = (e.tail, e.tail_head) {
-        path = trim_start(&path, tip, dir, len * 0.95);
+    if let Some((tip, dir)) = e.tail {
+        let back = crate::strokes::head_back(e.tail_head, tw);
+        if back > 0.0 {
+            path = trim_start(&path, tip, dir, back / 0.8);
+        }
     }
     path
 }
@@ -2587,10 +3255,10 @@ pub fn edge_heads(e: &LEdge) -> Vec<BezPath> {
         out.push(crate::strokes::arrow_head(e.mid_head, at + dir * len * 0.5, dir, e.width));
     }
     if let Some((tip, dir)) = e.arrow {
-        out.push(crate::strokes::arrow_head(e.head, tip, dir, e.width));
+        out.push(crate::strokes::arrow_head(e.head, tip, dir, if e.head_w > 0.0 { e.head_w } else { e.width }));
     }
     if let Some((tip, dir)) = e.tail {
-        out.push(crate::strokes::arrow_head(e.tail_head, tip, dir, e.width));
+        out.push(crate::strokes::arrow_head(e.tail_head, tip, dir, if e.tail_w > 0.0 { e.tail_w } else { e.width }));
     }
     out.retain(|p| !p.elements().is_empty());
     out
@@ -2650,6 +3318,13 @@ pub fn to_outline(d: &Diagram) -> String {
         let Some(n) = d.node(id) else { return };
         out.push_str(&"  ".repeat(level));
         out.push_str(&n.text.replace('\n', " / "));
+        if d.kind == DiagramKind::Gantt {
+            match n.days {
+                Some(v) if v <= 0.0 => out.push_str(" (hito)"),
+                Some(v) => out.push_str(&format!(" ({} {})", fmt_days(v), if (v - 1.0).abs() < 1e-9 { "día" } else { "días" })),
+                None => {}
+            }
+        }
         if !n.label.is_empty() {
             out.push_str(&format!(" [{}]", n.label));
         }
@@ -2715,13 +3390,14 @@ pub fn apply_outline(d: &mut Diagram, src: &str) {
                 text = text[..open].trim().to_string();
             }
         }
-        let text = text.replace(" / ", "\n");
+        let mut text = text.replace(" / ", "\n");
+        let days = if d.kind == DiagramKind::Gantt { take_days(&mut text) } else { None };
         while stack.last().is_some_and(|(i, _)| *i >= indent) {
             stack.pop();
         }
         let id = d.fresh_id();
         let parent = stack.last().map(|(_, p)| *p);
-        d.nodes.push(GNode { id, text, parent, label, ..Default::default() });
+        d.nodes.push(GNode { id, text, parent, label, days, ..Default::default() });
         stack.push((indent, id));
     }
     let find = |d: &Diagram, t: &str| d.nodes.iter().find(|n| n.text.replace('\n', " / ") == t || n.text == t).map(|n| n.id);
@@ -2747,6 +3423,37 @@ pub fn apply_outline(d: &mut Diagram, src: &str) {
     }
 }
 
+/// A number of days as it's written (no decimals when whole).
+fn fmt_days(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.1}").replace('.', ",")
+    }
+}
+
+/// Takes «(3 días)», «(2 d)» or «(hito)» off the end of a Gantt task's text: its days.
+fn take_days(text: &mut String) -> Option<f64> {
+    let t = text.trim_end();
+    if !t.ends_with(')') {
+        return None;
+    }
+    let open = t.rfind('(')?;
+    let inner = t[open + 1..t.len() - 1].trim().to_lowercase();
+    let days = if inner == "hito" {
+        0.0
+    } else {
+        let num: String = inner.chars().take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.').collect();
+        let unit = inner[num.len()..].trim();
+        if num.is_empty() || !matches!(unit, "d" | "día" | "días" | "dia" | "dias") {
+            return None;
+        }
+        num.replace(',', ".").parse::<f64>().ok()?
+    };
+    *text = t[..open].trim_end().to_string();
+    Some(days)
+}
+
 /// Example diagrams (Graph's «Ejemplo» and the checks).
 pub fn example(kind: DiagramKind) -> Diagram {
     let mut d = Diagram::new(kind);
@@ -2757,7 +3464,47 @@ pub fn example(kind: DiagramKind) -> Diagram {
         DiagramKind::Tree => "Biblioteca\n  Ficción\n    Novela\n    Cuento\n    Poesía\n  No ficción\n    Historia\n    Ciencia\n    Arte\n  Infantil\n    Álbumes\n    Primeros lectores",
         DiagramKind::Radial => "Proyecto\n  Objetivos\n    Calidad\n    Plazos\n  Personas\n    Equipo\n    Clientes\n  Recursos\n    Presupuesto\n    Herramientas\n  Riesgos\n    Técnicos\n    Mercado",
         DiagramKind::Network => "Diseño\n  Color\n  Tipografía\n  Retícula\nColor -> Tipografía\nRetícula -> Tipografía\nDiseño -> Imagen\nImagen -> Color",
+        DiagramKind::Blocks => "Fuente de alimentación\n  Regulador\n    Microcontrolador\n      Controlador del motor\n        Motor\n      Pantalla\nSensor -> Microcontrolador\nMicrocontrolador -> Módulo wifi",
+        DiagramKind::Dfd => "Cliente\n  Recibir pedido [Pedido]\n    D1 Pedidos [Pedido validado]\n    Preparar envío [Pedido validado]\n      Transportista [Orden de envío]\nD1 Pedidos -> Facturar: Detalle\nFacturar -> Cliente: Factura\nFacturar -> Banco: Cobro",
+        DiagramKind::Ishikawa => "Retrasos en las entregas\n  Métodos\n    Rutas mal planificadas\n    Sin seguimiento\n  Máquinas\n    Vehículos averiados\n    Programa lento\n  Materiales\n    Embalaje insuficiente\n  Mano de obra\n    Falta de personal\n    Poca formación\n  Medición\n    Datos incompletos\n  Entorno\n    Tráfico\n    Clima",
+        DiagramKind::Synoptic => "La célula\n  Partes\n    Membrana\n    Citoplasma\n    Núcleo\n  Tipos\n    Procariota\n    Eucariota\n      Animal\n      Vegetal\n  Funciones\n    Nutrición\n    Relación\n    Reproducción",
+        DiagramKind::Pyramid => "Autorrealización\n  Reconocimiento\n  Afiliación\n  Seguridad\n  Necesidades básicas",
+        DiagramKind::Funnel => "Visitas\n  Interesados\n  Clientes potenciales\n  Propuestas\n  Ventas",
+        DiagramKind::Venn => "Perfiles\n  Diseño\n    Ilustración\n    Tipografía\n    Interfaces\n    Marketing\n    Producto\n  Programación\n    Algoritmos\n    Bases de datos\n    Analítica\n  Negocio\n    Ventas\n    Finanzas\nInterfaces -> Programación\nMarketing -> Negocio\nProducto -> Programación\nProducto -> Negocio\nAnalítica -> Negocio",
+        DiagramKind::Er => "Cliente / id_cliente (PK) / nombre / correo\n  Pedido / id_pedido (PK) / id_cliente (FK) / fecha [realiza]\n    Línea de pedido / id_pedido (FK) / id_producto (FK) / cantidad [contiene]\nProducto / id_producto (PK) / nombre / precio",
+        DiagramKind::Uml => "Persona / - nombre: Texto / - correo: Texto / + saludar()\n  Cliente / - puntos: Entero / + comprar(): Pedido\n  Empleado / - salario: Decimal / + trabajar()\n    Gerente / + aprobar(p: Pedido)\nPedido / - fecha: Fecha / + total(): Decimal",
+        DiagramKind::Gantt => "Lanzamiento de la web\n  Planificación\n    Requisitos (3 días)\n    Presupuesto (2 días)\n  Diseño\n    Bocetos (4 días)\n    Maquetas (3 días)\n  Desarrollo\n    Programación (8 días)\n    Pruebas (4 días)\n  Publicación (hito)\nRequisitos -> Bocetos",
     };
     apply_outline(&mut d, src);
+    // Links by an entity's or a class's name (their text has more lines).
+    let by_name = |d: &Diagram, name: &str| d.nodes.iter().find(|n| n.text.lines().next() == Some(name)).map(|n| n.id);
+    match kind {
+        DiagramKind::Er => {
+            if let (Some(a), Some(b)) = (by_name(&d, "Producto"), by_name(&d, "Línea de pedido")) {
+                if d.add_link(a, b) {
+                    if let Some(l) = d.links.last_mut() {
+                        l.label = "aparece en".into();
+                    }
+                }
+            }
+        }
+        DiagramKind::Uml => {
+            if let (Some(a), Some(b)) = (by_name(&d, "Cliente"), by_name(&d, "Pedido")) {
+                if d.add_link(a, b) {
+                    if let Some(l) = d.links.last_mut() {
+                        l.label = "hace".into();
+                    }
+                }
+            }
+        }
+        DiagramKind::Gantt => {
+            for (name, done) in [("Requisitos", 1.0), ("Presupuesto", 1.0), ("Bocetos", 0.6), ("Maquetas", 0.2)] {
+                if let Some(n) = by_name(&d, name).and_then(|id| d.node_mut(id)) {
+                    n.done = done;
+                }
+            }
+        }
+        _ => {}
+    }
     d
 }

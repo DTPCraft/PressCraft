@@ -196,6 +196,15 @@ pub enum Action {
     ReleaseCompound,
     ClipMask,
     ReleaseClip,
+    /// Unlocks one object (the one under the pointer when the menu opened).
+    UnlockNode(u64),
+    /// Opens «Combinar datos».
+    DataMerge,
+    /// A table anchored in the text being typed (or the chosen text frame), after its paragraph.
+    TableInText,
+    /// Shows a section of the Selección's options: Duplicación avanzada (0) or Matriz de
+    /// repetición (1).
+    ShowSection(u8),
     ExpandStroke,
     ReversePath,
     ClosePath,
@@ -339,6 +348,7 @@ impl App {
                     a("Volver a la versión guardada", A::Revert, None),
                     S(),
                     a("Colocar…", A::Place, Some("Shift+Cmd+P")),
+                    a("Combinar datos…", A::DataMerge, None),
                     S(),
                     a("Exportar…", A::Export, Some("Alt+Shift+Cmd+W")),
                     sub("Exportación rápida", vec![a("PDF", A::QuickExport(ExportKind::Pdf), None), a("PNG", A::QuickExport(ExportKind::Png), None), a("JPEG", A::QuickExport(ExportKind::Jpeg), None), a("SVG", A::QuickExport(ExportKind::Svg), None)]),
@@ -364,7 +374,8 @@ impl App {
                     a("Borrar", A::Delete, None),
                     S(),
                     a("Duplicar", A::Duplicate, Some("Cmd+J")),
-                    a("Duplicar con parámetros…", A::StepRepeat, Some("Alt+Cmd+U")),
+                    a("Duplicación avanzada…", A::ShowSection(0), Some("Alt+Cmd+U")),
+                    a("Matriz de repetición…", A::ShowSection(1), None),
                     S(),
                     a("Seleccionar todo", A::SelectAll, Some("Cmd+A")),
                     a("Deseleccionar", A::Deselect, Some("Cmd+D")),
@@ -440,6 +451,8 @@ impl App {
             (
                 "Texto".to_string(),
                 vec![
+                    a("Insertar tabla en el texto", A::TableInText, None),
+                    S(),
                     sub("Tamaño", vec![a("Más grande", A::FontBigger, Some("Shift+Cmd+.")), a("Más pequeño", A::FontSmaller, Some("Shift+Cmd+,"))]),
                     sub("Rasgos", vec![a("Negrita", A::Bold, Some("Cmd+B")), a("Cursiva", A::Italic, Some("Cmd+I")), a("Subrayado", A::Underline, Some("Cmd+U")), a("Tachado", A::Strike, None)]),
                     sub("Mayúsculas", vec![a("Ninguna", A::SetCaps(Caps::Normal), None), a("Todo en mayúsculas", A::SetCaps(Caps::All), None), a("Versalitas", A::SetCaps(Caps::Small), None), a("Todo en versalitas", A::SetCaps(Caps::AllSmall), None), S(), a("Cambiar a MAYÚSCULAS", A::ChangeCase(0), None), a("Cambiar a minúsculas", A::ChangeCase(1), None), a("Tipo Título", A::ChangeCase(2), None), a("Tipo frase", A::ChangeCase(3), None)]),
@@ -617,10 +630,10 @@ impl App {
                             a("Distribuir verticalmente", A::AlignObjects(AlignTo::DistV), None),
                         ],
                     ),
-                    sub("Geometría", vec![a("Añadir", A::Boolean(BoolOp::Add), None), a("Sustraer", A::Boolean(BoolOp::Subtract), None), a("Formar intersección", A::Boolean(BoolOp::Intersect), None), a("Excluir superposición", A::Boolean(BoolOp::Xor), None), a("Dividir", A::Boolean(BoolOp::Divide), None)]),
+                    sub("Geometría", vec![a("Añadir", A::Boolean(BoolOp::Add), None), a("Sustraer", A::Boolean(BoolOp::Subtract), None), a("Intersección", A::Boolean(BoolOp::Intersect), None), a("Excluir", A::Boolean(BoolOp::Xor), None), a("Dividir", A::Boolean(BoolOp::Divide), None)]),
                     S(),
                     a("Contornear trazo", A::ExpandStroke, None),
-                    sub("Trazados", vec![a("Crear trazado compuesto", A::CompoundPath, Some("Cmd+8")), a("Liberar trazado compuesto", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
+                    sub("Trazados", vec![a("Combinar", A::CompoundPath, Some("Cmd+8")), a("Descombinar", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
                     sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Liberar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
                     // Live copies (Illustrator's Object ▸ Repeat, Affinity's power duplicate).
                     sub(
@@ -774,7 +787,7 @@ impl App {
                     let mut v = vec![
                         a("Color", A::ShowTab(0, crate::studio::P_COLOR), None),
                         a("Muestras", A::ShowTab(0, crate::studio::P_SWATCHES), None),
-                        a("Rueda de colores…", A::ColorHarmony, None),
+                        a("Armonías…", A::ColorHarmony, None),
                         a("Capas", A::ShowTab(0, crate::studio::P_LAYERS), None),
                         a("Efectos", A::ShowTab(0, crate::studio::P_EFFECTS), None),
                         a("Transformar", A::ShowTab(0, crate::studio::P_TRANSFORM), None),
@@ -797,6 +810,9 @@ impl App {
             ),
             ("Ayuda".to_string(), vec![a("Ayuda de PressCraft", A::Help, None), a("Atajos de teclado", A::Shortcuts, None), S(), a("Acerca de PressCraft", A::About, None)]),
         ];
+        for (_, items) in &mut menus {
+            self.gate_items(items);
+        }
         if !cfg!(target_os = "macos") {
             if let Some(m) = menus.iter_mut().find(|m| m.0 == "Edición") {
                 m.1.push(S());

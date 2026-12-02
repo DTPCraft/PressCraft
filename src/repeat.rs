@@ -425,10 +425,8 @@ impl App {
         let Some(first) = tab.first_selected() else { return };
         let had = first.repeat.clone();
         let b = first.repeat_box();
-        ui.add_space(6.0);
-        crate::theme::section_title(ui, &pal, "Matriz de repetición");
-        // The kind: none or one of four (Illustrator's Radial, Grid and Mirror; Affinity's linear
-        // power duplicate).
+        // The kind, from a list: none (the default) or one of four (Illustrator's Radial, Grid and
+        // Mirror; Affinity's linear power duplicate); each shows its own settings.
         let mut k: u8 = match had.as_ref().map(|r| r.kind) {
             None => 0,
             Some(RepeatKind::Radial) => 1,
@@ -437,7 +435,15 @@ impl App {
             Some(RepeatKind::Linear) => 4,
         };
         let k0 = k;
-        crate::theme::segmented(ui, &pal, &mut k, &[(0, "No"), (1, "Radial"), (2, "Cuadrícula"), (3, "Simetría"), (4, "Lineal")], ui.available_width());
+        let names = ["Ninguna", "Radial", "Cuadrícula", "Simetría", "Lineal"];
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Tipo").size(12.0));
+            crate::theme::combo("repeat-kind").width((ui.available_width() - 4.0).max(110.0)).selected_text(names[(k as usize).min(4)]).show_ui(ui, |ui| {
+                for (i, n) in names.iter().enumerate() {
+                    ui.selectable_value(&mut k, i as u8, *n);
+                }
+            });
+        });
         if k != k0 {
             self.set_repeat(match k {
                 1 => Some(RepeatKind::Radial),
@@ -563,6 +569,11 @@ impl App {
             });
         }
         let copies = had.as_ref().zip(b).map(|(r, b)| r.instances(b).len()).unwrap_or(0);
+        // An embroidered object: what its copies cost to sew, before they're expanded.
+        let sewn = self.tab().and_then(|t| t.first_selected().filter(|n| n.stitch.is_some()).map(|n| crate::stitch::cached_blocks(n, &t.doc, &t.layouts).iter().map(|b| b.stitches()).sum::<usize>()));
+        if let Some(each) = sewn {
+            ui.label(RichText::new(format!("Bordado: {} puntadas en total ({} por copia, {copies} copias)", each * copies.max(1), each)).size(11.0).color(pal.muted));
+        }
         ui.horizontal(|ui| {
             if ui.button("Expandir").on_hover_text(format!("Convierte las {copies} copias en objetos, en un grupo")).clicked() {
                 self.expand_repeat();

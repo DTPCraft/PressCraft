@@ -277,6 +277,13 @@ impl App {
         } else if !self.port_click(&resp) && !self.trace_divider(ui, &resp) {
             self.canvas_input(ui, &resp);
         }
+        // Where the menu was asked for (a locked object there can be unlocked).
+        if resp.secondary_clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let at = self.docs.get(self.active).map(|tab| self.page_point(tab, p));
+                self.menu_at = at;
+            }
+        }
         resp.context_menu(|ui| self.canvas_menu(ui));
 
         // Draw the document, its text recomposed with this frame's typing and dragging (frames
@@ -501,6 +508,7 @@ impl App {
             // Graph: the chosen node and line, their buttons, and what a drag would do.
             self.paint_graph(&painter, hover);
             self.paint_chart(&painter);
+            self.paint_knife(&painter);
             // A gradient colour chosen on the Lienzo: its colour card beside it.
             self.grad_stop_popover(ui.ctx());
         }
@@ -512,6 +520,7 @@ impl App {
         // Graph: the field over the node being typed in.
         self.graph_editor(ui.ctx());
         self.harmony_window(ui.ctx());
+        self.merge_window(ui.ctx());
         // Tabla: the field over the cell being typed in.
         self.cell_editor(ui.ctx());
         self.chart_data_window(ui.ctx());
@@ -1368,8 +1377,4 @@ impl App {
             }
         }
     }
-}
-
-pub fn pt_of(p: Point) -> Pos2 {
-    pt(p)
 }

@@ -30,16 +30,87 @@ pub struct StitchState {
     pub format: usize,
     shown: Option<usize>,
     pub now: f64,
+    /// The thread's travel shown: from where each run of stitches ends to where the next one
+    /// starts (jumps and trims), as dashed lines.
+    pub show_jumps: bool,
+    /// Sewn in an order with fewer thread changes and shorter travel (the same picture).
+    pub optimize: bool,
+    /// The monogram being made: its initials (first name, surname, middle), the traditional
+    /// order (surname large in the centre), its frame and whether the frame is satin.
+    pub mono: [String; 3],
+    pub mono_traditional: bool,
+    pub mono_frame: usize,
+    pub mono_satin: bool,
 }
 
 impl Default for StitchState {
     fn default() -> Self {
-        StitchState { realistic: true, sim: None, playing: false, speed: 400.0, last: 0.0, colors: 5, remove_bg: true, detail: 45.0, format: 0, shown: None, now: 0.0 }
+        StitchState {
+            realistic: true,
+            sim: None,
+            playing: false,
+            speed: 400.0,
+            last: 0.0,
+            colors: 5,
+            remove_bg: true,
+            detail: 45.0,
+            format: 0,
+            shown: None,
+            now: 0.0,
+            show_jumps: true,
+            optimize: true,
+            mono: ["A".into(), "B".into(), "C".into()],
+            mono_traditional: true,
+            mono_frame: 1,
+            mono_satin: true,
+        }
     }
 }
 
 /// Hoops (width × height, mm): the most common ones.
 pub const HOOPS: [(f64, f64); 11] = [(100.0, 100.0), (130.0, 180.0), (150.0, 150.0), (160.0, 260.0), (180.0, 130.0), (200.0, 200.0), (240.0, 150.0), (260.0, 160.0), (300.0, 200.0), (360.0, 200.0), (400.0, 400.0)];
+
+/// The monogram's frames (the first: none).
+pub const MONO_FRAMES: [&str; 8] = ["Sin marco", "Círculo", "Óvalo", "Rombo", "Escudo", "Hexágono", "Festón", "Cuadrado redondeado"];
+
+/// A monogram frame `size` big: its geometry and its box.
+fn mono_frame_geom(kind: usize, size: f64) -> Option<(Geom, f64, f64)> {
+    match kind {
+        1 => Some((Geom::Ellipse { w: size, h: size }, size, size)),
+        2 => Some((Geom::Ellipse { w: size * 0.78, h: size }, size * 0.78, size)),
+        3 => Some((Geom::Polygon { w: size, h: size, sides: 4, star: false, inner: 0.5, round: 0.0, twist: 0.0 }, size, size)),
+        4 => {
+            let (w, h) = (size * 0.86, size);
+            let mut b = kurbo::BezPath::new();
+            b.move_to((0.0, 0.0));
+            b.quad_to((w / 2.0, 0.08 * h), (w, 0.0));
+            b.line_to((w, 0.45 * h));
+            b.curve_to((w, 0.75 * h), (0.68 * w, 0.9 * h), (w / 2.0, h));
+            b.curve_to((0.32 * w, 0.9 * h), (0.0, 0.75 * h), (0.0, 0.45 * h));
+            b.close_path();
+            Some((Geom::Path(VPath::from_bez(&b)), w, h))
+        }
+        5 => Some((Geom::Polygon { w: size, h: size * 0.88, sides: 6, star: false, inner: 0.5, round: 0.0, twist: 0.0 }, size, size * 0.88)),
+        6 => {
+            let r = size / 2.0;
+            let mut b = kurbo::BezPath::new();
+            for i in 0..=160 {
+                let a = std::f64::consts::TAU * i as f64 / 160.0;
+                let rr = r * (0.9 + 0.1 * (8.0 * a).cos().abs());
+                let p = (r + rr * a.cos(), r + rr * a.sin());
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            b.close_path();
+            Some((Geom::Path(VPath::from_bez(&b)), size, size))
+        }
+        7 => Some((Geom::Rect { w: size, h: size, r: size * 0.18, rc: None, ck: None }, size, size)),
+        _ => None,
+    }
+}
 
 fn leaves(n: &Node, out: &mut Vec<u64>) {
     match &n.kind {
@@ -203,7 +274,10 @@ impl App {
     }
 
     pub(crate) fn stitch_design(&self) -> Design {
-        let blocks: Vec<Block> = self.stitch_blocks().iter().flat_map(|(_, b)| b.iter().cloned()).collect();
+        let mut blocks: Vec<Block> = self.stitch_blocks().iter().flat_map(|(_, b)| b.iter().cloned()).collect();
+        if self.stitch.optimize {
+            blocks = crate::stitchmore::sew_order(blocks);
+        }
         let name = self.tab().map(|t| t.doc.title.clone()).unwrap_or_else(|| "Bordado".into());
         Design::from_blocks(&name, &blocks)
     }
@@ -356,6 +430,42 @@ impl App {
         for (from, to) in [(egui::pos2(r.left(), c.y), egui::pos2(r.left() + 8.0, c.y)), (egui::pos2(r.right() - 8.0, c.y), egui::pos2(r.right(), c.y)), (egui::pos2(c.x, r.top()), egui::pos2(c.x, r.top() + 8.0)), (egui::pos2(c.x, r.bottom() - 8.0), egui::pos2(c.x, r.bottom()))] {
             painter.line_segment([from, to], Stroke::new(1.0, mark));
         }
+        // The thread's travel: where each run of stitches ends to where the next starts (a jump
+        // inside an object, from one object or colour to the next), up to the needle while
+        // sewing.
+        if self.stitch.show_jumps {
+            let mut left = self.stitch.shown.unwrap_or(usize::MAX);
+            let mut last: Option<Point> = None;
+            let mut count = 0usize;
+            let ink = Color32::from_rgba_unmultiplied(220, 38, 80, 210);
+            'travel: for (_, blocks) in self.stitch_blocks() {
+                for bl in blocks.iter() {
+                    let mut prev: Option<Point> = None;
+                    for (i, (p, jump)) in bl.pts.iter().enumerate() {
+                        let from = if i == 0 { last } else if *jump { prev } else { None };
+                        if let Some(q) = from {
+                            if q.distance(*p) > 0.6 * crate::stitch::MM && count < 4000 {
+                                let (a, b) = (crate::canvas::page_to_screen(tab, view, page, q), crate::canvas::page_to_screen(tab, view, page, *p));
+                                painter.add(egui::Shape::dashed_line(&[a, b], Stroke::new(1.1, ink), 4.0, 3.0));
+                                painter.circle_stroke(a, 2.6, Stroke::new(1.1, ink));
+                                painter.circle_filled(b, 2.2, ink);
+                                count += 1;
+                            }
+                        }
+                        if prev.is_some() && !jump {
+                            if left == 0 {
+                                break 'travel;
+                            }
+                            left -= 1;
+                        }
+                        prev = Some(*p);
+                    }
+                    if let Some(p) = prev {
+                        last = Some(p);
+                    }
+                }
+            }
+        }
         // The needle.
         if let Some(n) = self.stitch.shown {
             let mut left = n;
@@ -417,6 +527,7 @@ impl App {
                 self.stitch_spec_ui(ui, first, &embroidered);
             }
         });
+        fold_section(ui, &pal, "stitch-mono", "Monograma", false, |ui| self.monogram_card(ui));
         if !pictures.is_empty() {
             section(ui, &pal, "Autodigitalizar", None, |ui| {
                 ui.horizontal(|ui| {
@@ -475,6 +586,8 @@ impl App {
                     t.canvas.key = None;
                 }
             }
+            ui.checkbox(&mut self.stitch.optimize, "Orden optimizado").on_hover_text("Menos cambios de hilo y saltos más cortos: cada objeto se adelanta cuando nada de lo que pisa se borda antes, sin cambiar el dibujo");
+            ui.checkbox(&mut self.stitch.show_jumps, "Ver el paso del hilo (saltos)").on_hover_text("Una línea discontinua de donde termina cada tramo de puntadas a donde empieza el siguiente: los saltos y cortes que hará la máquina");
         });
         fold_section(ui, &pal, "stitch-threads", "Hilos", true, |ui| {
             let blocks = self.stitch_blocks();
@@ -557,6 +670,7 @@ impl App {
     fn stitch_spec_ui(&mut self, ui: &mut egui::Ui, first: u64, ids: &[u64]) {
         let pal = self.pal;
         let Some((s0, has_line)) = self.tab().and_then(|t| t.doc.get(first)).and_then(|n| n.stitch.as_ref().map(|s| ((**s).clone(), matches!(&n.kind, Kind::Shape(sd) if sd.stroke.visible())))) else { return };
+        let is_text = self.tab().and_then(|t| t.doc.get(first)).is_some_and(|n| matches!(n.kind, Kind::Text(_)));
         let mut s = s0.clone();
         ui.add_space(2.0);
         // What it is now: its stitch's picture and name.
@@ -570,7 +684,14 @@ impl App {
             ui.label(RichText::new("Puntadas manuales: la aguja pasa por cada nodo del trazado.").size(11.0).color(pal.muted));
         } else {
             let mut k = s.kind;
-            crate::theme::segmented(ui, &pal, &mut k, &[(StitchKind::Fill, StitchKind::Fill.name()), (StitchKind::Satin, StitchKind::Satin.name()), (StitchKind::Run, StitchKind::Run.name())], ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label("Puntada");
+                crate::theme::combo("stitch-kind").width(ui.available_width()).selected_text(k.name()).show_ui(ui, |ui| {
+                    for kind in StitchKind::PICK {
+                        ui.selectable_value(&mut k, kind, kind.name());
+                    }
+                });
+            });
             s.kind = k;
         }
         egui::Grid::new("stitch-spec").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -611,14 +732,87 @@ impl App {
                         mm(ui, "Largo de puntada", &mut s.run_len, 0.5, 8.0, "Cada puntada a lo largo de la línea");
                     }
                 }
+                StitchKind::Motif | StitchKind::MotifRun => {
+                    ui.label("Motivo");
+                    let mut m = s.motif;
+                    crate::theme::combo("stitch-motif").width(140.0).selected_text(m.name()).show_ui(ui, |ui| {
+                        for mo in crate::stitchmore::Motif::ALL {
+                            ui.selectable_value(&mut m, mo, mo.name());
+                        }
+                    });
+                    s.motif = m;
+                    ui.end_row();
+                    mm(ui, "Tamaño", &mut s.motif_size, 2.0, 40.0, "Lo que mide cada motivo");
+                    mm(ui, "Separación", &mut s.motif_gap, 0.0, 20.0, "El espacio entre motivos");
+                    if s.kind == StitchKind::Motif {
+                        ui.label("Ángulo");
+                        crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
+                        ui.end_row();
+                        ui.label("Desplazar filas");
+                        let mut sh = s.motif_shift * 100.0;
+                        if crate::theme::num_field!(ui, &mut sh, 0.0..=100.0, ui.add(egui::DragValue::new(&mut sh).range(0.0..=100.0).speed(1.0).suffix(" %"))).changed() {
+                            s.motif_shift = sh / 100.0;
+                        }
+                        ui.end_row();
+                    }
+                    mm(ui, "Largo de puntada", &mut s.run_len, 0.5, 6.0, "Cada puntada del contorno de los motivos");
+                }
+                StitchKind::Split => {
+                    ui.label("Dibujo");
+                    let mut pt = s.pattern;
+                    crate::theme::combo("stitch-pattern").width(140.0).selected_text(pt.name()).show_ui(ui, |ui| {
+                        for p in crate::stitchmore::SplitPattern::ALL {
+                            ui.selectable_value(&mut pt, p, p.name());
+                        }
+                    });
+                    s.pattern = pt;
+                    ui.end_row();
+                    if s.pattern == crate::stitchmore::SplitPattern::Stamp {
+                        ui.label("Motivo");
+                        let mut m = s.motif;
+                        crate::theme::combo("stitch-stamp").width(140.0).selected_text(m.name()).show_ui(ui, |ui| {
+                            for mo in crate::stitchmore::Motif::ALL {
+                                ui.selectable_value(&mut m, mo, mo.name());
+                            }
+                        });
+                        s.motif = m;
+                        ui.end_row();
+                    }
+                    mm(ui, "Tamaño del dibujo", &mut s.pattern_size, 2.0, 120.0, "Lo que mide cada repetición del dibujo (o el sello)");
+                    ui.label("Ángulo");
+                    crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
+                    ui.end_row();
+                    mm(ui, "Densidad", &mut s.density, 0.15, 3.0, "La distancia entre filas");
+                    if s.pattern == crate::stitchmore::SplitPattern::Stamp {
+                        mm(ui, "Largo de puntada", &mut s.fill_len, 1.0, 8.0, "Cada puntada de una fila del relleno");
+                    }
+                    mm(ui, "Compensación", &mut s.pull, 0.0, 1.5, "La tela tira de las puntadas: se alargan esto");
+                }
+                StitchKind::Applique => {
+                    mm(ui, "Ancho del satén", &mut s.width, 1.0, 10.0, "El borde de satén que cubre el corte de la tela");
+                    mm(ui, "Densidad", &mut s.density, 0.15, 2.0, "La distancia entre puntadas del satén");
+                    mm(ui, "Largo de puntada", &mut s.run_len, 0.5, 6.0, "La línea de colocación y la de sujeción");
+                }
+            }
+            // Text: round an arc, by the angle it sweeps.
+            if is_text {
+                ui.label("Arco").on_hover_text("El ángulo que recorre el texto: 180 es medio círculo sea cual sea la palabra; negativo, hacia abajo (para la parte de abajo de un aro)");
+                crate::theme::num_field!(ui, &mut s.arc, -360.0..=360.0, ui.add(egui::DragValue::new(&mut s.arc).range(-360.0..=360.0).speed(1.0).suffix("°")));
+                ui.end_row();
             }
         });
+        if s.kind == StitchKind::Motif {
+            ui.checkbox(&mut s.solid, "Motivos rellenos (satén)");
+        }
+        if s.kind == StitchKind::Applique {
+            ui.label(RichText::new("La máquina para dos veces: tras la línea de colocación (pon la tela) y tras la de sujeción (recorta lo que sobra).").size(11.0).color(pal.muted));
+        }
         if s.kind == StitchKind::Run {
             let mut r = if s.repeats >= 3 { 3 } else { 1 };
             crate::theme::segmented(ui, &pal, &mut r, &[(1u32, "Sencillo"), (3u32, "Triple")], ui.available_width());
             s.repeats = r;
         }
-        if matches!(s.kind, StitchKind::Fill | StitchKind::Satin) {
+        if matches!(s.kind, StitchKind::Fill | StitchKind::Satin | StitchKind::Split) {
             ui.checkbox(&mut s.underlay, "Refuerzo (puntadas debajo)");
         }
         if s.kind == StitchKind::Fill && has_line {
@@ -630,11 +824,15 @@ impl App {
         if s != s0 {
             let changed = s.clone();
             let ids = ids.to_vec();
+            let arc = (s.arc != s0.arc).then_some(s.arc);
             self.live_edit("Puntadas", |t| {
                 for id in &ids {
                     if let Some(n) = t.doc.get_mut(*id) {
                         if let Some(cur) = &mut n.stitch {
                             apply_changes(cur, &s0, &changed);
+                        }
+                        if let Some(a) = arc {
+                            text_on_arc(n, a);
                         }
                     }
                 }
@@ -644,6 +842,114 @@ impl App {
             let ids = ids.to_vec();
             self.stitch_remove(&ids);
         }
+    }
+
+    /// Monograma: two or three initials with an optional frame, laid out the traditional way
+    /// (the surname large in the centre) or in order; the frame sewn as satin or a fine line.
+    fn monogram_card(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        egui::Grid::new("stitch-mono").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            for (i, name) in ["Nombre", "Apellido", "Segundo nombre"].iter().enumerate() {
+                ui.label(*name);
+                ui.add(egui::TextEdit::singleline(&mut self.stitch.mono[i]).desired_width(48.0).char_limit(1));
+                ui.end_row();
+            }
+            ui.label("Marco");
+            let mut f = self.stitch.mono_frame.min(MONO_FRAMES.len() - 1);
+            crate::theme::combo("stitch-mono-frame").width(ui.available_width().max(120.0)).selected_text(MONO_FRAMES[f]).show_ui(ui, |ui| {
+                for (i, n) in MONO_FRAMES.iter().enumerate() {
+                    ui.selectable_value(&mut f, i, *n);
+                }
+            });
+            self.stitch.mono_frame = f;
+            ui.end_row();
+        });
+        let mut trad = self.stitch.mono_traditional;
+        crate::theme::segmented(ui, &pal, &mut trad, &[(true, "Tradicional"), (false, "En orden")], ui.available_width());
+        self.stitch.mono_traditional = trad;
+        if self.stitch.mono_frame > 0 {
+            let mut satin = self.stitch.mono_satin;
+            crate::theme::segmented(ui, &pal, &mut satin, &[(true, "Marco en satén"), (false, "Línea fina")], ui.available_width());
+            self.stitch.mono_satin = satin;
+        }
+        ui.add(egui::Label::new(RichText::new("Tradicional: el apellido, más grande, en el centro; el nombre a la izquierda y el segundo nombre a la derecha. Con dos iniciales, las dos iguales.").size(11.0).color(pal.muted)).wrap());
+        if crate::dialogs_ui::primary(ui, &pal, "Crear monograma") {
+            self.monogram_create();
+        }
+    }
+
+    /// The monogram as embroidery in the middle of the page: its frame and its letters, in a group.
+    fn monogram_create(&mut self) {
+        let initial = |s: &str| s.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        let (first, last, middle) = (initial(&self.stitch.mono[0]), initial(&self.stitch.mono[1]), initial(&self.stitch.mono[2]));
+        if first.is_empty() && last.is_empty() && middle.is_empty() {
+            let now = self.stitch.now;
+            self.notify("Escribe al menos una inicial para el monograma.", now);
+            return;
+        }
+        let Some(tab) = self.tab() else { return };
+        let page = tab.page;
+        let Some((pw, ph)) = tab.pages().get(page).map(|p| (p.w, p.h)) else { return };
+        let size = (pw.min(ph) * 0.62).min(80.0 * MM).max(20.0 * MM);
+        let c = Point::new(pw / 2.0, ph / 2.0);
+        // The letters: (letter, its height as a share of the frame, its place across).
+        // The letters in order across, each with its height as a share of the frame.
+        let pieces: Vec<(String, f64)> = match (middle.is_empty(), self.stitch.mono_traditional) {
+            (true, _) => vec![(first, 0.4), (last, 0.4)],
+            (false, true) => vec![(first, 0.27), (last, 0.46), (middle, 0.27)],
+            (false, false) => vec![(first, 0.32), (middle, 0.32), (last, 0.32)],
+        };
+        let pieces: Vec<(String, f64)> = pieces.into_iter().filter(|(l, _)| !l.is_empty()).collect();
+        let family = ["Didot", "Bodoni 72", "Baskerville", "Times New Roman", "Georgia"].iter().find(|f| self.fonts.families.contains_key(**f)).map(|f| f.to_string()).unwrap_or_else(|| crate::text::DEFAULT_FAMILY.to_string());
+        let style = if self.fonts.styles(&family).iter().any(|s| s == "Bold") { "Bold" } else { "Regular" }.to_string();
+        let thread = Rgba::hex(0x1E4E8C);
+        let face = self.fonts.face(&family, &style);
+        let measure = |l: &str, fs: f64| face.as_ref().map(|f| f.shape(l).iter().map(|g| g.adv).sum::<f64>() * fs).unwrap_or(fs * 0.7);
+        // Side by side with a small gap, the row no wider than the inside of the frame.
+        let mut sizes: Vec<f64> = pieces.iter().map(|(_, share)| size * share / 0.7).collect();
+        let gap = size * 0.03;
+        let row = |sizes: &[f64]| pieces.iter().zip(sizes).map(|((l, _), fs)| measure(l, *fs)).sum::<f64>() + gap * (pieces.len().saturating_sub(1)) as f64;
+        let room = size * 0.78;
+        let wide = row(&sizes);
+        if wide > room {
+            for fs in &mut sizes {
+                *fs *= room / wide;
+            }
+        }
+        let total = row(&sizes);
+        let mut x = c.x - total / 2.0;
+        let texts: Vec<crate::svgtext::SvgText> = pieces
+            .iter()
+            .zip(&sizes)
+            .map(|((letter, _), fs)| {
+                let w = measure(letter, *fs);
+                let run = crate::svgtext::SvgRun { text: letter.clone(), families: vec![family.clone()], weight: 700, italic: false, size: *fs, color: thread, underline: false, strike: false, tracking: 0.0, family: family.clone(), style: style.clone() };
+                let st = crate::svgtext::SvgText { runs: vec![run], opacity: 1.0, xf: kurbo::Affine::translate((x + w / 2.0, c.y + fs * 0.35)), anchor: 0.5, width: Some(w), layer: None };
+                x += w + gap;
+                st
+            })
+            .collect();
+        let frame = self.stitch.mono_frame;
+        let satin = self.stitch.mono_satin;
+        self.edit("Monograma", |t| {
+            let gid = t.doc.new_id();
+            let mut group = Node::new(gid, "Monograma", Kind::Group);
+            if let Some((geom, w, h)) = mono_frame_geom(frame, size) {
+                let id = t.doc.new_id();
+                let line_w = if satin { 2.5 * MM } else { 0.6 * MM };
+                let mut n = Node::new(id, "Marco", Kind::Shape(ShapeData { geom, fill: Paint::None, stroke: StrokeStyle::solid(thread, line_w), xf: Xf::translate(c.x - w / 2.0, c.y - h / 2.0), frame: false }));
+                n.stitch = Some(Box::new(if satin { StitchSpec { kind: StitchKind::Satin, width: 2.5, density: 0.35, ..StitchSpec::default() } } else { StitchSpec { kind: StitchKind::Run, repeats: 3, run_len: 2.0, ..StitchSpec::default() } }));
+                group.children.push(n);
+            }
+            for st in &texts {
+                let mut n = crate::svgtext::text_node(&mut t.doc, st);
+                n.name = format!("Inicial {}", st.runs[0].text);
+                n.stitch = Some(Box::new(StitchSpec { kind: StitchKind::Fill, angle: 45.0, density: 0.35, fill_len: 2.5, ..StitchSpec::default() }));
+                group.children.push(n);
+            }
+            t.insert(page, group);
+            t.sel = vec![gid];
+        });
     }
 
     /// A Draw page as large as a 100 mm hoop, on linen, with an embroidered badge: a filled
@@ -663,7 +969,7 @@ impl App {
             bleed: 0.0,
             dpi: 300.0,
             unit: Unit::Mm,
-            color: ColorMode::Rgb,
+            color: ColorMode::Cmyk,
             profile: None,
             transparent: false,
         });
@@ -704,6 +1010,77 @@ impl App {
 
     /// PRESSCRAFT_TEST=stitchsample / stitchsim / stitchdesign: Stitch's sample (half sewn, or
     /// seen as objects).
+    /// PRESSCRAFT_TEST=stitchkinds: a 200 mm hoop with each newer kind of stitch: a motif fill,
+    /// a program split, a carving stamp, a motif run, an appliqué, a word on an arc and a
+    /// monogram.
+    pub(crate) fn test_stitch_kinds(&mut self) {
+        self.set_persona(crate::app::Persona::Stitch);
+        let side = 200.0 * MM;
+        let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
+            title: "Puntadas".into(),
+            kind: DocKind::Vector,
+            w: side,
+            h: side,
+            pages: 1,
+            facing: false,
+            margins: 0.0,
+            columns: 1,
+            gutter: 12.0,
+            bleed: 0.0,
+            dpi: 300.0,
+            unit: Unit::Mm,
+            color: ColorMode::Cmyk,
+            profile: None,
+            transparent: false,
+        });
+        if let Some(p) = doc.pages.first_mut() {
+            p.bg = Some(Rgba::hex(0xEFEAE0));
+        }
+        let mut tab = DocTab::new(doc, None);
+        let add = |tab: &mut DocTab, name: &str, geom: Geom, fill: Paint, stroke: StrokeStyle, xf: Xf, spec: StitchSpec| {
+            let id = tab.doc.new_id();
+            let mut n = Node::new(id, name, Kind::Shape(ShapeData { geom, fill, stroke, xf, frame: false }));
+            n.stitch = Some(Box::new(spec));
+            tab.insert(0, n);
+        };
+        let d = 50.0 * MM;
+        add(&mut tab, "Motivos", Geom::Ellipse { w: d, h: d }, Paint::Solid(Rgba::hex(0xE0457B)), StrokeStyle::default(), Xf::translate(10.0 * MM, 10.0 * MM), StitchSpec { kind: StitchKind::Motif, motif: crate::stitchmore::Motif::Heart, motif_size: 6.0, motif_gap: 1.5, angle: 0.0, ..StitchSpec::default() });
+        add(&mut tab, "Dibujo", Geom::Rect { w: 60.0 * MM, h: 45.0 * MM, r: 0.0, rc: None, ck: None }, Paint::Solid(Rgba::hex(0x2E7D6B)), StrokeStyle::default(), Xf::translate(70.0 * MM, 10.0 * MM), StitchSpec { kind: StitchKind::Split, pattern: crate::stitchmore::SplitPattern::Waves, pattern_size: 8.0, angle: 0.0, density: 0.4, ..StitchSpec::default() });
+        add(&mut tab, "Sello", Geom::Rect { w: 55.0 * MM, h: 45.0 * MM, r: 4.0 * MM, rc: None, ck: None }, Paint::Solid(Rgba::hex(0x3F5BA9)), StrokeStyle::default(), Xf::translate(138.0 * MM, 10.0 * MM), StitchSpec { kind: StitchKind::Split, pattern: crate::stitchmore::SplitPattern::Stamp, motif: crate::stitchmore::Motif::Star, pattern_size: 30.0, angle: 0.0, density: 0.4, ..StitchSpec::default() });
+        let mut b = kurbo::BezPath::new();
+        b.move_to((12.0 * MM, 85.0 * MM));
+        b.curve_to((50.0 * MM, 65.0 * MM), (80.0 * MM, 105.0 * MM), (120.0 * MM, 80.0 * MM));
+        add(&mut tab, "Cenefa", Geom::Path(VPath::from_bez(&b)), Paint::None, StrokeStyle::solid(Rgba::hex(0xC0392B), 0.6), Xf::default(), StitchSpec { kind: StitchKind::MotifRun, motif: crate::stitchmore::Motif::Flower, motif_size: 7.0, motif_gap: 3.0, run_len: 2.0, ..StitchSpec::default() });
+        let s = 50.0 * MM;
+        add(&mut tab, "Aplicación", Geom::Polygon { w: s, h: s, sides: 6, star: false, inner: 0.5, round: 0.2, twist: 0.0 }, Paint::Solid(Rgba::hex(0xF2B33D)), StrokeStyle::default(), Xf::translate(140.0 * MM, 65.0 * MM), StitchSpec { kind: StitchKind::Applique, width: 3.0, density: 0.35, ..StitchSpec::default() });
+        // A word round an arc of 150°.
+        let size = 12.0 * MM;
+        let cf = CharFmt { family: crate::text::DEFAULT_FAMILY.into(), style: "Bold".into(), size, color: Rgba::hex(0x1D1D1F), ..CharFmt::default() };
+        let st = crate::svgtext::SvgText { runs: vec![crate::svgtext::SvgRun { text: "BORDADO".into(), families: vec![], weight: 700, italic: false, size, color: Rgba::hex(0x1D1D1F), underline: false, strike: false, tracking: 0.0, family: cf.family.clone(), style: cf.style.clone() }], opacity: 1.0, xf: kurbo::Affine::translate((60.0 * MM, 140.0 * MM)), anchor: 0.5, width: self.fonts.face(&cf.family, "Bold").map(|f| f.shape("BORDADO").iter().map(|g| g.adv).sum::<f64>() * size), layer: None };
+        let mut word = crate::svgtext::text_node(&mut tab.doc, &st);
+        word.stitch = Some(Box::new(StitchSpec { kind: StitchKind::Fill, angle: 0.0, density: 0.32, fill_len: 2.5, arc: 150.0, ..StitchSpec::default() }));
+        text_on_arc(&mut word, 150.0);
+        tab.insert(0, word);
+        tab.need_fit = true;
+        self.docs.push(tab);
+        self.active = self.docs.len() - 1;
+        // A monogram in the bottom right.
+        self.stitch.mono = ["A".into(), "M".into(), "R".into()];
+        self.stitch.mono_frame = 1;
+        self.monogram_create();
+        if let Some(t) = self.tab_mut() {
+            if let Some(&g) = t.sel.first() {
+                if let Some(n) = t.doc.get_mut(g) {
+                    n.transform_by(kurbo::Affine::translate((45.0 * MM, 45.0 * MM)) * kurbo::Affine::scale_about(0.55, kurbo::Point::new(100.0 * MM, 100.0 * MM)));
+                }
+            }
+            t.sel.clear();
+            t.touch();
+            t.canvas.key = None;
+        }
+        self.set_tool(Tool::Move);
+    }
+
     pub(crate) fn test_stitch(&mut self, which: &str) {
         self.set_persona(crate::app::Persona::Stitch);
         let has = self.tab().is_some_and(|t| t.doc.title == "Bordado");
@@ -770,6 +1147,75 @@ fn apply_changes(cur: &mut StitchSpec, old: &StitchSpec, new: &StitchSpec) {
     if old.outline != new.outline {
         cur.outline = new.outline;
     }
+    if old.motif != new.motif {
+        cur.motif = new.motif;
+    }
+    if old.motif_size != new.motif_size {
+        cur.motif_size = new.motif_size;
+    }
+    if old.motif_gap != new.motif_gap {
+        cur.motif_gap = new.motif_gap;
+    }
+    if old.motif_shift != new.motif_shift {
+        cur.motif_shift = new.motif_shift;
+    }
+    if old.solid != new.solid {
+        cur.solid = new.solid;
+    }
+    if old.pattern != new.pattern {
+        cur.pattern = new.pattern;
+    }
+    if old.pattern_size != new.pattern_size {
+        cur.pattern_size = new.pattern_size;
+    }
+    if old.arc != new.arc {
+        cur.arc = new.arc;
+    }
+}
+
+/// Text set round an arc that its letters sweep by `angle` degrees (an arch; negative, a smile
+/// for the bottom of a ring; 0 straight), centred where the text was.
+pub(crate) fn text_on_arc(n: &mut Node, angle: f64) {
+    let Kind::Text(t) = &mut n.kind else { return };
+    if t.kind != TextKind::Artistic {
+        return;
+    }
+    let a = t.xf.a();
+    let width = match &t.opts.path {
+        Some(tp) => tp.path.to_bez().segments().map(|s| kurbo::ParamCurveArclen::arclen(&s, 0.1)).sum::<f64>(),
+        None => t.w,
+    }
+    .max(4.0);
+    let centre = a * kurbo::Point::new(t.w / 2.0, t.h / 2.0);
+    if angle.abs() < 1.0 {
+        // Straight again, as wide as its letters.
+        t.opts.path = None;
+        t.w = width;
+        let shift = centre - a * kurbo::Point::new(t.w / 2.0, t.h / 2.0);
+        t.xf.set(kurbo::Affine::translate(shift) * a);
+        return;
+    }
+    let sweep = angle.to_radians();
+    let r = width / sweep.abs();
+    let (start, turn) = if sweep > 0.0 { (-std::f64::consts::FRAC_PI_2 - sweep / 2.0, sweep) } else { (std::f64::consts::FRAC_PI_2 - sweep / 2.0, sweep) };
+    let arc = kurbo::Arc { center: kurbo::Point::ZERO, radii: kurbo::Vec2::new(r, r), start_angle: start, sweep_angle: turn, x_rotation: 0.0 };
+    let mut path = kurbo::BezPath::new();
+    path.move_to(arc.center + kurbo::Vec2::new(start.cos() * r, start.sin() * r));
+    for el in arc.append_iter(0.05) {
+        path.push(el);
+    }
+    let bb = kurbo::Shape::bounding_box(&path);
+    let local = kurbo::Affine::translate((-bb.x0, -bb.y0)) * path;
+    let mut tp = t.opts.path.clone().unwrap_or_default();
+    tp.path = VPath::from_bez(&local);
+    tp.start = 0.0;
+    tp.end = 1.0;
+    t.opts.path = Some(tp);
+    t.w = bb.width().max(4.0);
+    t.h = bb.height().max(4.0);
+    // Its middle stays where the text's middle was.
+    let shift = centre - a * kurbo::Point::new(t.w / 2.0, t.h / 2.0);
+    t.xf.set(kurbo::Affine::translate(shift) * a);
 }
 
 fn thousands(n: usize) -> String {

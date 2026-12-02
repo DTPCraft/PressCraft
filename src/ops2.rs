@@ -273,7 +273,7 @@ impl App {
     /// Places a picture: into the selected frame (filling it), or on the page.
     pub fn add_picture(&mut self, page: usize, pm: tiny_skia::Pixmap, source: Option<String>, name: &str) {
         let Some(tab) = self.tab() else { return };
-        let frame = tab.first_selected().filter(|n| matches!(&n.kind, Kind::Shape(_))).map(|n| n.id);
+        let frame = tab.first_selected().filter(|n| matches!(&n.kind, Kind::Shape(_) | Kind::Text(_))).map(|n| n.id);
         let dpi = tab.doc.dpi;
         let pg = tab.pages().get(page).cloned();
         let name = name.to_string();
@@ -289,6 +289,7 @@ impl App {
                     if let Some(f) = t.doc.get_mut(fid) {
                         f.children.clear();
                         f.children.push(pic);
+                        // A shape becomes a frame keeping its own fill, stroke and effects.
                         if let Kind::Shape(s) = &mut f.kind {
                             s.frame = true;
                         }
@@ -320,18 +321,23 @@ impl App {
         let path = path.to_path_buf();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if ext == "svg" {
-            match crate::fileio::import_svg(&path) {
-                Ok((nodes, w, h)) => {
+            match crate::fileio::read_svg(&path) {
+                Ok(mut s) => {
+                    let (w, h) = (s.w, s.h);
                     let center = self.tab().and_then(|t| t.pages().get(page).map(|p| Point::new(p.w / 2.0, p.h / 2.0))).unwrap_or(Point::ZERO);
                     let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "SVG".into());
+                    // Its texts come in as editable text, in their own fonts where installed.
+                    crate::svgtext::resolve(&mut s.texts, &self.fonts);
                     self.edit("Colocar SVG", |t| {
                         let id = t.doc.new_id();
                         let mut g = Node::new(id, &name, Kind::Group);
+                        let texts: Vec<Node> = s.texts.iter().map(|x| crate::svgtext::text_node(&mut t.doc, x)).collect();
                         let mut next = t.doc.next_id + 1;
-                        for mut n in nodes {
+                        for mut n in s.nodes {
                             n.reassign_ids(&mut next);
                             g.children.push(n);
                         }
+                        g.children.extend(texts);
                         t.doc.next_id = next;
                         g.transform_by(Affine::translate((center.x - w / 2.0, center.y - h / 2.0)));
                         t.insert(page, g);
@@ -347,21 +353,6 @@ impl App {
                 self.add_picture(page, pm, Some(path.display().to_string()), &name);
             }
             Err(e) => self.notify(format!("No se pudo colocar: {e}"), now),
-        }
-    }
-
-    pub fn print(&mut self, now: f64) {
-        let Some(tab) = self.tab() else { return };
-        let path = std::env::temp_dir().join(format!("{}.pdf", tab.title().replace('/', "-")));
-        let mut st = crate::dialogs::ExportState::new(tab);
-        st.kind = crate::menus::ExportKind::Pdf;
-        st.dpi = 200.0;
-        match crate::fileio::export(tab, &self.fonts, &st, &path) {
-            Ok(_) => {
-                let _ = std::process::Command::new("open").arg(&path).status();
-                self.notify(&crate::keys::os("El PDF se abrió en Vista Previa: imprímelo desde allí con ⌘P."), now);
-            }
-            Err(e) => self.notify(format!("No se pudo preparar la impresión: {e}"), now),
         }
     }
 
@@ -472,7 +463,9 @@ impl App {
             if repeats {
                 rep.extend([MItem::Sep, a("Expandir", A::ExpandRepeat), a("Quitar", A::Repeat(None))]);
             }
+            rep.extend([MItem::Sep, a("Opciones de la matriz…", A::ShowSection(1))]);
             items.push(sub("Matriz de repetición", rep));
+            items.push(a("Duplicación avanzada…", A::ShowSection(0)));
             // Shapes and text become outlines to edit node by node (one command for both).
             if shapes >= 1 || has_text {
                 items.push(a("Crear contornos", A::CreateOutlines));
@@ -500,7 +493,10 @@ impl App {
             }
             if shapes >= 2 {
                 use crate::booleans::BoolOp as B;
-                items.push(sub("Geometría", vec![a("Añadir", A::Boolean(B::Add)), a("Sustraer", A::Boolean(B::Subtract)), a("Formar intersección", A::Boolean(B::Intersect)), a("Excluir superposición", A::Boolean(B::Xor)), a("Dividir", A::Boolean(B::Divide))]));
+                items.push(sub("Geometría", vec![a("Añadir", A::Boolean(B::Add)), a("Sustraer", A::Boolean(B::Subtract)), a("Intersección", A::Boolean(B::Intersect)), a("Excluir", A::Boolean(B::Xor)), a("Dividir", A::Boolean(B::Divide))]));
+            }
+            if shapes >= 1 {
+                items.push(sub("Trazados", vec![a("Combinar", A::CompoundPath), a("Descombinar", A::ReleaseCompound), MItem::Sep, a("Cerrar trazado", A::ClosePath), a("Invertir dirección", A::ReversePath)]));
             }
             // A clipping mask: the shape on top cuts what's under it (Crear), or lets it go
             // (Liberar).
@@ -519,8 +515,12 @@ impl App {
                     MItem::Act { label: "Liberar".into(), act: A::ReleaseClip, key: Some("Alt+Cmd+7".into()), checked: None, enabled: can_release },
                 ],
             ));
+            // Any shape or text holds a picture (the shape keeps its look; the text shows it in
+            // its letters).
             if has_frame || shapes == 1 {
-                items.push(a("Colocar imagen en el marco…", A::Place));
+                items.push(a("Usar como marco de imagen…", A::Place));
+            } else if has_text && self.tab().is_some_and(|t| t.sel.len() == 1) {
+                items.push(a("Usar el texto como marco de imagen…", A::Place));
             }
             if has_frame {
                 items.push(sub("Encaje", vec![a("Llenar marco proporcionalmente", A::FitContent(Fit::FillProportional)), a("Encajar contenido proporcionalmente", A::FitContent(Fit::FitProportional)), a("Centrar contenido", A::FitContent(Fit::Center))]));
@@ -533,6 +533,46 @@ impl App {
         } else {
             items.extend([a("Pegar", A::Paste), a("Colocar…", A::Place), a("Seleccionar todo", A::SelectAll), MItem::Sep, a("Encajar página en la ventana", A::FitPage), a("Añadir página", A::AddPage)]);
         }
+        // What was right-clicked: a locked object can be unlocked; hidden objects shown again.
+        if let Some((page, pt)) = self.menu_at {
+            let (locked, any_hidden, any_locked) = match self.tab() {
+                Some(t) => {
+                    let tol = 4.0 / t.zoom;
+                    let mut locked = None;
+                    let (mut hidden, mut lk) = (false, false);
+                    if let Some(pg) = t.pages().get(page) {
+                        for l in &pg.layers {
+                            l.walk(&mut |c| {
+                                if !c.visible {
+                                    hidden = true;
+                                }
+                                if c.locked && !c.is_group() {
+                                    lk = true;
+                                    if c.visible && crate::tools::node_hit(c, pt, tol) {
+                                        locked = Some((c.id, c.name.clone()));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    (locked, hidden, lk)
+                }
+                None => (None, false, false),
+            };
+            if locked.is_some() || any_hidden || any_locked {
+                items.push(MItem::Sep);
+            }
+            if let Some((id, name)) = locked {
+                items.push(a(&format!("Desbloquear «{name}»"), A::UnlockNode(id)));
+            }
+            if any_locked {
+                items.push(a("Desbloquear todo", A::UnlockAll));
+            }
+            if any_hidden {
+                items.push(a("Mostrar objetos ocultos", A::ShowAll));
+            }
+        }
+        self.gate_items(&mut items);
         let mut chosen = None;
         crate::menus::draw_menu_items(ui, &items, &mut chosen);
         if let Some(act) = chosen {

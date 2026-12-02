@@ -27,15 +27,30 @@ pub enum StitchKind {
     Run,
     /// The needle goes exactly through the path's nodes (stitches read from a file).
     Manual,
+    /// Motifs from the library in rows across the shape (motif fill).
+    Motif,
+    /// A motif repeated along the lines, turning with them (motif run).
+    MotifRun,
+    /// Program split: satin-like rows whose needle points draw a pattern in the thread's sheen
+    /// (or a tatami fill with one drawing pressed into it: the carving stamp).
+    Split,
+    /// Appliqué: placement line, fabric, tack-down, trim, satin over the edge.
+    Applique,
 }
 
 impl StitchKind {
+    /// The kinds a person picks (Manual comes from files).
+    pub const PICK: [StitchKind; 7] = [StitchKind::Fill, StitchKind::Satin, StitchKind::Run, StitchKind::Motif, StitchKind::MotifRun, StitchKind::Split, StitchKind::Applique];
     pub fn name(self) -> &'static str {
         match self {
             StitchKind::Fill => "Relleno",
             StitchKind::Satin => "Satén",
             StitchKind::Run => "Corrido",
             StitchKind::Manual => "Manual",
+            StitchKind::Motif => "Relleno de motivos",
+            StitchKind::MotifRun => "Corrido de motivos",
+            StitchKind::Split => "Relleno con dibujo",
+            StitchKind::Applique => "Aplicación",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -44,6 +59,10 @@ impl StitchKind {
             StitchKind::Satin => "stitch-satin",
             StitchKind::Run => "stitch-run",
             StitchKind::Manual => "stitch-manual",
+            StitchKind::Motif => "stitch-motif",
+            StitchKind::MotifRun => "stitch-motifrun",
+            StitchKind::Split => "stitch-split",
+            StitchKind::Applique => "stitch-applique",
         }
     }
 }
@@ -73,11 +92,45 @@ pub struct StitchSpec {
     pub lock: bool,
     /// Its line too (running stitch, or satin when it's wide), after its fill.
     pub outline: bool,
+    /// Motif fill and motif run: the motif, its size and the space between motifs (mm), every
+    /// other row's shift (0..1 of a cell) and whether closed motifs are sewn solid.
+    pub motif: crate::stitchmore::Motif,
+    pub motif_size: f64,
+    pub motif_gap: f64,
+    pub motif_shift: f64,
+    pub solid: bool,
+    /// Program split: the pattern (or the stamp) and its size (mm).
+    pub pattern: crate::stitchmore::SplitPattern,
+    pub pattern_size: f64,
+    /// Text: the angle its letters sweep round an arc (degrees; 180 a half circle whatever the
+    /// word, negative arching down for the bottom of a ring; 0 straight).
+    pub arc: f64,
 }
 
 impl Default for StitchSpec {
     fn default() -> Self {
-        StitchSpec { kind: StitchKind::Fill, color: None, run_len: 2.5, repeats: 1, density: 0.4, width: 3.0, pull: 0.2, angle: 45.0, fill_len: 3.5, underlay: true, lock: true, outline: false }
+        StitchSpec {
+            kind: StitchKind::Fill,
+            color: None,
+            run_len: 2.5,
+            repeats: 1,
+            density: 0.4,
+            width: 3.0,
+            pull: 0.2,
+            angle: 45.0,
+            fill_len: 3.5,
+            underlay: true,
+            lock: true,
+            outline: false,
+            motif: crate::stitchmore::Motif::Heart,
+            motif_size: 6.0,
+            motif_gap: 1.5,
+            motif_shift: 0.5,
+            solid: false,
+            pattern: crate::stitchmore::SplitPattern::Bricks,
+            pattern_size: 6.0,
+            arc: 0.0,
+        }
     }
 }
 
@@ -114,6 +167,8 @@ pub fn auto_spec(n: &Node) -> Option<StitchSpec> {
 pub struct Block {
     pub color: Rgba,
     pub pts: Vec<(Point, bool)>,
+    /// The machine stops before it (appliqué: to lay or trim the fabric), even in the same thread.
+    pub stop: bool,
 }
 
 impl Block {
@@ -189,6 +244,26 @@ fn run_line(pts: &[Point], len: f64) -> Vec<Point> {
         *p = last;
     }
     out
+}
+
+/// Running stitch along a polyline (for the other kinds of stitch).
+pub fn run_points(pts: &[Point], len: f64) -> Vec<Point> {
+    run_line(pts, len.max(0.3 * MM))
+}
+
+/// A polygon pushed in (negative) or out by `d`.
+pub fn offset_poly(pts: &[Point], d: f64) -> Vec<Point> {
+    offset(pts, d)
+}
+
+/// A satin column `width` wide along a polyline, stitches `density` apart.
+pub fn satin_points(pts: &[Point], width: f64, density: f64) -> Vec<Point> {
+    satin_line(pts, |_| width, density.max(0.15 * MM), 0.0)
+}
+
+/// Rows across the polygons `spacing` apart, sewn end to end (a satin-like fill, no splits).
+pub fn fill_rows(polys: &[Vec<Point>], angle: f64, spacing: f64, pull: f64, from: Option<Point>) -> Vec<Point> {
+    fill_polys_with(polys, angle, spacing, pull, from, &|a, b, _y| vec![a, b]).into_iter().map(|p| p.0).collect()
 }
 
 fn tripled(pts: Vec<Point>, repeats: u32) -> Vec<Point> {
@@ -283,6 +358,25 @@ fn offset(pts: &[Point], d: f64) -> Vec<Point> {
 /// Tatami fill of the polygons (even-odd), rows `spacing` apart at `angle` (radians), stitches
 /// `len` long staggered row by row; each section of rows sewn in turn (a jump between them).
 fn fill_polys(polys: &[Vec<Point>], angle: f64, spacing: f64, len: f64, pull: f64, from: Option<Point>) -> Vec<(Point, bool)> {
+    let stagger = [0.0, 1.0 / 3.0, 2.0 / 3.0];
+    fill_polys_with(polys, angle, spacing, pull, from, &|a, b, y| {
+        let off = stagger[((y / spacing).round() as i64).rem_euclid(3) as usize] * len;
+        let mut xs = vec![a];
+        let mut x = ((a - off) / len).floor() * len + off;
+        while x < b - len * 0.3 {
+            if x > a + len * 0.3 {
+                xs.push(x);
+            }
+            x += len;
+        }
+        xs.push(b);
+        xs
+    })
+}
+
+/// The same, each span's needle points (left to right, its ends included) from `points` (its
+/// ends and the row's y, in the rows' frame).
+pub fn fill_polys_with(polys: &[Vec<Point>], angle: f64, spacing: f64, pull: f64, from: Option<Point>, points: &dyn Fn(f64, f64, f64) -> Vec<f64>) -> Vec<(Point, bool)> {
     let rp: Vec<Vec<Point>> = polys.iter().map(|p| p.iter().map(|q| rot(*q, -angle)).collect()).collect();
     let (mut y0, mut y1) = (f64::MAX, f64::MIN);
     for p in &rp {
@@ -353,7 +447,6 @@ fn fill_polys(polys: &[Vec<Point>], angle: f64, spacing: f64, len: f64, pull: f6
     // Sewn nearest first.
     let mut out: Vec<(Point, bool)> = vec![];
     let mut at = from.map(|p| rot(p, -angle));
-    let stagger = [0.0, 1.0 / 3.0, 2.0 / 3.0];
     while !done.is_empty() {
         let k = match at {
             Some(p) => (0..done.len()).min_by(|&i, &j| {
@@ -367,16 +460,7 @@ fn fill_polys(polys: &[Vec<Point>], angle: f64, spacing: f64, len: f64, pull: f6
         let mut first = true;
         for (ri, (y, a, b)) in s.rows.iter().enumerate() {
             let ltr = ri % 2 == 0;
-            let off = stagger[((*y / spacing).round() as i64).rem_euclid(3) as usize] * len;
-            let mut xs = vec![*a];
-            let mut x = ((a - off) / len).floor() * len + off;
-            while x < *b - len * 0.3 {
-                if x > a + len * 0.3 {
-                    xs.push(x);
-                }
-                x += len;
-            }
-            xs.push(*b);
+            let mut xs = points(*a, *b, *y);
             if !ltr {
                 xs.reverse();
             }
@@ -454,6 +538,19 @@ pub fn node_blocks(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text:
     };
     let color = spec.color.unwrap_or(own_color);
     let subs = flat_subpaths(&path, 0.15);
+    // Turning the object turns its stitches' direction with it.
+    let turn = match &n.kind {
+        Kind::Shape(s) => {
+            let c = s.xf.a().as_coeffs();
+            c[1].atan2(c[0])
+        }
+        Kind::Text(t) => {
+            let c = t.xf.a().as_coeffs();
+            c[1].atan2(c[0])
+        }
+        _ => 0.0,
+    };
+    let closed_polys = || -> Vec<Vec<Point>> { subs.iter().filter(|(s, closed)| *closed && s.len() > 3).map(|(s, _)| s[..s.len() - 1].to_vec()).collect() };
     let mut pts: Vec<(Point, bool)> = vec![];
     match spec.kind {
         StitchKind::Manual => {
@@ -499,9 +596,9 @@ pub fn node_blocks(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text:
             }
         }
         StitchKind::Fill => {
-            let polys: Vec<Vec<Point>> = subs.iter().filter(|(s, closed)| *closed && s.len() > 3).map(|(s, _)| s[..s.len() - 1].to_vec()).collect();
+            let polys = closed_polys();
             if !polys.is_empty() {
-                let a = spec.angle.to_radians();
+                let a = spec.angle.to_radians() + turn;
                 if spec.underlay {
                     // Round the inside of the edge (a hole's edge pushed out of the hole), then
                     // sparse rows across the top ones.
@@ -528,6 +625,67 @@ pub fn node_blocks(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text:
                 }
             }
         }
+        StitchKind::Motif => {
+            let polys = closed_polys();
+            if !polys.is_empty() {
+                let m = crate::stitchmore::motif_fill(&polys, spec.motif, spec.motif_size.max(1.0) * MM, spec.motif_gap * MM, spec.motif_shift, spec.angle.to_radians() + turn, spec.run_len.max(0.5) * MM, spec.solid, spec.density * MM);
+                pts.extend(m);
+            }
+        }
+        StitchKind::MotifRun => {
+            for (sub, _) in &subs {
+                let line = crate::stitchmore::motif_run(sub, spec.motif, spec.motif_size.max(1.0) * MM, spec.motif_gap * MM, spec.run_len.max(0.5) * MM);
+                for (j, p) in line.iter().enumerate() {
+                    pts.push((*p, j == 0 && !pts.is_empty()));
+                }
+            }
+        }
+        StitchKind::Split => {
+            let polys = closed_polys();
+            if !polys.is_empty() {
+                let a = spec.angle.to_radians() + turn;
+                // The shape and the pattern in the rows' frame.
+                let rp: Vec<Point> = polys.iter().flatten().map(|q| rot(*q, -a)).collect();
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for q in &rp {
+                    x0 = x0.min(q.x);
+                    y0 = y0.min(q.y);
+                    x1 = x1.max(q.x);
+                    y1 = y1.max(q.y);
+                }
+                let area = Rect::new(x0, y0, x1, y1);
+                let stamp = spec.pattern == crate::stitchmore::SplitPattern::Stamp;
+                let size = spec.pattern_size.max(1.0) * MM;
+                let segs = crate::stitchmore::pattern_segments(spec.pattern, spec.motif, if stamp { size.max(area.width().min(area.height()) * 0.6) } else { size }, area, 0.0);
+                let spacing = spec.density.max(0.15) * MM;
+                let len = spec.fill_len.max(1.0) * MM;
+                let stagger = [0.0, 1.0 / 3.0, 2.0 / 3.0];
+                if spec.underlay {
+                    let inner: Vec<Vec<Point>> = polys.iter().map(|p| offset(p, -0.6 * MM)).collect();
+                    pts.extend(fill_polys(&inner, a + std::f64::consts::FRAC_PI_2, 2.0 * MM, 3.0 * MM, 0.0, None));
+                }
+                let from = pts.last().map(|p| p.0);
+                let top = fill_polys_with(&polys, a, spacing, spec.pull * MM, from, &|xa, xb, y| {
+                    let regular = stamp.then(|| (len, stagger[((y / spacing).round() as i64).rem_euclid(3) as usize] * len));
+                    crate::stitchmore::split_points(&segs, xa, xb, y, 0.5 * MM, 7.0 * MM, regular)
+                });
+                let start = pts.is_empty();
+                for (j, (p, jump)) in top.into_iter().enumerate() {
+                    pts.push((p, jump && !(start && j == 0)));
+                }
+            }
+        }
+        StitchKind::Applique => {
+            let parts = crate::stitchmore::applique(&subs, spec.width.max(1.0) * MM, spec.density.max(0.15) * MM, spec.run_len.max(0.5) * MM);
+            let mut stop = false;
+            for part in parts {
+                if !part.is_empty() {
+                    blocks.push(Block { color, pts: part, stop });
+                }
+                stop = true;
+            }
+            return blocks;
+        }
     }
     if let Some(first) = pts.first_mut() {
         first.1 = false;
@@ -541,7 +699,7 @@ pub fn node_blocks(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text:
         pts = locked;
     }
     if !pts.is_empty() {
-        blocks.push(Block { color, pts });
+        blocks.push(Block { color, pts, stop: false });
     }
     // Its line too: satin when it's wide, else running stitch.
     if spec.outline && spec.kind == StitchKind::Fill {
@@ -554,7 +712,7 @@ pub fn node_blocks(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text:
                 }
             }
             if !op.is_empty() {
-                blocks.push(Block { color: lc, pts: op });
+                blocks.push(Block { color: lc, pts: op, stop: false });
             }
         }
     }
@@ -602,22 +760,35 @@ pub fn cached_blocks(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::tex
     Arc::new(node_blocks(n, doc, layouts))
 }
 
-/// Every embroidered object of a page, in sewing order (bottom to top), with its stitches.
+/// Every embroidered object of a page, in sewing order (bottom to top), with its stitches; each
+/// copy of an advanced repeat (Matriz de repetición) is sewn too.
 pub fn page_blocks(page: &Page, doc: &Document, layouts: &HashMap<u64, crate::text::StoryLayout>) -> Vec<(u64, Arc<Vec<Block>>)> {
     let mut out = vec![];
-    fn walk(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text::StoryLayout>, out: &mut Vec<(u64, Arc<Vec<Block>>)>) {
+    fn walk(n: &Node, doc: &Document, layouts: &HashMap<u64, crate::text::StoryLayout>, xfs: &[Affine], out: &mut Vec<(u64, Arc<Vec<Block>>)>) {
         if !n.visible {
             return;
         }
+        let mine: Vec<Affine> = match n.repeat_instances() {
+            Some(copies) => xfs.iter().flat_map(|x| copies.iter().filter(|(_, op)| *op > 0.001).map(move |(t, _)| *x * *t)).collect(),
+            None => xfs.to_vec(),
+        };
         if n.stitch.is_some() {
-            out.push((n.id, cached_blocks(n, doc, layouts)));
+            let b = cached_blocks(n, doc, layouts);
+            for x in &mine {
+                if *x == Affine::IDENTITY {
+                    out.push((n.id, b.clone()));
+                } else {
+                    let moved: Vec<Block> = b.iter().map(|blk| Block { color: blk.color, stop: blk.stop, pts: blk.pts.iter().map(|(p, j)| (*x * *p, *j)).collect() }).collect();
+                    out.push((n.id, Arc::new(moved)));
+                }
+            }
         }
         for c in &n.children {
-            walk(c, doc, layouts, out);
+            walk(c, doc, layouts, &mine, out);
         }
     }
     for l in &page.layers {
-        walk(l, doc, layouts, &mut out);
+        walk(l, doc, layouts, &[Affine::IDENTITY], &mut out);
     }
     out
 }
@@ -635,7 +806,105 @@ fn mix(c: Rgba, to: f32, k: f32) -> tiny_skia::Color {
 pub fn draw_node(ctx: &crate::render::Ctx, n: &Node, target: &mut tiny_skia::Pixmap, xf: Affine, clip: Option<&tiny_skia::Mask>) {
     let blocks = cached_blocks(n, ctx.doc, ctx.layouts);
     let limit = SIM.lock().ok().and_then(|s| s.as_ref().map(|(lim, starts)| lim.saturating_sub(starts.get(&n.id).copied().unwrap_or(0))));
-    draw_blocks(&blocks, target, xf, clip, limit);
+    // While sewing (the simulation) or dragging: plain thread, quick to draw every frame.
+    if limit.is_some() || ctx.draft {
+        draw_blocks_fast(&blocks, target, xf, clip, limit);
+        return;
+    }
+    // Otherwise the thread as it looks, drawn once per object and zoom step and kept as a
+    // picture: redrawing the Lienzo (scrolling, other objects changing) only places it again.
+    let c = xf.as_coeffs();
+    let upright = c[1].abs() < 1e-9 && c[2].abs() < 1e-9 && c[0] > 0.0 && c[3] > 0.0 && (c[0] - c[3]).abs() < 1e-6 * c[0].abs().max(1.0);
+    let key = node_key(n, ctx.doc, ctx.layouts);
+    match (upright, key) {
+        (true, Some(key)) => {
+            if let Some(sp) = sprite(key, &blocks, c[0]) {
+                let (pm, origin, k) = (&sp.0, sp.1, sp.2);
+                let to = xf * Affine::translate(origin.to_vec2()) * Affine::scale(1.0 / k);
+                let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+                target.draw_pixmap(0, 0, pm.as_ref(), &paint, crate::render::skia_xf(to), clip);
+            } else {
+                draw_blocks(&blocks, target, xf, clip, None);
+            }
+        }
+        _ => draw_blocks(&blocks, target, xf, clip, None),
+    }
+}
+
+/// Embroidery drawn once as pictures, by object (its stitches' key) and zoom step (a quarter of
+/// an octave): the picture, where its corner is (page units) and its pixels per unit.
+#[allow(clippy::type_complexity)]
+static SPRITES: Mutex<Option<HashMap<(u64, i32), Arc<(tiny_skia::Pixmap, Point, f64)>>>> = Mutex::new(None);
+
+/// The picture of these stitches at about `scale` device pixels per unit (made the first time).
+fn sprite(key: u64, blocks: &[Block], scale: f64) -> Option<Arc<(tiny_skia::Pixmap, Point, f64)>> {
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let step = (scale.log2() * 4.0).round() as i32;
+    if let Some(s) = SPRITES.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(&(key, step)).cloned())) {
+        return Some(s);
+    }
+    let k = 2f64.powf(step as f64 / 4.0);
+    let mut b: Option<Rect> = None;
+    for bl in blocks {
+        for (p, _) in &bl.pts {
+            let r = Rect::from_points(*p, *p);
+            b = Some(b.map(|x| x.union(r)).unwrap_or(r));
+        }
+    }
+    // Room for the thread's width and its shadow.
+    let b = b?.inflate(1.2 * MM, 1.2 * MM);
+    let (w, h) = ((b.width() * k).ceil(), (b.height() * k).ceil());
+    if w < 1.0 || h < 1.0 || w * h > 24.0e6 {
+        return None;
+    }
+    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32)?;
+    draw_blocks(blocks, &mut pm, Affine::scale(k) * Affine::translate(-b.origin().to_vec2()), None, None);
+    let s = Arc::new((pm, b.origin(), k));
+    if let Ok(mut m) = SPRITES.lock() {
+        let map = m.get_or_insert_with(HashMap::new);
+        // Kept within reason: the oldest go when there are many.
+        let bytes: usize = map.values().map(|v| v.0.data().len()).sum();
+        if map.len() > 48 || bytes > 600 << 20 {
+            map.clear();
+        }
+        map.insert((key, step), s.clone());
+    }
+    Some(s)
+}
+
+/// Thread drawn plainly (its colour with a thin dark edge): the simulation's and a drag's look.
+pub fn draw_blocks_fast(blocks: &[Block], target: &mut tiny_skia::Pixmap, xf: Affine, clip: Option<&tiny_skia::Mask>, limit: Option<usize>) {
+    let scale = xf.determinant().abs().sqrt().max(1e-9);
+    let thread = (0.38 * MM).max(0.7 / scale);
+    let mut left = limit.unwrap_or(usize::MAX);
+    let t = crate::render::skia_xf(xf);
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    for b in blocks {
+        if left == 0 {
+            break;
+        }
+        let mut pb = tiny_skia::PathBuilder::new();
+        let mut prev: Option<Point> = None;
+        for (p, jump) in &b.pts {
+            if left == 0 {
+                break;
+            }
+            if let (Some(q), false) = (prev, *jump) {
+                pb.move_to(q.x as f32, q.y as f32);
+                pb.line_to(p.x as f32, p.y as f32);
+                left -= 1;
+            }
+            prev = Some(*p);
+        }
+        let Some(path) = pb.finish() else { continue };
+        let round = tiny_skia::Stroke { width: thread as f32, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+        paint.set_color(mix(b.color, 0.0, 0.28));
+        target.stroke_path(&path, &paint, &round, t, clip);
+        paint.set_color(mix(b.color, 1.0, 0.08));
+        target.stroke_path(&path, &paint, &tiny_skia::Stroke { width: (thread * 0.62) as f32, ..round }, t, clip);
+    }
 }
 
 pub fn draw_blocks(blocks: &[Block], target: &mut tiny_skia::Pixmap, xf: Affine, clip: Option<&tiny_skia::Mask>, limit: Option<usize>) {
@@ -796,7 +1065,8 @@ impl Design {
             if b.pts.is_empty() {
                 continue;
             }
-            if color != Some(b.color) {
+            // Another thread, or a stop in the same one (appliqué: the fabric is laid or trimmed).
+            if color != Some(b.color) || (b.stop && last.is_some()) {
                 if let (Some(l), Some(_)) = (last, color) {
                     out.push((l.0, l.1, Cmd::Trim));
                     out.push((l.0, l.1, Cmd::Color));

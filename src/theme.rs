@@ -408,22 +408,45 @@ pub fn note_overflow(what: &str, over: f32) {
 /// shade lighter than the panel, its title (and, when given, an on/off switch) at the top.
 /// Returns what `add` returns, or None when the switch is off (the content is then hidden).
 pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let key = ui.id().with(("section-open", title));
+    let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(true);
+    let reveal_key = egui::Id::new("section-reveal");
+    let reveal = ui.data(|d| d.get_temp::<String>(reveal_key)).is_some_and(|t| t == title);
+    if reveal {
+        open = true;
+        ui.data_mut(|d| {
+            d.insert_temp(key, true);
+            d.remove::<String>(reveal_key);
+        });
+    }
     ui.add_space(3.0);
     section_frame(pal)
         .show(ui, |ui| {
+            if reveal {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
             ui.set_width(ui.available_width());
             let right = ui.max_rect().right();
+            // The title row: the name, the switch (when it has one) and, at the far right, the
+            // chevron that folds the section away until it's clicked again.
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
+            chevron(ui.painter(), Pos2::new(r.right() - 6.0, r.center().y), 8.0, if open { Dir::Down } else { Dir::Right }, if resp.hovered() { pal.ink } else { pal.muted });
             let mut on = true;
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(title).font(semibold(12.0)).color(pal.ink));
-                if let Some(sw) = switch {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        toggle(ui, pal, sw);
-                    });
-                    on = *sw;
-                }
-            });
-            if on {
+            let mut on_switch = false;
+            if let Some(sw) = switch {
+                let sr = Rect::from_center_size(Pos2::new(r.right() - 34.0, r.center().y), Vec2::new(28.0, 16.0));
+                let sresp = toggle_in(ui, pal, sr, sw);
+                on_switch = sresp.hovered() || sresp.clicked();
+                on = *sw;
+            }
+            if resp.clicked() && !on_switch {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(key, open));
+            }
+            let resp = resp.on_hover_text(if open { "Plegar" } else { "Desplegar" });
+            let _ = resp;
+            if on && open {
                 ui.add_space(3.0);
                 let out = add(ui);
                 note_overflow(title, ui.min_rect().right() - right);
@@ -474,7 +497,18 @@ pub fn fold_section<R>(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_op
 
 /// A small on/off switch (macOS's).
 pub fn toggle(ui: &mut Ui, pal: &Pal, on: &mut bool) -> Response {
-    let (r, mut resp) = ui.allocate_exact_size(Vec2::new(28.0, 16.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 16.0), Sense::click());
+    toggle_paint(ui, pal, r, resp, on)
+}
+
+/// The switch drawn in a given place (over a row that answers clicks of its own: a section's
+/// title row, which has one switch at most).
+pub fn toggle_in(ui: &mut Ui, pal: &Pal, r: Rect, on: &mut bool) -> Response {
+    let resp = ui.interact(r, ui.id().with("section-switch"), Sense::click());
+    toggle_paint(ui, pal, r, resp, on)
+}
+
+fn toggle_paint(ui: &mut Ui, pal: &Pal, r: Rect, mut resp: Response, on: &mut bool) -> Response {
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -507,24 +541,13 @@ pub fn fold_header(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_open: 
     if resp.hovered() {
         ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);
     }
-    chevron(ui.painter(), Pos2::new(r.left() + 9.0, r.center().y), 8.0, if open { Dir::Down } else { Dir::Right }, pal.muted);
-    ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
+    ui.painter().text(Pos2::new(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
+    chevron(ui.painter(), Pos2::new(r.right() - 7.0, r.center().y), 8.0, if open { Dir::Down } else { Dir::Right }, if resp.hovered() { pal.ink } else { pal.muted });
     if resp.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(key, open));
     }
     open
-}
-
-/// A compact labelled number field ("W 210 mm").
-pub fn num(ui: &mut Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, suffix: &str, decimals: usize) -> Response {
-    ui.horizontal(|ui| {
-        if !label.is_empty() {
-            ui.add_sized(Vec2::new(14.0, 20.0), egui::Label::new(egui::RichText::new(label).size(12.0)));
-        }
-        ui.add(egui::DragValue::new(v).speed(speed).range(range).suffix(suffix).max_decimals(decimals).min_decimals(0))
-    })
-    .inner
 }
 
 /// A labelled slider with its value field (brushes, adjustments, effects).
@@ -666,11 +689,6 @@ pub fn checker(p: &egui::Painter, r: Rect, cell: f32) {
 pub fn to_c32(c: crate::model::Rgba) -> Color32 {
     let [r, g, b, a] = c.to_u8();
     Color32::from_rgba_unmultiplied(r, g, b, a)
-}
-
-pub fn from_c32(c: Color32) -> crate::model::Rgba {
-    let [r, g, b, a] = c.to_srgba_unmultiplied();
-    crate::model::Rgba::from_u8([r, g, b, a])
 }
 
 /// A colour chip (swatch); `none` draws the red slash of "no colour".

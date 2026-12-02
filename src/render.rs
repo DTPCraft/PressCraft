@@ -546,12 +546,15 @@ fn render_node_once(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: 
     target.draw_pixmap(x0, y0, layer.as_ref(), &paint, Transform::identity(), clip);
 }
 
-/// Draws with a blend mode of its own (an object's fill or stroke alone): `draw` paints into a
-/// layer over `area` (device pixels; it gets the shift to prepend to its transform and the clip
-/// to use), which is then blended onto the target. Normal draws straight onto the target.
-fn blended(target: &mut Pixmap, blend: crate::model::Blend, area: Rect, clip: Option<&Mask>, draw: impl FnOnce(&mut Pixmap, Affine, Option<&Mask>)) {
-    if blend == crate::model::Blend::Normal {
+/// Draws something on its own layer and lays it on the target with an opacity and a blend mode
+/// (straight onto the target when it has neither).
+fn mixed(target: &mut Pixmap, mix: crate::model::Mix, area: Rect, clip: Option<&Mask>, draw: impl FnOnce(&mut Pixmap, Affine, Option<&Mask>)) {
+    let blend = mix.blend;
+    if mix.plain() {
         draw(target, Affine::IDENTITY, clip);
+        return;
+    }
+    if mix.opacity <= 0.001 {
         return;
     }
     let area = area.intersect(Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64));
@@ -579,7 +582,7 @@ fn blended(target: &mut Pixmap, blend: crate::model::Blend, area: Rect, clip: Op
     if let Some(c) = &cut {
         layer.apply_mask(c);
     }
-    target.draw_pixmap(x0, y0, layer.as_ref(), &PixmapPaint { blend_mode: blend.skia(), ..Default::default() }, Transform::identity(), None);
+    target.draw_pixmap(x0, y0, layer.as_ref(), &PixmapPaint { blend_mode: blend.skia(), opacity: mix.opacity.clamp(0.0, 1.0), ..Default::default() }, Transform::identity(), None);
 }
 
 /// Coverage of a layer mask over a target of the given size.
@@ -607,10 +610,10 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             let a = xf * s.xf.a();
             let t = skia_xf(a);
             if let Some(e) = n.vfx.extrude.as_ref().filter(|e| !e.front) {
-                crate::vfx::draw_extrusion(target, &local, Some(&s.stroke), e, a, clip);
+                crate::vfx::draw_extrusion_with(target, &local, Some(&s.stroke), s.fill.main_color(), e, a, clip);
             }
             if let Geom::Table(tb) = &s.geom {
-                crate::tables::draw(ctx, target, tb, a, clip);
+                crate::tables::draw(ctx, target, &tb.shown(), a, clip);
                 return;
             }
             // A chart (Chart): its background and border (the object's fill and stroke), then
@@ -638,7 +641,7 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
             // Its fill and its stroke each blend their own way when they say so.
             let dev = a.transform_rect_bbox(crate::strokes::stroke_bounds(&local, &s.stroke).union(bbox)).inflate(2.0, 2.0);
-            blended(target, n.fill_blend, dev, clip, |pm, off, c| crate::paints::fill_path(pm, &path, &local, &s.fill, bbox, off * a, c));
+            mixed(target, crate::model::Mix { opacity: n.fill_opacity, blend: n.fill_blend }, dev, clip, |pm, off, c| crate::paints::fill_path(pm, &path, &local, &s.fill, bbox, off * a, c));
             if !n.children.is_empty() {
                 // Content placed in the frame, clipped to its shape.
                 let mut sub = Pixmap::new(target.width(), target.height()).unwrap();
@@ -652,12 +655,15 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
             if s.stroke.visible() {
                 let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
-                blended(target, n.stroke_blend, dev, clip, |pm, off, c| crate::strokes::draw(pm, &local, &s.stroke, bbox, off * a, c, closed));
+                mixed(target, crate::model::Mix { opacity: n.stroke_opacity, blend: n.stroke_blend }, dev, clip, |pm, off, c| crate::strokes::draw(pm, &local, &s.stroke, bbox, off * a, c, closed));
             }
-            draw_appearance(target, &n.appearance, &local, bbox, a, clip);
-            // An extrusion in front of the object covers it.
+            draw_appearance_mixed(target, n, &local, bbox, a, clip);
+            // An extrusion in front of the object covers it; a bevel goes round its face.
             if let Some(e) = n.vfx.extrude.as_ref().filter(|e| e.front) {
-                crate::vfx::draw_extrusion(target, &local, Some(&s.stroke), e, a, clip);
+                crate::vfx::draw_extrusion_with(target, &local, Some(&s.stroke), s.fill.main_color(), e, a, clip);
+            }
+            if let Some(e) = n.vfx.extrude.as_ref() {
+                crate::vfx::draw_bevel(target, &local, s.fill.main_color(), e, a, clip);
             }
         }
         Kind::Text(tdata) => {
@@ -692,6 +698,22 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             };
             if let Some(fl) = fl {
                 draw_glyphs(target, fl, fx, clip);
+                // A picture placed in the text: seen through its letters.
+                if !n.children.is_empty() {
+                    let letters = glyph_outline(fl);
+                    if let Some(lp) = to_skia_path(&letters) {
+                        if let Some(mut sub) = Pixmap::new(target.width(), target.height()) {
+                            for c in &n.children {
+                                render_node(ctx, c, &mut sub, xf, None);
+                            }
+                            if let Some(mut m) = Mask::new(target.width(), target.height()) {
+                                m.fill_path(&lp, FillRule::Winding, true, t);
+                                sub.apply_mask(&m);
+                                target.draw_pixmap(0, 0, sub.as_ref(), &PixmapPaint::default(), Transform::identity(), clip);
+                            }
+                        }
+                    }
+                }
                 // More fills and strokes go on the letters themselves.
                 if !n.appearance.is_empty() {
                     let letters = glyph_outline(fl);
@@ -808,6 +830,29 @@ pub fn glyph_outline(fl: &crate::text::FrameLayout) -> kurbo::BezPath {
         out.extend(b);
     }
     out
+}
+
+/// An object's other fills and strokes, each with its own opacity and blend mode.
+fn draw_appearance_mixed(target: &mut Pixmap, n: &Node, local: &kurbo::BezPath, bbox: Rect, a: Affine, clip: Option<&Mask>) {
+    if n.appearance_mix.iter().all(|m| m.plain()) {
+        draw_appearance(target, &n.appearance, local, bbox, a, clip);
+        return;
+    }
+    let Some(path) = to_skia_path(local) else { return };
+    let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
+    for (k, l) in n.appearance.iter().enumerate() {
+        let mix = n.mix_of(k);
+        let reach = match l {
+            crate::model::Appearance::Stroke(s) => crate::strokes::stroke_bounds(local, s).union(bbox),
+            _ => bbox,
+        };
+        let dev = a.transform_rect_bbox(reach).inflate(2.0, 2.0);
+        match l {
+            crate::model::Appearance::Fill(p) => mixed(target, mix, dev, clip, |pm, off, c| crate::paints::fill_path(pm, &path, local, p, bbox, off * a, c)),
+            crate::model::Appearance::Stroke(s) if s.visible() => mixed(target, mix, dev, clip, |pm, off, c| crate::strokes::draw(pm, local, s, bbox, off * a, c, closed)),
+            _ => {}
+        }
+    }
 }
 
 /// An object's other fills and strokes (Affinity's Appearance), in order, over its own.

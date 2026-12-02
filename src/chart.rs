@@ -646,6 +646,9 @@ pub struct Chart {
     /// A colour scheme of the document over the palette.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<Rgba>,
+    /// Its pieces' own looks (a title larger, a legend moved, the axis numbers hidden...).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<(Part, PartLook)>,
     #[serde(skip)]
     pub built: Option<Arc<Built>>,
 }
@@ -713,6 +716,7 @@ impl Default for Chart {
             outliers: true,
             bubble_scale: 1.0,
             colors: vec![],
+            looks: vec![],
             built: None,
         }
     }
@@ -904,6 +908,31 @@ impl Chart {
         true
     }
     /// The series and category drawn under `p` (chart units).
+    /// A piece's own look (the chart's when it has none).
+    pub fn look(&self, p: Part) -> PartLook {
+        self.looks.iter().find(|(q, _)| *q == p).map(|(_, l)| *l).unwrap_or_default()
+    }
+    pub fn set_look(&mut self, p: Part, l: PartLook) {
+        self.looks.retain(|(q, _)| *q != p);
+        if !l.is_plain() {
+            self.looks.push((p, l));
+        }
+    }
+    /// The text piece under a point (chart units): the smallest there, with its legend entry.
+    pub fn pick_part(&self, p: Point) -> Option<(Part, Option<usize>)> {
+        let b = self.built.as_ref()?;
+        b.regions.iter().filter(|r| r.rect.inflate(2.0, 2.0).contains(p)).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).map(|r| (r.part, r.index))
+    }
+    /// What a legend entry stands for: a series, or a category (slices, tiles, varied bars).
+    pub fn legend_target(&self, i: usize) -> Option<(Option<usize>, Option<usize>)> {
+        match self.kind {
+            ChartKind::Pie | ChartKind::Donut | ChartKind::Treemap => Some((Some(0), Some(i))),
+            ChartKind::Funnel if self.vary => Some((Some(0), Some(i))),
+            ChartKind::Column | ChartKind::Bar if self.vary && self.series.len() == 1 => Some((Some(0), Some(i))),
+            ChartKind::Waterfall | ChartKind::Histogram | ChartKind::BoxPlot | ChartKind::Stock | ChartKind::Funnel => None,
+            _ => (i < self.series.len()).then_some((Some(i), None)),
+        }
+    }
     pub fn pick(&self, p: Point) -> Option<(usize, usize)> {
         let b = self.built.as_ref()?;
         b.marks.iter().rev().find(|m| m.path.bounding_box().inflate(2.0, 2.0).contains(p) && (m.path.contains(p) || m.path.bounding_box().width() < 8.0 || m.path.bounding_box().height() < 8.0)).map(|m| (m.series, m.point))
@@ -970,44 +999,6 @@ impl Chart {
         if at < self.series.len() {
             self.series.remove(at);
         }
-    }
-    pub fn move_series(&mut self, at: usize, delta: i32) -> bool {
-        let to = at as i32 + delta;
-        if at >= self.series.len() || to < 0 || to as usize >= self.series.len() {
-            return false;
-        }
-        self.series.swap(at, to as usize);
-        true
-    }
-    pub fn move_row(&mut self, at: usize, delta: i32) -> bool {
-        let n = self.rows();
-        let to = at as i32 + delta;
-        if at >= n || to < 0 || to as usize >= n {
-            return false;
-        }
-        let to = to as usize;
-        while self.categories.len() < n {
-            self.categories.push(String::new());
-        }
-        self.categories.swap(at, to);
-        for s in &mut self.series {
-            while s.values.len() < n {
-                s.values.push(None);
-            }
-            s.values.swap(at, to);
-            if s.sizes.len() > at.max(to) {
-                s.sizes.swap(at, to);
-            }
-        }
-        for v in [&mut self.pulled, &mut self.totals] {
-            if v.len() > at.max(to) {
-                v.swap(at, to);
-            }
-        }
-        if self.point_colors.len() > at.max(to) {
-            self.point_colors.swap(at, to);
-        }
-        true
     }
     /// Rows become series and series rows (Numbers' «Trazar filas como series»).
     pub fn transpose(&mut self) {
@@ -1105,7 +1096,7 @@ impl Chart {
 
     /// The chart as pieces to draw (chart units, 0..w × 0..h).
     pub fn build(&self, fonts: &FontDb) -> Built {
-        let mut b = B { c: self, f: Faces::new(fonts, &self.font), prims: vec![], marks: vec![], symbols: vec![], pal: self.palette_colors() };
+        let mut b = B { c: self, f: Faces::new(fonts, &self.font), prims: vec![], marks: vec![], symbols: vec![], pal: self.palette_colors(), regions: vec![] };
         let (w, h) = (self.w.max(20.0), self.h.max(20.0));
         let pad = (self.size * 1.1).clamp(4.0, 28.0);
         let mut area = Rect::new(pad, pad, (w - pad).max(pad + 10.0), (h - pad).max(pad + 10.0));
@@ -1127,7 +1118,7 @@ impl Chart {
             }
         }
         let content = prims_bounds(&b.prims).unwrap_or(Rect::new(0.0, 0.0, w, h));
-        Built { key: self.content_key(), prims: b.prims, marks: b.marks, symbols: b.symbols, plot: area, content }
+        Built { key: self.content_key(), prims: b.prims, marks: b.marks, symbols: b.symbols, plot: area, content, regions: b.regions }
     }
 }
 
@@ -1174,6 +1165,67 @@ pub struct Built {
     pub plot: Rect,
     /// The box of everything it shows (its object's box when it has no background).
     pub content: Rect,
+    /// Where each of its texts went (to pick them on the Lienzo).
+    pub regions: Vec<Region>,
+}
+
+/// A piece of a chart the person can pick on the Lienzo and change on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Part {
+    Title,
+    Subtitle,
+    Legend,
+    XLabels,
+    YLabels,
+    XTitle,
+    YTitle,
+    Values,
+}
+
+impl Part {
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Title => "Título",
+            Part::Subtitle => "Subtítulo",
+            Part::Legend => "Leyenda",
+            Part::XLabels => "Etiquetas de las categorías",
+            Part::YLabels => "Números del eje",
+            Part::XTitle => "Título del eje de categorías",
+            Part::YTitle => "Título del eje de valores",
+            Part::Values => "Etiquetas de datos",
+        }
+    }
+    /// Pieces that go where they're dragged (the others keep to their axes and values).
+    pub fn movable(self) -> bool {
+        matches!(self, Part::Title | Part::Subtitle | Part::Legend | Part::XTitle | Part::YTitle)
+    }
+}
+
+/// A piece's own look over the chart's: its type size, colour and weight, whether it shows, and
+/// how far it was moved (chart units).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PartLook {
+    pub size: Option<f64>,
+    pub color: Option<Rgba>,
+    pub bold: Option<bool>,
+    pub hidden: bool,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl PartLook {
+    pub fn is_plain(&self) -> bool {
+        *self == PartLook::default()
+    }
+}
+
+/// Where a piece of the chart is: what it is, its box, and which legend entry it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub part: Part,
+    pub rect: Rect,
+    pub index: Option<usize>,
 }
 
 /// The box of chart pieces: shapes, lines (with their width) and texts (their letters' height,
@@ -1661,6 +1713,7 @@ struct B<'a> {
     marks: Vec<Mark>,
     symbols: Vec<(BezPath, u64, bool)>,
     pal: [Rgba; 8],
+    regions: Vec<Region>,
 }
 
 struct Entry {
@@ -1815,6 +1868,24 @@ impl B<'_> {
         self.prims.push(Prim::Text(TextPrim { text: s.to_string(), at, size, color, bold, align, angle, width }));
         width
     }
+    /// A text that is a piece of the chart: in that piece's own look (size, colour, weight,
+    /// moved, or hidden), its place kept to pick it.
+    #[allow(clippy::too_many_arguments)]
+    fn ptext(&mut self, part: Part, s: &str, at: Point, size: f64, color: Rgba, bold: bool, align: f64, angle: f64) -> f64 {
+        let lk = self.c.look(part);
+        if lk.hidden || s.trim().is_empty() {
+            return 0.0;
+        }
+        let size = lk.size.unwrap_or(size).clamp(2.0, 400.0);
+        let bold = lk.bold.unwrap_or(bold);
+        let at = at + Vec2::new(lk.dx, lk.dy);
+        let w = self.text(s, at, size, lk.color.unwrap_or(color), bold, align, angle);
+        let x0 = -align * w;
+        let r = Rect::new(x0, -size * 0.85, x0 + w, size * 0.3);
+        let rect = (Affine::translate(at.to_vec2()) * Affine::rotate(angle)).transform_rect_bbox(r);
+        self.regions.push(Region { part, rect, index: None });
+        w
+    }
     /// `s` cut with «…» to fit `max` points.
     fn fit_text(&self, s: &str, size: f64, max: f64) -> String {
         if self.tw(s, size, false) <= max {
@@ -1891,17 +1962,18 @@ impl B<'_> {
 
     fn titles(&mut self, area: &mut Rect, pad: f64) {
         let c = self.c;
-        if c.show_title && !c.title.trim().is_empty() {
-            let size = c.size * 1.45;
+        let (lt, ls) = (c.look(Part::Title), c.look(Part::Subtitle));
+        if c.show_title && !lt.hidden && !c.title.trim().is_empty() {
+            let size = lt.size.unwrap_or(c.size * 1.45).clamp(2.0, 400.0);
             let t = self.fit_text(c.title.trim(), size, area.width());
-            self.text(&t, Point::new(area.center().x, area.y0 + size * 0.92), size, c.ink, true, 0.5, 0.0);
+            self.ptext(Part::Title, &t, Point::new(area.center().x, area.y0 + size * 0.92), size, c.ink, true, 0.5, 0.0);
             area.y0 += size * 1.32;
         }
-        if !c.subtitle.trim().is_empty() {
-            let size = c.size;
+        if !ls.hidden && !c.subtitle.trim().is_empty() {
+            let size = ls.size.unwrap_or(c.size).clamp(2.0, 400.0);
             let m = self.muted();
             let t = self.fit_text(c.subtitle.trim(), size, area.width());
-            self.text(&t, Point::new(area.center().x, area.y0 + size * 0.95), size, m, false, 0.5, 0.0);
+            self.ptext(Part::Subtitle, &t, Point::new(area.center().x, area.y0 + size * 0.95), size, m, false, 0.5, 0.0);
             area.y0 += size * 1.45;
         }
         if area.y0 > pad + 0.5 {
@@ -1961,15 +2033,17 @@ impl B<'_> {
     }
     fn legend(&mut self, area: &mut Rect, entries: &[Entry]) {
         let c = self.c;
-        if c.legend == LegendPos::None || entries.is_empty() {
+        let lk = c.look(Part::Legend);
+        if c.legend == LegendPos::None || entries.is_empty() || lk.hidden {
             return;
         }
-        let size = c.size * 0.95;
+        let size = lk.size.unwrap_or(c.size * 0.95).clamp(2.0, 400.0);
+        let bold = lk.bold.unwrap_or(false);
         let sw = size * 0.85;
         let gap = size * 0.45;
         let item_gap = size * 1.3;
         let row_h = size * 1.55;
-        let widths: Vec<f64> = entries.iter().map(|e| (if e.line { sw * 1.9 } else { sw }) + gap + self.tw(&e.name, size, false)).collect();
+        let widths: Vec<f64> = entries.iter().map(|e| (if e.line { sw * 1.9 } else { sw }) + gap + self.tw(&e.name, size, bold)).collect();
         match c.legend {
             LegendPos::Top | LegendPos::Bottom => {
                 let maxw = area.width();
@@ -1999,7 +2073,7 @@ impl B<'_> {
                     let mut x = area.center().x - rw.min(maxw) / 2.0;
                     let cy = y0 + r as f64 * row_h + row_h / 2.0;
                     for i in row {
-                        self.legend_item(&entries[*i], x, cy, size, sw, gap);
+                        self.legend_item(&entries[*i], *i, x, cy, size, sw, gap);
                         x += widths[*i] + item_gap;
                     }
                 }
@@ -2017,7 +2091,7 @@ impl B<'_> {
                 let left = c.legend == LegendPos::Left;
                 let x = if left { area.x0 } else { area.x1 - colw };
                 for (i, e) in entries.iter().take(fit).enumerate() {
-                    self.legend_item(e, x, y0 + i as f64 * row_h + row_h / 2.0, size, sw, gap);
+                    self.legend_item(e, i, x, y0 + i as f64 * row_h + row_h / 2.0, size, sw, gap);
                 }
                 if left {
                     area.x0 += colw + size;
@@ -2028,8 +2102,12 @@ impl B<'_> {
             LegendPos::None => {}
         }
     }
-    fn legend_item(&mut self, e: &Entry, x: f64, cy: f64, size: f64, sw: f64, gap: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn legend_item(&mut self, e: &Entry, i: usize, x: f64, cy: f64, size: f64, sw: f64, gap: f64) {
         let c = self.c;
+        // Moved by hand as a whole, in its own colour and weight.
+        let lk = c.look(Part::Legend);
+        let (x, cy) = (x + lk.dx, cy + lk.dy);
         let tx = if e.line {
             if !(c.kind == ChartKind::Scatter && !c.join) {
                 self.seg(Point::new(x, cy), Point::new(x + sw * 1.9, cy), e.color, c.line_w.clamp(1.0, 3.0));
@@ -2045,7 +2123,8 @@ impl B<'_> {
             self.fill(kurbo::RoundedRect::from_rect(r, sw * 0.22).to_path(0.1), e.color);
             x + sw + gap
         };
-        self.text(&e.name, Point::new(tx, base(cy, size)), size, c.ink, false, 0.0, 0.0);
+        let w = self.text(&e.name, Point::new(tx, base(cy, size)), size, lk.color.unwrap_or(c.ink), lk.bold.unwrap_or(false), 0.0, 0.0);
+        self.regions.push(Region { part: Part::Legend, rect: Rect::new(x - 2.0, cy - size * 0.75, tx + w + 2.0, cy + size * 0.75), index: Some(i) });
     }
 
     // -- What a chart on axes shows
@@ -2766,7 +2845,7 @@ impl B<'_> {
                 let wmax = lines.iter().map(|l| self.tw(l, size, false)).fold(0.0, f64::max);
                 let x = (q.x - wmax).max(plot.x0 + 2.0);
                 for (k, l) in lines.iter().enumerate() {
-                    self.text(l, Point::new(x, q.y - size * 0.8 - (lines.len() - 1 - k) as f64 * size * 1.25), size, col, false, 0.0, 0.0);
+                    self.ptext(Part::Values, l, Point::new(x, q.y - size * 0.8 - (lines.len() - 1 - k) as f64 * size * 1.25), size, col, false, 0.0, 0.0);
                 }
             }
         }
@@ -2868,23 +2947,23 @@ impl B<'_> {
             for (v, s) in &t1 {
                 let p = vpos(&s1, *v);
                 if horizontal {
-                    self.text(s, Point::new(p, plot.y1 + 5.0 + lab * 0.95), lab, muted, false, 0.5, 0.0);
+                    self.ptext(Part::YLabels, s, Point::new(p, plot.y1 + 5.0 + lab * 0.95), lab, muted, false, 0.5, 0.0);
                 } else {
-                    self.text(s, Point::new(plot.x0 - 6.0, base(p, lab)), lab, muted, false, 1.0, 0.0);
+                    self.ptext(Part::YLabels, s, Point::new(plot.x0 - 6.0, base(p, lab)), lab, muted, false, 1.0, 0.0);
                 }
             }
         }
         if let Some(sc) = &s2 {
             if c.y2.show {
                 for (v, s) in &t2 {
-                    self.text(s, Point::new(plot.x1 + 6.0, base(vpos(sc, *v), lab)), lab, muted, false, 0.0, 0.0);
+                    self.ptext(Part::YLabels, s, Point::new(plot.x1 + 6.0, base(vpos(sc, *v), lab)), lab, muted, false, 0.0, 0.0);
                 }
             }
         }
         if c.x.show {
             if xy {
                 for (v, s) in &tx {
-                    self.text(s, Point::new(xpos(*v), plot.y1 + 5.0 + lab * 0.95), lab, muted, false, 0.5, 0.0);
+                    self.ptext(Part::XLabels, s, Point::new(xpos(*v), plot.y1 + 5.0 + lab * 0.95), lab, muted, false, 0.5, 0.0);
                 }
             } else {
                 for (i, l) in plan.labels.iter().enumerate() {
@@ -2895,13 +2974,13 @@ impl B<'_> {
                     let mid = (a + b) / 2.0;
                     if horizontal {
                         let t = self.fit_text(l, lab, cap);
-                        self.text(&t, Point::new(plot.x0 - 7.0, base(mid, lab)), lab, muted, false, 1.0, 0.0);
+                        self.ptext(Part::XLabels, &t, Point::new(plot.x0 - 7.0, base(mid, lab)), lab, muted, false, 1.0, 0.0);
                     } else if angle == 0.0 {
-                        self.text(l, Point::new(mid, plot.y1 + 5.0 + lab * 0.95), lab, muted, false, 0.5, 0.0);
+                        self.ptext(Part::XLabels, l, Point::new(mid, plot.y1 + 5.0 + lab * 0.95), lab, muted, false, 0.5, 0.0);
                     } else {
                         let t = self.fit_text(l, lab, cap);
                         let ar = (angle as f64).to_radians();
-                        self.text(&t, Point::new(mid + lab * 0.35 * ar.sin(), plot.y1 + 5.0 + lab * 0.35 * ar.cos()), lab, muted, false, 1.0, -ar);
+                        self.ptext(Part::XLabels, &t, Point::new(mid + lab * 0.35 * ar.sin(), plot.y1 + 5.0 + lab * 0.35 * ar.cos()), lab, muted, false, 1.0, -ar);
                     }
                 }
             }
@@ -2910,20 +2989,20 @@ impl B<'_> {
         let tsize = c.size * 0.95;
         if !c.x.title.is_empty() {
             if horizontal {
-                self.text(&c.x.title, Point::new(area.x0 + tsize * 0.75 + tsize * 0.35, plot.center().y), tsize, muted, false, 0.5, -FRAC_PI_2);
+                self.ptext(Part::XTitle, &c.x.title, Point::new(area.x0 + tsize * 0.75 + tsize * 0.35, plot.center().y), tsize, muted, false, 0.5, -FRAC_PI_2);
             } else {
-                self.text(&c.x.title, Point::new(plot.center().x, area.y1 - tsize * 0.3), tsize, muted, false, 0.5, 0.0);
+                self.ptext(Part::XTitle, &c.x.title, Point::new(plot.center().x, area.y1 - tsize * 0.3), tsize, muted, false, 0.5, 0.0);
             }
         }
         if !c.y.title.is_empty() {
             if horizontal {
-                self.text(&c.y.title, Point::new(plot.center().x, area.y1 - tsize * 0.3), tsize, muted, false, 0.5, 0.0);
+                self.ptext(Part::YTitle, &c.y.title, Point::new(plot.center().x, area.y1 - tsize * 0.3), tsize, muted, false, 0.5, 0.0);
             } else {
-                self.text(&c.y.title, Point::new(area.x0 + tsize * 0.75 + tsize * 0.35, plot.center().y), tsize, muted, false, 0.5, -FRAC_PI_2);
+                self.ptext(Part::YTitle, &c.y.title, Point::new(area.x0 + tsize * 0.75 + tsize * 0.35, plot.center().y), tsize, muted, false, 0.5, -FRAC_PI_2);
             }
         }
         if s2.is_some() && !c.y2.title.is_empty() {
-            self.text(&c.y2.title, Point::new(area.x1 - tsize * 0.75 - tsize * 0.35, plot.center().y), tsize, muted, false, 0.5, FRAC_PI_2);
+            self.ptext(Part::YTitle, &c.y2.title, Point::new(area.x1 - tsize * 0.75 - tsize * 0.35, plot.center().y), tsize, muted, false, 0.5, FRAC_PI_2);
         }
         // Data labels.
         if labels_on {
@@ -2957,7 +3036,7 @@ impl B<'_> {
                         (LabelPos::InsideBase, false) => (r.x1 - 4.0, 1.0),
                         _ => (r.center().x, 0.5),
                     };
-                    self.text(&t, Point::new(x, base(r.center().y, lab)), lab, col, false, align, 0.0);
+                    self.ptext(Part::Values, &t, Point::new(x, base(r.center().y, lab)), lab, col, false, align, 0.0);
                 } else {
                     let y = match (pos, *outward) {
                         (LabelPos::Outside, true) => r.y0 - 4.0,
@@ -2968,7 +3047,7 @@ impl B<'_> {
                         (LabelPos::InsideBase, false) => r.y0 + lab + 3.0,
                         _ => base(r.center().y, lab),
                     };
-                    self.text(&t, Point::new(r.center().x, y), lab, col, false, 0.5, 0.0);
+                    self.ptext(Part::Values, &t, Point::new(r.center().x, y), lab, col, false, 0.5, 0.0);
                 }
             }
             for (s, i, p, v, share, col) in point_labels {
@@ -2984,7 +3063,7 @@ impl B<'_> {
                     _ => (Point::new(p.x, p.y - r - 4.0), 0.5),
                 };
                 let colr = if c.label_pos == LabelPos::Center && c.kind == ChartKind::Bubble { ink_on(col) } else { c.ink };
-                self.text(&t, at, lab, colr, false, align, 0.0);
+                self.ptext(Part::Values, &t, at, lab, colr, false, align, 0.0);
             }
         }
     }
@@ -3116,7 +3195,7 @@ impl B<'_> {
                     let lh = lab * 1.2;
                     let y0 = p.y - (lines.len() as f64 - 1.0) * lh / 2.0;
                     for (m, l) in lines.iter().enumerate() {
-                        self.text(l, Point::new(p.x, base(y0 + m as f64 * lh, lab)), lab, ink_on(col), false, 0.5, 0.0);
+                        self.ptext(Part::Values, l, Point::new(p.x, base(y0 + m as f64 * lh, lab)), lab, ink_on(col), false, 0.5, 0.0);
                     }
                 }
             }
@@ -3157,15 +3236,15 @@ impl B<'_> {
                 }
                 let y0 = y - (lines.len() as f64 - 1.0) * lh / 2.0;
                 for (k, l) in lines.iter().enumerate() {
-                    self.text(l, Point::new(x_text, base(y0 + k as f64 * lh, lab)), lab, c.ink, false, if right { 0.0 } else { 1.0 }, 0.0);
+                    self.ptext(Part::Values, l, Point::new(x_text, base(y0 + k as f64 * lh, lab)), lab, c.ink, false, if right { 0.0 } else { 1.0 }, 0.0);
                 }
             }
         }
         if donut && c.hole_total && rings.len() == 1 && inner > lab * 3.0 {
             let t = self.fmt(total0);
             let size = (inner * 0.42).min(c.size * 2.4);
-            self.text(&t, Point::new(center.x, center.y + size * 0.3), size, c.ink, true, 0.5, 0.0);
-            self.text("Total", Point::new(center.x, center.y + size * 0.3 + lab * 1.3), lab, muted, false, 0.5, 0.0);
+            self.ptext(Part::Values, &t, Point::new(center.x, center.y + size * 0.3), size, c.ink, true, 0.5, 0.0);
+            self.ptext(Part::Values, "Total", Point::new(center.x, center.y + size * 0.3 + lab * 1.3), lab, muted, false, 0.5, 0.0);
         }
     }
 
@@ -3216,7 +3295,7 @@ impl B<'_> {
             for t in sc.ticks() {
                 let p = ctr + unit(ang(0)) * (sc.frac(t) * r);
                 let s = c.number.format(t, sc.decimals());
-                self.text(&s, Point::new(p.x + 4.0, base(p.y, lab * 0.85)), lab * 0.85, muted, false, 0.0, 0.0);
+                self.ptext(Part::YLabels, &s, Point::new(p.x + 4.0, base(p.y, lab * 0.85)), lab * 0.85, muted, false, 0.0, 0.0);
             }
         }
         if c.x.show {
@@ -3232,7 +3311,7 @@ impl B<'_> {
                 };
                 let y = p.y + a.sin() * lab * 0.5;
                 let t = self.fit_text(&c.category(i), lab, widest + 2.0);
-                self.text(&t, Point::new(p.x, base(y, lab)), lab, c.ink, false, align, 0.0);
+                self.ptext(Part::XLabels, &t, Point::new(p.x, base(y, lab)), lab, c.ink, false, align, 0.0);
             }
         }
         for s in 0..c.series.len() {
@@ -3251,7 +3330,7 @@ impl B<'_> {
                 if c.show_values || c.show_category || c.show_series {
                     if let Some(v) = c.value(s, i) {
                         let t = self.label_text(s, i, v, None);
-                        self.text(&t, Point::new(p.x, p.y - 5.0), lab * 0.9, c.ink, false, 0.5, 0.0);
+                        self.ptext(Part::Values, &t, Point::new(p.x, p.y - 5.0), lab * 0.9, c.ink, false, 0.5, 0.0);
                     }
                 }
             }
@@ -3287,15 +3366,15 @@ impl B<'_> {
             if !t.is_empty() {
                 let tw = self.tw(&t, lab, false);
                 if tw + 8.0 <= r.width() {
-                    self.text(&t, Point::new(r.center().x, base(r.center().y, lab)), lab, ink_on(col), false, 0.5, 0.0);
+                    self.ptext(Part::Values, &t, Point::new(r.center().x, base(r.center().y, lab)), lab, ink_on(col), false, 0.5, 0.0);
                 } else {
-                    self.text(&t, Point::new(r.x1 + 5.0, base(r.center().y, lab)), lab, c.ink, false, 0.0, 0.0);
+                    self.ptext(Part::Values, &t, Point::new(r.x1 + 5.0, base(r.center().y, lab)), lab, c.ink, false, 0.0, 0.0);
                 }
             }
             if c.x.show {
                 let t = self.fit_text(&c.category(i), lab, catw);
                 let m = self.muted();
-                self.text(&t, Point::new(plot.x0 - 8.0, base(r.center().y, lab)), lab, m, false, 1.0, 0.0);
+                self.ptext(Part::XLabels, &t, Point::new(plot.x0 - 8.0, base(r.center().y, lab)), lab, m, false, 1.0, 0.0);
             }
         }
     }
@@ -3318,7 +3397,7 @@ impl B<'_> {
             if rr.width() > lab * 3.0 && rr.height() > lab * 1.6 {
                 let ink = ink_on(col);
                 let name = self.fit_text(&c.category(i), lab, rr.width() - 10.0);
-                self.text(&name, Point::new(rr.x0 + 5.0, rr.y0 + 4.0 + lab), lab, ink, true, 0.0, 0.0);
+                self.ptext(Part::XLabels, &name, Point::new(rr.x0 + 5.0, rr.y0 + 4.0 + lab), lab, ink, true, 0.0, 0.0);
                 if rr.height() > lab * 3.0 {
                     let v = c.value(0, i).unwrap_or(0.0);
                     let mut parts = vec![];
@@ -3329,7 +3408,7 @@ impl B<'_> {
                         parts.push(self.pct(v / total * 100.0));
                     }
                     let t = self.fit_text(&parts.join(" · "), lab, rr.width() - 10.0);
-                    self.text(&t, Point::new(rr.x0 + 5.0, rr.y0 + 4.0 + lab * 2.25), lab, with_alpha(ink, 0.85), false, 0.0, 0.0);
+                    self.ptext(Part::Values, &t, Point::new(rr.x0 + 5.0, rr.y0 + 4.0 + lab * 2.25), lab, with_alpha(ink, 0.85), false, 0.0, 0.0);
                 }
             }
         }

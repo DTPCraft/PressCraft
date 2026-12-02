@@ -404,7 +404,7 @@ pub enum LookPick {
 }
 
 /// What a fill is, in words (Uniforme, Lineal...).
-fn paint_name(p: &Paint) -> &'static str {
+pub(crate) fn paint_name(p: &Paint) -> &'static str {
     FILL_KINDS[fill_kind(p)]
 }
 
@@ -997,6 +997,15 @@ impl App {
                 }
             });
             ui.end_row();
+            // How high the drawing swings across the line.
+            if st.pattern != LinePattern::None {
+                ui.label("Altura");
+                let mut hp = if st.pattern_height > 0.0 { st.pattern_height * 100.0 } else { 100.0 };
+                if crate::theme::num_field!(ui, &mut hp, 10.0..=500.0, ui.add(egui::DragValue::new(&mut hp).range(10.0..=500.0).speed(1.0).max_decimals(0).suffix(" %"))).on_hover_text("Lo alto que suben y bajan las ondas, el zigzag, la sierra, los diamantes o las barras").changed() {
+                    st.pattern_height = (hp / 100.0).clamp(0.1, 5.0);
+                }
+                ui.end_row();
+            }
             // How far apart the dashes, dots or pattern repeats are.
             if st.dash.len() >= 2 || st.pattern != LinePattern::None {
                 ui.label("Espaciado");
@@ -1103,9 +1112,12 @@ impl App {
                 st.lines.remove(i);
             }
             ui.add_enabled_ui(st.lines.len() < StrokeStyle::MAX_LINES, |ui| {
-                if ui.button("+ Añadir línea").on_hover_text("Hasta tres líneas más junto a la del trazo").clicked() {
+                if ui.button("+ Añadir línea").on_hover_text("Hasta tres líneas más, hacia dentro del objeto (sin pinceles, grosor variable ni plumilla)").clicked() {
                     let c = st.paint.main_color().unwrap_or(Rgba::hex(0x1D1D1F));
                     st.lines.push(StrokeLine { color: c, width: st.width.max(0.5), dash: vec![], gap: 2.0 });
+                    st.nib = None;
+                    st.widths = vec![];
+                    st.profile = None;
                 }
             });
             if !st.lines.is_empty() {
@@ -1143,136 +1155,149 @@ impl App {
         // Arrowheads and node markers (with their editor), the rough edge and the motifs.
         let ask = self.stroke_more(ui, &mut st, &lib);
         ui.add_space(4.0);
-        let mut cal = st.nib.is_some();
-        ui.horizontal(|ui| {
-            if crate::theme::icon_button(ui, &pal, "feather", 22.0, cal, "Trazo de caligrafía: el grosor cambia con la dirección, como una plumilla").clicked() {
-                cal = !cal;
-                st.nib = cal.then_some(Nib { angle: 40.0, thin: 0.2 });
-            }
-            ui.label(RichText::new("Caligrafía (plumilla)").size(12.0));
-        });
-        if let Some(nb) = &mut st.nib {
+        // Several lines take neither a pen (calligraphy) nor a variable width.
+        let several = !st.lines.is_empty();
+        ui.add_enabled_ui(!several, |ui| {
+            let mut cal = st.nib.is_some();
             ui.horizontal(|ui| {
-                crate::icons::paint(ui, "rotate-cw", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
-                ui.add_space(20.0);
-                crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°"))).on_hover_text("Ángulo de la plumilla");
-                ui.add_space(6.0);
-                crate::icons::paint(ui, "pen-line", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
-                ui.add_space(20.0);
-                let mut t = nb.thin * 100.0;
-                if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %"))).on_hover_text("Estiramiento: lo delgada que es la plumilla").changed() {
-                    nb.thin = t / 100.0;
+                if crate::theme::icon_button(ui, &pal, "feather", 22.0, cal, "Trazo de caligrafía: el grosor cambia con la dirección, como una plumilla").clicked() {
+                    cal = !cal;
+                    st.nib = cal.then_some(Nib { angle: 40.0, thin: 0.2 });
                 }
+                ui.label(RichText::new("Caligrafía (plumilla)").size(12.0));
             });
-            ui.label(RichText::new("En el Lienzo, junto al objeto: el tirador redondo gira la plumilla (⇧ de 15° en 15°) y el cuadrado la estira.").size(11.0).color(pal.muted));
-        }
-        // Variable width: control points along the line (Illustrator's width tool, CorelDRAW's
-        // variable outline), the built-in and the document's profiles.
-        let mut var = st.width_points().is_some();
-        if ui.checkbox(&mut var, "Grosor variable").changed() {
-            st.widths = if var { builtin_profiles()[1].widths.clone() } else { vec![] };
-            st.profile = None;
-        }
-        if var {
-            let mut pts = st.width_points().unwrap_or_default();
-            let sel_key = egui::Id::new("width-point-sel");
-            let mut sel: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(sel_key)).flatten();
-            let mut edited = crate::widths::width_editor(ui, &pal, egui::Id::new("width-editor"), &mut pts, &mut sel);
-            if let Some(i) = sel.filter(|i| *i < pts.len()) {
+            if let Some(nb) = &mut st.nib {
                 ui.horizontal(|ui| {
-                    let mut t = pts[i].t * 100.0;
-                    let mut w = pts[i].w * 100.0;
-                    ui.label("Punto");
-                    if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %"))).changed() {
-                        pts[i].t = t / 100.0;
-                        edited = true;
-                    }
-                    if crate::theme::num_field!(ui, &mut w, 0.0..=crate::widths::MAX_W * 100.0, ui.add(egui::DragValue::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %"))).changed() {
-                        pts[i].w = w / 100.0;
-                        edited = true;
-                    }
-                });
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Añadir punto").on_hover_text("En el tramo más largo sin puntos (también con un clic en la franja)").clicked() {
-                    let gap = pts.windows(2).enumerate().max_by(|a, b| (a.1[1].t - a.1[0].t).total_cmp(&(b.1[1].t - b.1[0].t))).map(|(i, w)| (i, (w[0].t + w[1].t) / 2.0));
-                    if let Some((i, t)) = gap {
-                        pts.insert(i + 1, WidthPoint::new(t, width_at(&pts, t)));
-                        sel = Some(i + 1);
-                        edited = true;
-                    }
-                }
-                if ui.add_enabled(sel.is_some() && pts.len() > 2, egui::Button::new("Quitar punto")).on_hover_text("El punto elegido (también con doble clic)").clicked() {
-                    if let Some(i) = sel.filter(|i| *i < pts.len()) {
-                        pts.remove(i);
-                        sel = None;
-                        edited = true;
-                    }
-                }
-                if ui.button("Invertir").on_hover_text("El principio de la línea pasa al final").clicked() {
-                    for q in pts.iter_mut() {
-                        q.t = 1.0 - q.t;
-                    }
-                    pts.sort_by(|a, b| a.t.total_cmp(&b.t));
-                    edited = true;
-                }
-            });
-            if edited {
-                st.widths = pts.clone();
-                st.profile = None;
-            }
-            ui.data_mut(|d| d.insert_temp(sel_key, sel));
-            // Profiles: built-in and the document's own, each with a picture.
-            let mut profiles = builtin_profiles();
-            let own_profiles = profiles.len();
-            profiles.extend(lib.profiles.iter().cloned());
-            ui.horizontal(|ui| {
-                ui.label("Perfil");
-                crate::theme::combo("width-profile").selected_text(profiles.iter().find(|p| p.widths == pts).map(|p| p.name.clone()).unwrap_or_else(|| "Personalizado".into())).show_ui(ui, |ui| {
-                    for (i, p) in profiles.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let pic = crate::widths::profile_preview(ui, &pal, &p.widths, Vec2::new(60.0, 18.0));
-                            if ui.selectable_label(p.widths == pts, &p.name).clicked() || pic.clicked() {
-                                st.widths = p.widths.clone();
-                                st.profile = None;
-                            }
-                            if i >= own_profiles && ui.small_button("×").on_hover_text("Quitar este perfil del documento").clicked() {
-                                lib_op = Some(LibOp::RemoveProfile(i - own_profiles));
-                            }
-                        });
+                    crate::icons::paint(ui, "rotate-cw", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
+                    ui.add_space(20.0);
+                    crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°"))).on_hover_text("Ángulo de la plumilla");
+                    ui.add_space(6.0);
+                    crate::icons::paint(ui, "pen-line", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
+                    ui.add_space(20.0);
+                    let mut t = nb.thin * 100.0;
+                    if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %"))).on_hover_text("Estiramiento: lo delgada que es la plumilla").changed() {
+                        nb.thin = t / 100.0;
                     }
                 });
-            });
-            if let Some(name) = name_popup(ui, "profile-save", "Guardar el perfil en el documento…", "Mi perfil") {
-                lib_op = Some(LibOp::AddProfile(NamedProfile { name, widths: st.width_points().unwrap_or_default() }));
+                ui.label(RichText::new("En el Lienzo, junto al objeto: el tirador redondo gira la plumilla (⇧ de 15° en 15°) y el cuadrado la estira.").size(11.0).color(pal.muted));
             }
-        }
-        // Brushes: how the line swells, its pen, ends, corners and dashes, kept apart from its
-        // colour and width; the document can keep its own.
-        if crate::theme::fold_header(ui, &pal, "line-brushes", "Pinceles", false) {
+            // Brushes and variable width in one list (each with its picture): how the line
+            // swells, its pen, ends, corners and dashes; the document can keep its own.
+            crate::theme::section_title(ui, &pal, "Pinceles");
             let mut brushes = builtin_brushes();
             let own_brushes = brushes.len();
             brushes.extend(lib.brushes.iter().cloned());
-            for (i, b) in brushes.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let pic = if !b.dash.is_empty() {
-                        crate::widths::dash_preview(ui, &pal, &b.dash, Vec2::new(70.0, 20.0))
-                    } else {
-                        let pts = if b.widths.is_empty() { vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)] } else { b.widths.clone() };
-                        crate::widths::profile_preview(ui, &pal, &pts, Vec2::new(70.0, 20.0))
-                    };
-                    let on = b.apply(&st) == st;
-                    if ui.selectable_label(on, &b.name).clicked() || pic.clicked() {
-                        st = b.apply(&st);
+            let mut profiles = builtin_profiles();
+            let own_profiles = profiles.len();
+            profiles.extend(lib.profiles.iter().cloned());
+            let pts_now = st.width_points();
+            let shown = if let Some(b) = brushes.iter().find(|b| b.apply(&st) == st && (!b.widths.is_empty() || !b.dash.is_empty())) {
+                b.name.clone()
+            } else if let Some(p) = pts_now.as_ref().and_then(|pts| profiles.iter().find(|p| p.widths == *pts)) {
+                format!("Grosor variable · {}", p.name)
+            } else if pts_now.is_some() {
+                "Grosor variable · personalizado".into()
+            } else {
+                "Uniforme".into()
+            };
+            crate::theme::combo("line-brush").width(ui.available_width()).height(420.0).selected_text(shown).show_ui(ui, |ui| {
+                if ui.selectable_label(pts_now.is_none(), "Uniforme").on_hover_text("El mismo grosor de principio a fin").clicked() {
+                    st.widths = vec![];
+                    st.profile = None;
+                }
+                ui.separator();
+                for (i, b) in brushes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let pic = if !b.dash.is_empty() {
+                            crate::widths::dash_preview(ui, &pal, &b.dash, Vec2::new(70.0, 20.0))
+                        } else {
+                            let pts = if b.widths.is_empty() { vec![WidthPoint::new(0.0, 1.0), WidthPoint::new(1.0, 1.0)] } else { b.widths.clone() };
+                            crate::widths::profile_preview(ui, &pal, &pts, Vec2::new(70.0, 20.0))
+                        };
+                        let on = b.apply(&st) == st;
+                        if ui.selectable_label(on, &b.name).clicked() || pic.clicked() {
+                            st = b.apply(&st);
+                        }
+                        if i >= own_brushes && ui.small_button("×").on_hover_text("Quitar este pincel del documento").clicked() {
+                            lib_op = Some(LibOp::RemoveBrush(i - own_brushes));
+                        }
+                    });
+                }
+                ui.separator();
+                for (i, p) in profiles.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let pic = crate::widths::profile_preview(ui, &pal, &p.widths, Vec2::new(70.0, 20.0));
+                        let on = pts_now.as_ref() == Some(&p.widths);
+                        if ui.selectable_label(on, format!("Grosor variable · {}", p.name)).clicked() || pic.clicked() {
+                            st.widths = p.widths.clone();
+                            st.profile = None;
+                        }
+                        if i >= own_profiles && ui.small_button("×").on_hover_text("Quitar este perfil del documento").clicked() {
+                            lib_op = Some(LibOp::RemoveProfile(i - own_profiles));
+                        }
+                    });
+                }
+            });
+            // A variable width: its points along the line (Illustrator's width tool, CorelDRAW's
+            // variable outline), edited here and on the Lienzo.
+            if let Some(mut pts) = st.width_points() {
+                let sel_key = egui::Id::new("width-point-sel");
+                let mut sel: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(sel_key)).flatten();
+                let mut edited = crate::widths::width_editor(ui, &pal, egui::Id::new("width-editor"), &mut pts, &mut sel);
+                if let Some(i) = sel.filter(|i| *i < pts.len()) {
+                    ui.horizontal(|ui| {
+                        let mut t = pts[i].t * 100.0;
+                        let mut w = pts[i].w * 100.0;
+                        ui.label("Punto");
+                        if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %"))).changed() {
+                            pts[i].t = t / 100.0;
+                            edited = true;
+                        }
+                        if crate::theme::num_field!(ui, &mut w, 0.0..=crate::widths::MAX_W * 100.0, ui.add(egui::DragValue::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %"))).changed() {
+                            pts[i].w = w / 100.0;
+                            edited = true;
+                        }
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Añadir punto").on_hover_text("En el tramo más largo sin puntos (también con un clic en la franja)").clicked() {
+                        let gap = pts.windows(2).enumerate().max_by(|a, b| (a.1[1].t - a.1[0].t).total_cmp(&(b.1[1].t - b.1[0].t))).map(|(i, w)| (i, (w[0].t + w[1].t) / 2.0));
+                        if let Some((i, t)) = gap {
+                            pts.insert(i + 1, WidthPoint::new(t, width_at(&pts, t)));
+                            sel = Some(i + 1);
+                            edited = true;
+                        }
                     }
-                    if i >= own_brushes && ui.small_button("×").on_hover_text("Quitar este pincel del documento").clicked() {
-                        lib_op = Some(LibOp::RemoveBrush(i - own_brushes));
+                    if ui.add_enabled(sel.is_some() && pts.len() > 2, egui::Button::new("Quitar punto")).on_hover_text("El punto elegido (también con doble clic)").clicked() {
+                        if let Some(i) = sel.filter(|i| *i < pts.len()) {
+                            pts.remove(i);
+                            sel = None;
+                            edited = true;
+                        }
+                    }
+                    if ui.button("Invertir").on_hover_text("El principio de la línea pasa al final").clicked() {
+                        for q in pts.iter_mut() {
+                            q.t = 1.0 - q.t;
+                        }
+                        pts.sort_by(|a, b| a.t.total_cmp(&b.t));
+                        edited = true;
                     }
                 });
+                if edited {
+                    st.widths = pts.clone();
+                    st.profile = None;
+                }
+                ui.data_mut(|d| d.insert_temp(sel_key, sel));
+                if let Some(name) = name_popup(ui, "profile-save", "Guardar el perfil en el documento…", "Mi perfil") {
+                    lib_op = Some(LibOp::AddProfile(NamedProfile { name, widths: st.width_points().unwrap_or_default() }));
+                }
             }
             if let Some(name) = name_popup(ui, "brush-save", "Guardar esta línea como pincel…", "Mi pincel") {
                 lib_op = Some(LibOp::AddBrush(BrushPreset::from_stroke(&name, &st)));
             }
+        });
+        if several {
+            ui.label(RichText::new("Con varias líneas no se aplican pinceles, grosor variable ni plumilla.").size(11.0).color(pal.muted));
         }
         if let Some(op) = lib_op {
             let label = match &op {
@@ -1328,6 +1353,12 @@ impl App {
     /// The vector effects of the selection: transparency (uniform or fading), shadow,
     /// extrusion, envelope and perspective.
     pub(crate) fn panel_vfx(&mut self, ui: &mut egui::Ui) {
+        self.vfx_parts(ui, true, true);
+    }
+
+    /// The effects of the chosen object: its extrusion (`extrude`) and the others (`others`:
+    /// transparency, shadow, and its deformation).
+    pub(crate) fn vfx_parts(&mut self, ui: &mut egui::Ui, extrude: bool, others: bool) {
         let pal = self.pal;
         let Some(n0) = self.tab().and_then(|t| t.first_selected().cloned()) else {
             ui.label(RichText::new("Elige un objeto para darle transparencia, sombra, extrusión, envoltura o perspectiva.").color(pal.muted));
@@ -1336,6 +1367,7 @@ impl App {
         let mut n = n0.clone();
         // The draggable effects, and the effects turned on last first (kept in place while the
         // pointer is down, so no control moves under it).
+        if others {
         ui.horizontal(|ui| {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), egui::Sense::drag());
             ui.painter().rect_filled(r, 5.0, pal.accent_soft);
@@ -1344,11 +1376,13 @@ impl App {
             resp.on_hover_text("Arrastra los efectos a otro objeto");
             ui.add(egui::Label::new(RichText::new("Arrastra para copiar los efectos a otro objeto.").size(11.0).color(pal.muted)).wrap());
         });
+        }
         let key = ui.id().with(("vfx-order", n.id));
         let down = ui.input(|i| i.pointer.any_down());
         let kept: Option<Vec<u8>> = if down { ui.data(|d| d.get_temp(key)) } else { None };
         let keys = kept.unwrap_or_else(|| n.effects.listed(&[10, 0, 11, 12], n.opacity, &n.vfx));
         ui.data_mut(|d| d.insert_temp(key, keys.clone()));
+        let keys: Vec<u8> = keys.into_iter().filter(|k| if *k == 11 { extrude } else { others }).collect();
         for k in keys {
             match k {
                 10 => {
@@ -1404,86 +1438,14 @@ impl App {
                 });
                 }
                 11 => {
-                crate::theme::section_title(ui, &pal, "Extrusión");
-                let mut ex = n.vfx.extrude.is_some();
-                if ui.checkbox(&mut ex, "Extruir").changed() {
-                    n.vfx.extrude = ex.then(Extrude::default);
+                if others {
+                    crate::theme::section_title(ui, &pal, "Extrusión");
                 }
-                if let Some(e) = &mut n.vfx.extrude {
-                    ui.horizontal(|ui| {
-                        crate::theme::num_field!(ui, &mut e.depth, 0.0..=1000.0, ui.add(egui::DragValue::new(&mut e.depth).range(0.0..=1000.0).prefix("Prof. ").suffix(" pt")));
-                        crate::theme::num_field!(ui, &mut e.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut e.angle).range(-180.0..=180.0).suffix("°")));
-                        color_button(ui, &mut e.color);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Sombreado");
-                        let mut s = e.shade * 100.0;
-                        if crate::theme::num_field!(ui, &mut s, 0.0..=100.0, ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix(" %"))).changed() {
-                            e.shade = s / 100.0;
-                        }
-                    });
-                    // Behind the object or in front of it, and the far face's size.
-                    let w = ui.available_width();
-                    crate::theme::segmented(ui, &pal, &mut e.front, &[(false, "Detrás del objeto"), (true, "Delante del objeto")], w);
-                    crate::theme::pslider(ui, "Tamaño de la base", &mut e.base, 0.0..=200.0, " %", 0, false).on_hover_text("El tamaño de la cara del fondo: menos de 100 % se estrecha hacia un punto");
-                    ui.label(RichText::new("Con la herramienta Extrusión: arrastra el tirador del fondo para la profundidad y el ángulo, y el de su esquina para el tamaño de la base. Con trazo, se extruye el borde exterior del trazo.").size(11.0).color(pal.muted));
-                }
+                crate::vfx::extrude_options(ui, &pal, &mut n.vfx.extrude);
                 }
                 _ => {
-                crate::theme::section_title(ui, &pal, "Envoltura y perspectiva");
-                ui.horizontal_wrapped(|ui| {
-                    let presets: [(&str, [[f64; 2]; 8]); 5] = [
-                        ("Arco", [[0.0, 0.0], [0.5, -0.25], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 0.75], [0.0, 1.0], [0.0, 0.5]]),
-                        ("Abultar", [[0.0, 0.0], [0.5, -0.2], [1.0, 0.0], [1.2, 0.5], [1.0, 1.0], [0.5, 1.2], [0.0, 1.0], [-0.2, 0.5]]),
-                        ("Pellizcar", [[0.0, 0.0], [0.5, 0.2], [1.0, 0.0], [0.8, 0.5], [1.0, 1.0], [0.5, 0.8], [0.0, 1.0], [0.2, 0.5]]),
-                        ("Bandera", [[0.0, 0.0], [0.5, 0.15], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 1.15], [0.0, 1.0], [0.0, 0.5]]),
-                        ("Embudo", [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [0.85, 0.5], [0.7, 1.0], [0.5, 1.0], [0.3, 1.0], [0.15, 0.5]]),
-                    ];
-                    for (name, e) in presets {
-                        if ui.button(name).clicked() {
-                            n.vfx.envelope = Some(e);
-                        }
-                    }
-                    if ui.button("Perspectiva").on_hover_text("Estrecha el lado superior; luego ajusta las esquinas con la herramienta Perspectiva").clicked() {
-                        n.vfx.perspective = Some([[0.15, 0.0], [0.85, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-                    }
-                    if ui.add_enabled(n.vfx.warps(), egui::Button::new("Quitar")).clicked() {
-                        n.vfx.envelope = None;
-                        n.vfx.perspective = None;
-                        n.vfx.warp = None;
-                    }
-                });
-                // Warps (Illustrator's): a kind, how much it bends and distorts.
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Deformación").size(12.0));
-                    let cur = n.vfx.warp.map(|w| w.kind);
-                    let mut pick = cur;
-                    crate::theme::combo("warp-kind").width((ui.available_width() - 4.0).max(110.0)).selected_text(cur.map(|k| k.name()).unwrap_or("Ninguna")).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut pick, None, "Ninguna");
-                        for k in WarpKind::ALL {
-                            ui.selectable_value(&mut pick, Some(k), k.name());
-                        }
-                    });
-                    if pick != cur {
-                        n.vfx.warp = pick.map(|k| Warp { kind: k, ..n.vfx.warp.unwrap_or_default() });
-                    }
-                });
-                if let Some(wp) = &mut n.vfx.warp {
-                    let mut b = wp.bend * 100.0;
-                    if crate::theme::pslider(ui, "Curvatura", &mut b, -100.0..=100.0, " %", 0, false).changed() {
-                        wp.bend = b / 100.0;
-                    }
-                    let mut h = wp.hdist * 100.0;
-                    if crate::theme::pslider(ui, "Distorsión horizontal", &mut h, -100.0..=100.0, " %", 0, false).changed() {
-                        wp.hdist = h / 100.0;
-                    }
-                    let mut v = wp.vdist * 100.0;
-                    if crate::theme::pslider(ui, "Distorsión vertical", &mut v, -100.0..=100.0, " %", 0, false).changed() {
-                        wp.vdist = v / 100.0;
-                    }
-                    ui.label(RichText::new("Con la herramienta Envoltura: el tirador redondo de arriba curva, los de la derecha y abajo distorsionan.").size(11.0).color(pal.muted));
-                }
+                crate::theme::section_title(ui, &pal, "Deformación");
+                crate::vfx::deform_options(ui, &pal, &mut n.vfx);
                 }
             }
         }
@@ -1700,8 +1662,9 @@ impl App {
         let masters_view = tab.masters_view;
         let master_names: Vec<String> = tab.doc.masters.iter().map(|m| m.name.clone()).collect();
         let users = if masters_view { tab.doc.master_users(page) } else { 0 };
+        let has_sel = !tab.sel.is_empty();
         let mut act = None;
-        let title = if masters_view { format!("Maestra «{}»", pg.name) } else { format!("Página {}", page + 1) };
+        let title = if masters_view { format!("Maestra «{}»", pg.name) } else if n_pages > 1 { format!("Lienzo {}", page + 1) } else { "Lienzo".to_string() };
         let follows = !masters_view && pg.master.is_some() && !pg.own_setup;
         section(ui, &pal, &title, None, |ui| {
             let (mut w, mut h) = (pg.w, pg.h);
@@ -1746,6 +1709,9 @@ impl App {
                     if ui.button(label).clicked() {
                         act = Some(a);
                     }
+                }
+                if ui.add_enabled(has_sel, egui::Button::new("Recortar a la selección")).on_hover_text("El Lienzo toma el tamaño de los objetos elegidos").clicked() {
+                    act = Some(A::CropToSelection);
                 }
             });
         });
@@ -1972,12 +1938,11 @@ impl App {
             Tool::Node => {
                 section(ui, &pal, "Nodos", None, |ui| self.node_options(ui));
             }
-            Tool::Gradient | Tool::Mesh | Tool::Fill => {
-                section(ui, &pal, "Relleno", None, |ui| self.panel_fill(ui));
-            }
-            Tool::Outline => {
-                section(ui, &pal, "Trazado", None, |ui| self.panel_outline(ui));
-            }
+            // Relleno: the fills (their stack, each one's settings, opacity and blend) and the
+            // Color palette; no stroke settings.
+            Tool::Gradient | Tool::Mesh | Tool::Fill => self.fill_tool_options(ui),
+            // Trazado: the strokes and the Color palette; no fill settings.
+            Tool::Outline => self.stroke_tool_options(ui),
             Tool::Transparency | Tool::Shadow | Tool::Extrude | Tool::Envelope | Tool::Perspective => {
                 section(ui, &pal, "Efectos", None, |ui| self.panel_vfx(ui));
             }
@@ -2044,37 +2009,10 @@ impl App {
                 section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
                 fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
-            Tool::Move if !sel.is_empty() => {
-                // Pixelmator's Arrange, with the style below.
-                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
-                section(ui, &pal, "Alinear", None, |ui| self.panel_align(ui));
-                if sel.len() >= 2 {
-                    section(ui, &pal, "Combinar", None, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            use crate::menus::Action as A;
-                            let ctx = ui.ctx().clone();
-                            let mut act = None;
-                            for (label, a) in [("Agrupar", A::Group), ("Combinar", A::CompoundPath), ("Añadir", A::Boolean(crate::booleans::BoolOp::Add)), ("Sustraer", A::Boolean(crate::booleans::BoolOp::Subtract)), ("Intersecar", A::Boolean(crate::booleans::BoolOp::Intersect)), ("Excluir", A::Boolean(crate::booleans::BoolOp::Xor)), ("Dividir", A::Boolean(crate::booleans::BoolOp::Divide))] {
-                                if ui.button(label).clicked() {
-                                    act = Some(a);
-                                }
-                            }
-                            if let Some(a) = act {
-                                self.action(a, &ctx);
-                            }
-                        });
-                    });
-                }
-                // A text is an object too: its letters below, then its look like any other.
-                if text_sel {
-                    fold_section(ui, &pal, "prop-char", "Carácter", true, |ui| self.panel_character(ui));
-                    fold_section(ui, &pal, "prop-para", "Párrafo", false, |ui| self.panel_paragraph(ui));
-                }
-                if sel.first().is_some_and(|n| matches!(n.kind, Kind::Shape(_) | Kind::Text(_))) {
-                    section(ui, &pal, "Estilo", None, |ui| self.panel_appearance(ui));
-                }
-                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
-            }
+            // The selection: place and size, a live shape's settings, duplication, the repeat
+            // matrix, organizing, alignment, extrusion and effects (fill and stroke have their
+            // own tools).
+            Tool::Move => self.selection_options(ui),
             t if crate::tools::is_form_tool(t) => self.forms_options(ui),
             t if crate::tools::is_pixel_brush(t) => {
                 section(ui, &pal, "Pincel", None, |ui| self.context_bar(ui));

@@ -356,6 +356,25 @@ impl App {
                     }
                     ui.end_row();
                 }
+                // The kind's own settings (a lid's height and clearance, a heart's shape, a
+                // star's points, a curve, a thumb notch...).
+                for (i, spec) in p.kind.extras().iter().enumerate() {
+                    let Some((name, u, lo, hi, _)) = *spec else { continue };
+                    ui.label(name);
+                    let mut v = if u == "mm" { unit(p.ex(i)) } else { p.ex(i) };
+                    let suffix = match u {
+                        "mm" => " mm",
+                        "%" => " %",
+                        "°" => "°",
+                        _ => "",
+                    };
+                    let decimals = if u.is_empty() { 0 } else { 1 };
+                    if crate::theme::num_field!(ui, &mut v, lo..=hi, ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(0.2).max_decimals(decimals).suffix(suffix))).changed() {
+                        let v = if u.is_empty() { v.round() } else { v };
+                        p.set_ex(i, if u == "mm" { v * MM } else { v });
+                    }
+                    ui.end_row();
+                }
             });
             if p.kind == PackKind::Polyhedron {
                 let opts: Vec<(Solid, &str)> = Solid::ALL.iter().map(|s| (*s, s.short())).collect();
@@ -529,7 +548,7 @@ impl App {
             bleed: 0.0,
             dpi: 300.0,
             unit: Unit::Mm,
-            color: ColorMode::Rgb,
+            color: ColorMode::Cmyk,
             profile: None,
             transparent: false,
         });
@@ -587,7 +606,7 @@ impl App {
             bleed: 0.0,
             dpi: 300.0,
             unit: Unit::Mm,
-            color: ColorMode::Rgb,
+            color: ColorMode::Cmyk,
             profile: None,
             transparent: false,
         });
@@ -609,6 +628,10 @@ impl App {
             x += b.width() + 20.0;
             row_h = row_h.max(b.height());
         }
+        // The page grows to hold every kind.
+        if let Some(p) = tab.doc.pages.first_mut() {
+            p.h = p.h.max(y + row_h + 20.0);
+        }
         tab.need_fit = true;
         self.docs.push(tab);
         self.active = self.docs.len() - 1;
@@ -626,6 +649,14 @@ impl App {
                     p.set_kind(k);
                     if k == PackKind::Polyhedron {
                         p.solid = Solid::Icosa;
+                    }
+                    // PRESSCRAFT_PACK_SVG=<file>: its dieline written there too (to look at it
+                    // closely).
+                    if let Ok(path) = std::env::var("PRESSCRAFT_PACK_SVG") {
+                        let net = p.build(&self.fonts);
+                        let body = crate::pack::svg(&net, p, kurbo::Affine::IDENTITY);
+                        let bb = kurbo::Shape::bounding_box(&net.area);
+                        let _ = std::fs::write(path, format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{:.1} {:.1} {:.1} {:.1}\">{body}</svg>", bb.x0 - 10.0, bb.y0 - 10.0, bb.width() + 20.0, bb.height() + 20.0));
                     }
                 }
             }

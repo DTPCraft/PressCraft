@@ -6,7 +6,7 @@
 
 use crate::model::{width_at, WidthPoint};
 use crate::theme::Pal;
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Sense, Stroke, Vec2};
 
 /// The widest a point can make the line (times its width).
 pub const MAX_W: f64 = 3.0;
@@ -239,13 +239,4 @@ pub fn pattern_preview(ui: &mut egui::Ui, pal: &Pal, pat: crate::model::LinePatt
         }
     }
     resp
-}
-
-/// A rounded rectangle behind a picked list row.
-pub fn row_bg(ui: &egui::Ui, pal: &Pal, r: Rect, on: bool, hovered: bool) {
-    if on {
-        ui.painter().rect_filled(r, CornerRadius::same(6), pal.sel);
-    } else if hovered {
-        ui.painter().rect_filled(r, CornerRadius::same(6), pal.hover);
-    }
 }

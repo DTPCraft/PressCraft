@@ -617,6 +617,16 @@ pub enum ArrowHead {
     Square,
     Diamond,
     Bar,
+    /// UML: inheritance (a hollow triangle) and aggregation (a hollow diamond).
+    HollowTriangle,
+    HollowDiamond,
+    /// Entity-relationship cardinalities (crow's foot): many, one or many, zero or many, one and
+    /// only one, zero or one.
+    CrowMany,
+    CrowOneMany,
+    CrowZeroMany,
+    CrowOne,
+    CrowZeroOne,
 }
 
 /// A marker of its own at an end of a line or on its nodes (the arrowhead editor's, CorelDRAW's
@@ -773,7 +783,22 @@ impl Marker {
 }
 
 impl ArrowHead {
-    pub const ALL: [ArrowHead; 7] = [ArrowHead::None, ArrowHead::Triangle, ArrowHead::Open, ArrowHead::Circle, ArrowHead::Square, ArrowHead::Diamond, ArrowHead::Bar];
+    pub const ALL: [ArrowHead; 14] = [
+        ArrowHead::None,
+        ArrowHead::Triangle,
+        ArrowHead::Open,
+        ArrowHead::Circle,
+        ArrowHead::Square,
+        ArrowHead::Diamond,
+        ArrowHead::Bar,
+        ArrowHead::HollowTriangle,
+        ArrowHead::HollowDiamond,
+        ArrowHead::CrowMany,
+        ArrowHead::CrowOneMany,
+        ArrowHead::CrowZeroMany,
+        ArrowHead::CrowOne,
+        ArrowHead::CrowZeroOne,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             ArrowHead::None => "Ninguna",
@@ -783,6 +808,13 @@ impl ArrowHead {
             ArrowHead::Square => "Cuadrado",
             ArrowHead::Diamond => "Rombo",
             ArrowHead::Bar => "Barra",
+            ArrowHead::HollowTriangle => "Triángulo hueco (herencia)",
+            ArrowHead::HollowDiamond => "Rombo hueco (agregación)",
+            ArrowHead::CrowMany => "Muchos",
+            ArrowHead::CrowOneMany => "Uno o muchos",
+            ArrowHead::CrowZeroMany => "Cero o muchos",
+            ArrowHead::CrowOne => "Uno y solo uno",
+            ArrowHead::CrowZeroOne => "Cero o uno",
         }
     }
 }
@@ -828,15 +860,54 @@ pub struct Extrude {
     /// The far face's size, % of the object's (100: the same; less: it narrows to a point).
     #[serde(default = "full_base")]
     pub base: f64,
+    /// How its faces are coloured: one colour (0), the object's fill (1), or shaded from `color`
+    /// by the object to `color2` at the far end (2).
+    #[serde(default)]
+    pub color_mode: u8,
+    #[serde(default = "far_colour")]
+    pub color2: Rgba,
+    /// Where the light comes from (degrees, 0 = from the right, 90 = from below) and how strong
+    /// it is (0..1).
+    #[serde(default = "light_from")]
+    pub light: f64,
+    #[serde(default = "full_power")]
+    pub power: f32,
+    /// A bevel round the object's face: how wide (points; 0: none).
+    #[serde(default)]
+    pub bevel: f64,
 }
 
 fn full_base() -> f64 {
     100.0
 }
 
+fn far_colour() -> Rgba {
+    Rgba::hex(0x0E0A24)
+}
+
+fn light_from() -> f64 {
+    233.0
+}
+
+fn full_power() -> f32 {
+    1.0
+}
+
 impl Default for Extrude {
     fn default() -> Self {
-        Extrude { depth: 24.0, angle: 45.0, color: Rgba::hex(0x3B2A7A), shade: 0.45, front: false, base: 100.0 }
+        Extrude { depth: 24.0, angle: 45.0, color: Rgba::hex(0x3B2A7A), shade: 0.45, front: false, base: 100.0, color_mode: 0, color2: far_colour(), light: light_from(), power: 1.0, bevel: 0.0 }
+    }
+}
+
+/// CorelDRAW's six kinds of extrusion: where it goes (behind or in front of the object) and how
+/// its far face is (smaller, larger or the same, parallel).
+pub const EXTRUDE_KINDS: [(&str, bool, f64); 6] = [("Atrás pequeño", false, 55.0), ("Adelante pequeño", true, 55.0), ("Atrás grande", false, 150.0), ("Adelante grande", true, 150.0), ("Atrás paralelo", false, 100.0), ("Adelante paralelo", true, 100.0)];
+
+impl Extrude {
+    /// Which of the six kinds it is (by where it goes and its far face's size).
+    pub fn kind(&self) -> usize {
+        let size = if (self.base - 100.0).abs() < 0.5 { 2 } else if self.base < 100.0 { 0 } else { 1 };
+        size * 2 + usize::from(self.front)
     }
 }
 
@@ -978,12 +1049,12 @@ pub struct VectorFx {
     pub perspective: Option<[[f64; 2]; 4]>,
     /// A warp (arc, bulge, flag, fisheye, twist...), before the envelope and the perspective.
     pub warp: Option<Warp>,
+    /// The envelope's shape when it came from the list (0 puff, 1 pinch, 2 funnel) and how much.
+    pub envelope_kind: Option<u8>,
+    pub envelope_amount: f64,
 }
 
 impl VectorFx {
-    pub fn any(&self) -> bool {
-        self.fade.is_some() || self.extrude.is_some() || self.warps()
-    }
     pub fn warps(&self) -> bool {
         self.envelope.is_some() || self.perspective.is_some() || self.warp.is_some()
     }
@@ -1040,7 +1111,7 @@ impl VectorFx {
         let step = (b.width().max(b.height()) / 64.0).max(tol * 4.0);
         let mut out = BezPath::new();
         let (mut start, mut last) = (Point::ZERO, Point::ZERO);
-        let mut along = |out: &mut BezPath, from: Point, to: Point| {
+        let along = |out: &mut BezPath, from: Point, to: Point| {
             let n = ((from.distance(to) / step).ceil() as usize).clamp(1, 256);
             for i in 1..=n {
                 out.line_to(map(from.lerp(to, i as f64 / n as f64)));
@@ -1151,6 +1222,55 @@ pub struct TableData {
     /// What cells hold besides text: a picture or a graphic, fitted inside them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<CellObject>,
+    /// Cells with a fill or an outline of their own (over the table's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_looks: Vec<CellLook>,
+    /// Anchored in text that goes on in another frame: it shows its rows up to this one (the
+    /// rest go on in parts there). Set by the layout.
+    #[serde(skip)]
+    pub view: Option<usize>,
+    /// A part of a table that goes on from another frame (made by the layout; what's edited in
+    /// it goes back to the table).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<TablePart>,
+}
+
+/// Where a part of a table comes from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TablePart {
+    /// The table it continues.
+    pub of: u64,
+    /// Its first row of the table, and how many header rows it repeats on top.
+    pub start: usize,
+    pub head: usize,
+    /// Its content as it was made (to tell whether it was edited since).
+    pub hash: u64,
+}
+
+/// A cell's own fill and outline (each None: the table's).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellLook {
+    pub row: usize,
+    pub col: usize,
+    #[serde(default)]
+    pub fill: Option<Rgba>,
+    /// Its outline: colour and width (points).
+    #[serde(default)]
+    pub border: Option<(Rgba, f64)>,
+}
+
+impl TableData {
+    /// A cell's own look (its anchor's when it's merged).
+    pub fn cell_look(&self, r: usize, c: usize) -> Option<&CellLook> {
+        self.cell_looks.iter().find(|l| l.row == r && l.col == c)
+    }
+    /// Sets a cell's own fill and outline (both None: the table's again).
+    pub fn set_cell_look(&mut self, r: usize, c: usize, fill: Option<Rgba>, border: Option<(Rgba, f64)>) {
+        self.cell_looks.retain(|l| !(l.row == r && l.col == c));
+        if fill.is_some() || border.is_some() {
+            self.cell_looks.push(CellLook { row: r, col: c, fill, border });
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -1275,6 +1395,96 @@ impl TableData {
             keep_whole: true,
             merges: vec![],
             objects: vec![],
+            cell_looks: vec![],
+            view: None,
+            part: None,
+        }
+    }
+    /// Row `r`'s height (the table's own units).
+    pub fn row_abs(&self, r: usize) -> f64 {
+        self.row_h.get(r).copied().unwrap_or(0.0) * self.h
+    }
+    /// How tall it shows: all of it, or its rows up to its view.
+    pub fn shown_h(&self) -> f64 {
+        match self.view {
+            Some(end) if end < self.rows => (0..end).map(|r| self.row_abs(r)).sum::<f64>().max(1.0),
+            _ => self.h,
+        }
+    }
+    /// What it shows: itself, or its rows up to its view.
+    pub fn shown(&self) -> std::borrow::Cow<'_, TableData> {
+        match self.view {
+            Some(end) if end < self.rows => std::borrow::Cow::Owned(self.slice(0, 0, end)),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+    /// A table of its first `head` rows and its rows `start..end`, with their merges, looks and
+    /// pictures.
+    pub fn slice(&self, head: usize, start: usize, end: usize) -> TableData {
+        let end = end.min(self.rows).max(start.min(self.rows));
+        let head = head.min(start);
+        let map: Vec<usize> = (0..head).chain(start..end).collect();
+        let heights: Vec<f64> = map.iter().map(|r| self.row_abs(*r)).collect();
+        let h = heights.iter().sum::<f64>().max(1e-6);
+        let mut t = self.clone();
+        t.view = None;
+        t.part = None;
+        t.rows = map.len().max(1);
+        t.h = h;
+        t.row_h = if heights.is_empty() { vec![1.0] } else { heights.iter().map(|x| x / h).collect() };
+        let cols = self.cols;
+        t.cells = map.iter().flat_map(|r| (0..cols).map(move |c| (*r, c))).map(|(r, c)| self.cells.get(r * cols + c).cloned().unwrap_or_default()).collect();
+        if t.cells.is_empty() {
+            t.cells = vec![String::new(); cols];
+        }
+        let new_of = |r: usize| map.iter().position(|m| *m == r);
+        t.merges = self
+            .merges
+            .iter()
+            .filter_map(|m| {
+                let rows: Vec<usize> = (m[0]..=m[2]).filter_map(new_of).collect();
+                let (a, b) = (*rows.first()?, *rows.last()?);
+                Some([a, m[1], b, m[3]])
+            })
+            .filter(|m| m[0] != m[2] || m[1] != m[3])
+            .collect();
+        t.objects = self.objects.iter().filter_map(|o| new_of(o.row).map(|r| CellObject { row: r, ..o.clone() })).collect();
+        t.cell_looks = self.cell_looks.iter().filter_map(|l| new_of(l.row).map(|r| CellLook { row: r, ..l.clone() })).collect();
+        if head == 0 && start > 0 {
+            t.header = false;
+        } else if head > 0 {
+            t.heads = head;
+        }
+        t
+    }
+    /// Its content, as a number (a part's, to tell whether it was edited).
+    pub fn content_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut c = self.clone();
+        c.part = None;
+        c.view = None;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(&c).unwrap_or_default().hash(&mut h);
+        h.finish()
+    }
+    /// What a part of it holds (edited in another frame), back in its rows.
+    pub fn take_back(&mut self, part: &TableData, start: usize, head: usize) {
+        let head = head.min(start);
+        let body = part.rows.saturating_sub(head);
+        let map: Vec<usize> = (0..head).chain(start..(start + body).min(self.rows)).collect();
+        for (k, r) in map.iter().enumerate() {
+            for c in 0..self.cols.min(part.cols) {
+                if let (Some(v), Some(dst)) = (part.cells.get(k * part.cols + c), self.cells.get_mut(r * self.cols + c)) {
+                    dst.clone_from(v);
+                }
+            }
+        }
+        self.cell_looks.retain(|l| !map.contains(&l.row));
+        self.cell_looks.extend(part.cell_looks.iter().filter_map(|l| map.get(l.row).map(|r| CellLook { row: *r, ..l.clone() })));
+        self.objects.retain(|o| !map.contains(&o.row));
+        self.objects.extend(part.objects.iter().filter_map(|o| map.get(o.row).map(|r| CellObject { row: *r, ..o.clone() })));
+        if part.cols == self.cols {
+            self.col_w.clone_from(&part.col_w);
         }
     }
     /// How many rows are headers.

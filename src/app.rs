@@ -8,7 +8,6 @@ use crate::text::{FontDb, StoryLayout};
 use crate::theme::Pal;
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Stroke, Vec2};
-use kurbo::Affine;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -131,14 +130,6 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    pub fn name(self) -> &'static str {
-        match self {
-            ViewMode::Vector => "Vector",
-            ViewMode::Pixel => "Píxeles",
-            ViewMode::Retina => "Píxeles (Retina)",
-            ViewMode::Outline => "Contorno",
-        }
-    }
 }
 
 /// The flyout of a tools-column button: which studio's button, and where it is.
@@ -400,15 +391,6 @@ impl DocTab {
             self.doc.page_origins()
         }
     }
-    pub fn board_bounds(&self) -> kurbo::Rect {
-        let o = self.origins();
-        let mut r: Option<kurbo::Rect> = None;
-        for (i, p) in self.pages().iter().enumerate() {
-            let pr = kurbo::Rect::new(o[i].x, o[i].y, o[i].x + p.w, o[i].y + p.h);
-            r = Some(r.map(|x| x.union(pr)).unwrap_or(pr));
-        }
-        r.unwrap_or(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0))
-    }
     /// Recomposes the text whenever the document changed.
     pub fn relayout(&mut self, fonts: &FontDb) {
         // Diagrams, charts and packages build their pieces again when they change — looked at
@@ -422,10 +404,57 @@ impl DocTab {
         if self.layout_rev == self.rev {
             return;
         }
+        // Parts of tables that go on in other frames, edited there: what they hold goes back to
+        // their table first.
+        crate::tablesplit::take_back_parts(&mut self.doc);
         self.layouts.clear();
         for s in &self.doc.stories {
             let l = crate::text::layout_story(&self.doc, fonts, s);
             self.layouts.insert(s.id, l);
+        }
+        // Objects anchored in text (tables) go where the text puts them, frame by frame; a table
+        // that goes on in other frames shows its first rows and has a part in each of them.
+        let mut anchored: Vec<(u64, u64, kurbo::Point)> = vec![];
+        let mut pieces: Vec<(u64, u64, kurbo::Point, usize, usize)> = vec![];
+        let mut stories: Vec<&crate::text::StoryLayout> = self.layouts.values().collect();
+        stories.sort_by_key(|l| l.frames.first().map(|f| f.node).unwrap_or(0));
+        for l in stories {
+            for f in &l.frames {
+                for (aid, p, start, end) in &f.anchors {
+                    if *start == 0 {
+                        anchored.push((f.node, *aid, *p));
+                    }
+                    pieces.push((f.node, *aid, *p, *start, *end));
+                }
+            }
+        }
+        crate::tablesplit::sync_parts(&mut self.doc, &pieces);
+        for (frame, aid, p) in anchored {
+            let fxf = match self.doc.get(frame).map(|n| &n.kind) {
+                Some(Kind::Text(t)) => t.xf.a(),
+                _ => continue,
+            };
+            let at = fxf * p;
+            // On the frame's page (it may have flowed to another one).
+            let (fp, np) = (self.doc.find(frame).map(|x| (x.page, x.master)), self.doc.find(aid).map(|x| (x.page, x.master)));
+            if let (Some(fp), Some(np)) = (fp, np) {
+                if fp != np {
+                    let moved = crate::ops::remove_nodes(&mut self.doc, &[aid]);
+                    if let Some(pg) = self.doc.page_list_mut(fp.1).get_mut(fp.0) {
+                        if let Some(l) = pg.layers.first_mut() {
+                            l.children.extend(moved);
+                        }
+                    }
+                }
+            }
+            if let Some(n) = self.doc.get_mut(aid) {
+                if let Some(b) = n.page_bounds() {
+                    let d = at - b.origin();
+                    if d.hypot() > 0.01 {
+                        n.transform_by(kurbo::Affine::translate(d));
+                    }
+                }
+            }
         }
         // Artistic text takes the size of what it holds.
         let mut sizes = vec![];
@@ -621,6 +650,12 @@ pub struct Settings {
     /// centre), and whether each object turns, flips and scales from its own one.
     pub xf_ref: u8,
     pub xf_each: bool,
+    /// Alignment: to the Lienzo (0), to the objects (1) or to the first chosen (2); the selection
+    /// as one group or each object on its own.
+    pub align_to: u8,
+    pub align_group: bool,
+    /// The Color section shows the harmonies (its wheel) instead of a colour system's sliders.
+    pub color_harmony: bool,
 }
 
 impl Settings {
@@ -661,6 +696,9 @@ impl Default for Settings {
             trace: crate::trace::TraceOpts::default(),
             xf_ref: 4,
             xf_each: false,
+            align_to: 1,
+            align_group: false,
+            color_harmony: false,
         }
     }
 }
@@ -731,6 +769,8 @@ pub enum FileWhat {
     Open { from_start: bool },
     /// Place a picture or SVG on a page.
     Place { page: usize },
+    /// The records for «Combinar datos» (CSV, TSV).
+    MergeData,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -781,6 +821,10 @@ pub struct App {
     pub shot_requested: bool,
     pub shot_image: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
     pub hover_id: Option<u64>,
+    /// Where the Lienzo's context menu was asked for (page, point).
+    pub menu_at: Option<(usize, kurbo::Point)>,
+    /// «Combinar datos»: the records and its card.
+    pub merge: crate::datamerge::MergeState,
     pub canvas_rect: Rect,
     pub space_down: bool,
     pub pending_events: Vec<egui::Event>,
@@ -941,6 +985,8 @@ impl App {
             shot_requested: false,
             shot_image: Arc::new(Mutex::new(None)),
             hover_id: None,
+            menu_at: None,
+            merge: Default::default(),
             canvas_rect: Rect::NOTHING,
             space_down: false,
             pending_events: vec![],
@@ -1169,6 +1215,7 @@ impl App {
         let fut = match what {
             FileWhat::Open { .. } => crate::fileio::ask_open(),
             FileWhat::Place { .. } => crate::fileio::ask_place(),
+            FileWhat::MergeData => crate::fileio::ask_data(),
         };
         self.file_ask = Some((fut, what));
     }
@@ -1195,6 +1242,11 @@ impl App {
                     FileWhat::Place { page } => {
                         if let Some(p) = paths.first() {
                             self.place_path(p, page, now);
+                        }
+                    }
+                    FileWhat::MergeData => {
+                        if let Some(p) = paths.first() {
+                            self.merge_load(p);
                         }
                     }
                 }
@@ -1238,7 +1290,7 @@ impl App {
         }
     }
     pub fn open_path(&mut self, p: &std::path::Path) -> bool {
-        match crate::fileio::open_any(p) {
+        match crate::fileio::open_any_with(p, Some(&self.fonts)) {
             Ok(doc) => {
                 let persona = Persona::for_kind(doc.kind);
                 // PressCraft PDFs are documents: saving writes them back. Older .presscraft files
@@ -1371,7 +1423,7 @@ impl eframe::App for App {
             }
         }
         // PRESSCRAFT_TEST=palette:<n> opens palette n (0 is Colour); =palette:0:cmyk with the CMYK
-        // sliders.
+        // sliders, =palette:0:armonias with the harmonies' wheel.
         if self.frame_no == 30 {
             if let Some(rest) = std::env::var("PRESSCRAFT_TEST").ok().and_then(|t| t.strip_prefix("palette:").map(str::to_string)) {
                 let mut parts = rest.split(':');
@@ -1379,7 +1431,11 @@ impl eframe::App for App {
                     self.open_palette(n);
                 }
                 if let Some(m) = parts.next() {
-                    self.settings.color_model = crate::colorui::ColorModel::ALL.iter().find(|(_, name)| name.eq_ignore_ascii_case(m)).map(|(c, _)| *c);
+                    if m.eq_ignore_ascii_case("armonias") {
+                        self.settings.color_harmony = true;
+                    } else {
+                        self.settings.color_model = crate::colorui::ColorModel::ALL.iter().find(|(_, name)| name.eq_ignore_ascii_case(m)).map(|(c, _)| *c);
+                    }
                 }
             }
         }
@@ -1682,64 +1738,6 @@ impl App {
         }
     }
 
-    /// The document tabs above the canvas (macOS tab bar style).
-    pub(crate) fn doc_tabs(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let h = 30.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::hover());
-        let n = self.docs.len().max(1);
-        let w = (rect.width() / n as f32).min(260.0);
-        let mut close = None;
-        let mut activate = None;
-        for i in 0..self.docs.len() {
-            let r = Rect::from_min_size(egui::pos2(rect.left() + i as f32 * w, rect.top()), Vec2::new(w - 4.0, h - 4.0));
-            let resp = ui.interact(r, ui.id().with(("doctab", i)), egui::Sense::click());
-            let on = i == self.active;
-            let fill = if on { pal.card } else if resp.hovered() { pal.hover } else { pal.panel };
-            ui.painter().rect_filled(r, CornerRadius::same(8), fill);
-            if on {
-                ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
-            }
-            let t = &self.docs[i];
-            let label = format!("{}{}", t.title(), if t.dirty { " •" } else { "" });
-            ui.painter().text(egui::pos2(r.left() + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), if on { pal.ink } else { pal.muted });
-            let icon = Persona::for_kind(t.doc.kind).icon();
-            crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(r.left() + 16.0, r.center().y), Vec2::splat(13.0)), pal.muted);
-            let xr = Rect::from_center_size(egui::pos2(r.right() - 14.0, r.center().y), Vec2::splat(16.0));
-            let xresp = ui.interact(xr, ui.id().with(("doctab-x", i)), egui::Sense::click());
-            if resp.hovered() || on {
-                if xresp.hovered() {
-                    ui.painter().rect_filled(xr, CornerRadius::same(4), pal.sel);
-                }
-                crate::icons::paint(ui, "x", xr.shrink(3.0), pal.muted);
-            }
-            if xresp.clicked() {
-                close = Some(i);
-            } else if resp.clicked() {
-                activate = Some(i);
-            }
-        }
-        // "+" opens the New Document window.
-        let pr = Rect::from_center_size(egui::pos2(rect.left() + self.docs.len() as f32 * w + 14.0, rect.top() + (h - 4.0) / 2.0), Vec2::splat(22.0));
-        if pr.right() < rect.right() {
-            let resp = ui.interact(pr, ui.id().with("doctab-plus"), egui::Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(pr, CornerRadius::same(6), pal.hover);
-            }
-            crate::icons::paint(ui, "plus", pr.shrink(4.0), pal.muted);
-            if resp.on_hover_text(crate::keys::os("Nuevo documento (⌘N)")).clicked() {
-                self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
-            }
-        }
-        if let Some(i) = activate {
-            self.finish_pen();
-            self.active = i;
-        }
-        if let Some(i) = close {
-            self.close_doc(i);
-        }
-    }
-
     pub fn close_doc(&mut self, i: usize) {
         if i >= self.docs.len() {
             return;
@@ -1831,54 +1829,6 @@ impl App {
         });
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        ui.horizontal_centered(|ui| {
-            let hint = if self.hint.is_empty() { crate::tools::tool_hint(self.tool()).to_string() } else { self.hint.clone() };
-            ui.label(egui::RichText::new(hint).size(12.0).color(pal.muted));
-            if let Some((n, _)) = &self.notice {
-                ui.label(egui::RichText::new(n).size(12.0).color(pal.warn));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let Some(tab) = self.docs.get_mut(self.active) else { return };
-                let zoom = tab.zoom;
-                ui.menu_button(format!("{:.0} %", zoom * 100.0), |ui| {
-                    for z in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0] {
-                        if ui.button(format!("{:.0} %", z * 100.0)).clicked() {
-                            crate::canvas::set_zoom_center(tab, z);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Encajar en la ventana").clicked() {
-                        tab.need_fit = true;
-                        ui.close();
-                    }
-                });
-                let doc = &tab.doc;
-                let unit = doc.unit;
-                let k = unit.pts(doc.dpi);
-                if let Some(p) = tab.pages().get(tab.page) {
-                    let info = match doc.kind {
-                        DocKind::Pixel => format!("{} × {} px · {:.0} ppp · {}", (p.w * doc.dpi / 72.0).round(), (p.h * doc.dpi / 72.0).round(), doc.dpi, doc.color_mode.name()),
-                        _ => format!("{:.1} × {:.1} {} · {}", p.w / k, p.h / k, unit.short(), doc.color_mode.name()),
-                    };
-                    // The profile the colours show through, and an HDR view's exposure.
-                    let info = match (&doc.profile, doc.color_mode) {
-                        (_, ColorMode::Hdr) if tab.exposure != 0.0 => format!("{info} · exposición {:+.1}", tab.exposure),
-                        (Some(pr), _) if pr != crate::icc::SRGB => format!("{info} · {pr}"),
-                        _ => info,
-                    };
-                    ui.label(egui::RichText::new(info).size(12.0).color(pal.muted));
-                    let pname = if tab.masters_view { format!("Maestra {}", p.name) } else { format!("Página {} de {}", tab.page + 1, tab.pages().len()) };
-                    ui.label(egui::RichText::new(pname).size(12.0).color(pal.muted));
-                }
-                if let Some((_, pt)) = self.cursor_pt {
-                    ui.label(egui::RichText::new(format!("X {:.1}  Y {:.1} {}", pt.x / k, pt.y / k, unit.short())).size(12.0).color(pal.faint));
-                }
-            });
-        });
-    }
 }
 
 /// Colours for the canvas overlays.
@@ -1888,9 +1838,4 @@ pub fn overlay_colors(pal: &Pal) -> (Color32, Color32, Color32) {
     let margin = Color32::from_rgb(0xC0, 0x4B, 0xD6);
     let _ = pal;
     (sel, guide, margin)
-}
-
-pub fn id_of(a: &Affine) -> [u64; 6] {
-    let c = a.as_coeffs();
-    [c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), c[3].to_bits(), c[4].to_bits(), c[5].to_bits()]
 }

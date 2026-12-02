@@ -218,6 +218,95 @@ página es el bastidor.
 - Plumilla caligráfica editable en el Lienzo; contenido de marcos elegible con un segundo clic.
 - Pendiente: probar a mano la importación con más PDF reales (fuentes Type 3, mallas).
 
+## Graph, Chart y Stitch (hecho el 1 de diciembre de 2026, segunda parte)
+
+- Graph por categorías (Ideas y jerarquías, Procesos y proyectos, Niveles y conjuntos, Sistemas
+  y datos) con diez tipos nuevos: bloques, DFD (procesos por su verbo, entidades, almacenes «D1»),
+  Ishikawa (espina, categorías y causas), cuadro sinóptico con llaves, pirámide, embudo, Venn
+  (un elemento unido a otro conjunto va en el cruce), entidad-relación (bandas, PK/FK, patas de
+  gallo), UML (compartimentos, herencia con triángulo hueco) y Gantt (días, fases, avance, hitos,
+  dependencias, fecha de inicio con meses y fines de semana; arrastrar una tarea cambia su día).
+- Puntas nuevas en todos los modos: triángulo y rombo huecos, y las cinco cardinalidades ER.
+- Graph con la Selección: un clic elige nodo o conector, el espacio vacío el diagrama entero; la
+  herramienta Diagrama ya no crea nodos al deseleccionar. Sin halo: contorno de la forma con
+  tiradores de Draw (tamaño, giro), «+» en los cuatro lados para nodos nuevos, texto como en Form
+  (familia, tamaño, negrita, cursiva, color, alineación), trazo propio, el nodo inicial se mueve
+  solo y las puntas tienen tamaño propio.
+- Chart con la Selección: título, subtítulo, leyenda, etiquetas y títulos de ejes y etiquetas de
+  datos se eligen y cambian uno a uno (texto, tamaño, color, negrita, mostrar) y los títulos y la
+  leyenda se arrastran; una barra elige su serie y la leyenda su serie o categoría.
+- Rueda de colores: armonía digital (RGB) o artística (RYB), compuesta y sombras; aplica los
+  colores tal como se ven con cualquier «Vista».
+- Stitch: vista previa en caché por zoom (redibujo rápido), dibujo simple al simular o arrastrar,
+  y el paso del hilo (saltos) de donde termina a donde vuelve a empezar.
+- Pendiente en Stitch: observar StitchConsole (no estaba instalado en este Mac al revisarlo).
+- Pendiente en Graph: calles y contenedores, saltos de línea en cruces, Gantt con recursos y ruta
+  crítica, Venn con más de cuatro conjuntos proporcionales.
+
+## Paletas ordenadas y coherentes (hecho el 2 de diciembre de 2026)
+
+- Secciones y paletas con el chevrón a la derecha de su nombre: un clic las pliega y así se
+  quedan. Las listas desplegables llevan el chevrón a la derecha y siguen abiertas hasta elegir o
+  hacer clic fuera.
+- Las opciones muestran solo las de la herramienta elegida. Formas y figuras: la lista de gráficos
+  y los ajustes de cada figura, en la paleta y en el Lienzo, también al volver a elegirla
+  (rectángulo y elipse por dos o tres puntos, esquinas; triángulo escaleno, isósceles o
+  equilátero con ángulos y redondeo; polígono y estrella con lados o puntas, radios y redondeo;
+  engranaje con dientes, círculos de cabeza, paso, holgura y raíz, y cara del diente).
+- Fuera el Pincel vectorial (el ancho variable sigue en Trazado).
+- Selección: Posición y tamaño (posición, tamaño, giro, inclinación y reflejos), Duplicación
+  avanzada (Reflejar), Matriz de repetición (Ninguna, Radial, Cuadrícula, Simetría, Lineal),
+  Agrupar y Desagrupar, Trazados (Combinar, Descombinar, Cerrar trazado, Invertir dirección),
+  Geometría (Añadir, Sustraer, Intersección, Excluir, Dividir), Máscara de recorte (Crear,
+  Liberar), Alinear y distribuir respecto al Lienzo o a los objetos, como grupo o uno a uno, y
+  además Extruir y Efectos.
+- Relleno (antes Degradado): rellenos apilables con su opacidad y fusión (15 modos) y la paleta
+  Color con sus sistemas (RGB, CMYK, HSB, LAB, Gris) y las Armonías dentro. Trazado: todos los
+  ajustes del trazo, trazos apilables con opacidad y fusión, Grosor variable y Pinceles en una
+  sola lista. El primer relleno y el primer trazado siempre están en la lista.
+- Todas las deformaciones en una lista (Arco … Embudo, Perspectiva), con controles en la paleta y
+  en el Lienzo. Extruir rediseñado (tipos, color del fondo, luz y biselado).
+- Cualquier forma o texto sirve de marco de imagen (menú contextual). Muestras: tinte (%) de las
+  tintas planas. Pack: Ataúd, Corazón, Caja de leche, Caja trapezoidal con tapa, Caja ovoide,
+  Caja curva y Estrella decorativa.
+- Archivo › Combinar datos (CSV o TSV en los campos «Nombre» del texto; un documento con la página
+  repetida por registro). Edición: Duplicación avanzada y Matriz de repetición (también en el
+  menú contextual); los menús atenúan lo que no se puede usar; Desbloquear objeto y Mostrar
+  objetos ocultos.
+- Board: relleno y contorno por celda; tablas dentro del texto que viajan con él de marco en
+  marco enlazado.
+- Documentos nuevos en CMYK en todos los modos; líneas múltiples hacia dentro (sin ancho variable
+  ni plumilla); Lienzo (antes Página) con «Recortar a la selección»; Recortar y Cuchilla cortan
+  objetos e imágenes en Draw y Form; patrones de línea con esquinas iguales y Altura.
+- SVG de otros programas (Inkscape, Illustrator…): sus textos llegan como texto editable (cada
+  línea, con sus tramos en su fuente, peso, cursiva, color, subrayado, espaciado y anclaje), sus
+  trazados de recorte como máscaras de recorte y sus capas como capas.
+- Pendiente: observar templatemaker.nl (las cajas nuevas se hicieron sin consultarlo); las tablas
+  dentro del texto pasan enteras al marco siguiente (no se parten por filas).
+
+## Pendientes resueltos (2 de diciembre de 2026, segunda parte)
+
+- Pack, tras observar templatemaker.nl: Ataúd de bandeja y tapa (holgura %) con paredes dobles
+  plegadas hacia dentro y sin pegamento; Corazón (elipse inclinada, cortada y reflejada: forma e
+  inclinación) y Huevo de base y tapa, cada una un tubo con dientes de pegado entre una tapa
+  exterior y otra interior; Trapecio con largo y ancho distintos arriba y abajo, guardapolvos y
+  hueco para el pulgar; Caja curva de solapas con los laterales en arco (curva en mm); Estrella
+  de 3 a 12 puntas, su hondo y un agujero para colgarla; Leche con el alto del tejado, aleta
+  biselada y esquinas redondeadas. Sus ajustes propios en «Medidas». El sangrado ya no dibuja
+  curvas sueltas (la simplificación de la unión se hace contorno a contorno y se descarta si se
+  sale).
+- Stitch, tras observar StitchConsole (web envuelta en una app; solo sus páginas públicas, sin
+  cuenta): relleno de motivos y corrido de motivos (12 motivos propios), relleno con dibujo
+  («program split»: ladrillos, ondas, escamas, celosía, hexágonos, greca, cadenas, espigas) y
+  sello tallado, aplicación (línea de colocación, parada, sujeción, parada, satén), orden
+  optimizado (menos cambios de hilo y saltos sin cambiar el dibujo), las copias de la Matriz de
+  repetición se bordan (y la Matriz dice cuántas puntadas suman), girar un objeto gira sus
+  puntadas, texto en arco por ángulo y monogramas de dos o tres iniciales con siete marcos.
+- Tablas dentro del texto: siguen fila a fila en el marco enlazado siguiente, con el encabezado
+  otra vez si se repite; cada parte se elige y edita como en Board y lo editado vuelve a la tabla.
+- Pendiente en Stitch: más formatos de máquina (VP3, XXX, U01, TBF, PMV), que StitchConsole
+  exporta; aquí siguen DST, PES, PEC, JEF y EXP.
+
 ## Plataformas
 
 - macOS (Apple Silicon e Intel), Windows (x64 y ARM64) y Linux (amd64 y arm64): compilan en

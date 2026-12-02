@@ -608,6 +608,41 @@ impl App {
                     }
                 });
             });
+            // The chosen cells' own fill and outline.
+            if range.is_some() {
+                ui.add_space(4.0);
+                let (look_fill, look_border) = t0.cell_look(t0.anchor(ra, ca).0, t0.anchor(ra, ca).1).map(|l| (l.fill, l.border)).unwrap_or((None, None));
+                let mut new_look: Option<(Option<Rgba>, Option<(Rgba, f64)>)> = None;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Relleno").size(12.0));
+                    let mut c = look_fill.unwrap_or(Rgba::CLEAR);
+                    if crate::colorui::edit_or_none(ui, &mut c) {
+                        new_look = Some(((c.a > 0.0).then_some(c), look_border));
+                    }
+                    ui.label(RichText::new("Contorno").size(12.0));
+                    let (mut bc, mut bw) = look_border.unwrap_or((Rgba::CLEAR, 1.0));
+                    if crate::colorui::edit_or_none(ui, &mut bc) {
+                        new_look = Some((look_fill, (bc.a > 0.0).then_some((bc, bw.max(0.25)))));
+                    }
+                    if look_border.is_some() && crate::theme::num_field!(ui, &mut bw, 0.0..=20.0, ui.add(egui::DragValue::new(&mut bw).range(0.0..=20.0).speed(0.1).max_decimals(2).suffix(" pt"))).changed() {
+                        new_look = Some((look_fill, Some((bc, bw))));
+                    }
+                });
+                if (look_fill.is_some() || look_border.is_some()) && ui.small_button("Como la tabla").on_hover_text("Quita el relleno y el contorno propios de las celdas elegidas").clicked() {
+                    new_look = Some((None, None));
+                }
+                if let Some((f, b)) = new_look {
+                    self.table_edit(id, "Relleno y contorno de celdas", |tb| {
+                        for r in ra..=rb {
+                            for c in ca..=cb {
+                                if !tb.covered(r, c) {
+                                    tb.set_cell_look(r, c, f, b);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
             if let Some((r, c, _, _)) = range {
                 let (r, c) = t0.anchor(r, c);
                 ui.add_space(4.0);
@@ -999,7 +1034,7 @@ impl App {
             bleed: 0.0,
             dpi: 300.0,
             unit: Unit::Mm,
-            color: ColorMode::Rgb,
+            color: ColorMode::Cmyk,
             profile: None,
             transparent: false,
         });

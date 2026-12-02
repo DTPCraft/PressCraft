@@ -22,8 +22,8 @@ impl BoolOp {
         match self {
             BoolOp::Add => "Añadir",
             BoolOp::Subtract => "Sustraer",
-            BoolOp::Intersect => "Formar intersección",
-            BoolOp::Xor => "Excluir superposición",
+            BoolOp::Intersect => "Intersección",
+            BoolOp::Xor => "Excluir",
             BoolOp::Divide => "Dividir",
         }
     }
@@ -71,28 +71,52 @@ pub fn flatten(path: &BezPath) -> Contours {
 }
 
 fn to_bez(shapes: &[Vec<Vec<[f64; 2]>>]) -> BezPath {
-    let mut b = BezPath::new();
+    // Fit smooth curves back where the polygon came from curves; corners stay corners.
+    // Flattened curves bend a few degrees per vertex; real corners turn much more. Each outline
+    // on its own: fitted all together, one outline could run on into the next.
+    let opts = kurbo::simplify::SimplifyOptions::default().angle_thresh(0.25);
+    let mut out = BezPath::new();
     for shape in shapes {
         for c in shape {
             if c.len() < 3 {
                 continue;
             }
+            let mut b = BezPath::new();
             b.move_to((c[0][0], c[0][1]));
             for p in &c[1..] {
                 b.line_to((p[0], p[1]));
             }
             b.close_path();
+            let simplified = kurbo::simplify::simplify_bezpath(b.elements().iter().cloned(), 0.12, &opts);
+            // A fit that strays outside the outline (a wild curve near a sharp turn) isn't kept.
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for p in c {
+                x0 = x0.min(p[0]);
+                y0 = y0.min(p[1]);
+                x1 = x1.max(p[0]);
+                y1 = y1.max(p[1]);
+            }
+            let slack = 1.0 + 0.02 * (x1 - x0).max(y1 - y0);
+            let inside = |p: kurbo::Point| p.x >= x0 - slack && p.x <= x1 + slack && p.y >= y0 - slack && p.y <= y1 + slack;
+            let tame = simplified.elements().iter().all(|el| match el {
+                kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => inside(*p),
+                kurbo::PathEl::QuadTo(a, p) => inside(*a) && inside(*p),
+                kurbo::PathEl::CurveTo(a, b2, p) => inside(*a) && inside(*b2) && inside(*p),
+                kurbo::PathEl::ClosePath => true,
+            });
+            let part = if simplified.elements().is_empty() || !tame { b } else { simplified };
+            for (k, el) in part.elements().iter().enumerate() {
+                if k == 0 && !matches!(el, kurbo::PathEl::MoveTo(_)) {
+                    out.move_to((c[0][0], c[0][1]));
+                }
+                out.push(*el);
+            }
+            if !matches!(out.elements().last(), Some(kurbo::PathEl::ClosePath)) {
+                out.close_path();
+            }
         }
     }
-    // Fit smooth curves back where the polygon came from curves; corners stay corners.
-    // Flattened curves bend a few degrees per vertex; real corners turn much more.
-    let opts = kurbo::simplify::SimplifyOptions::default().angle_thresh(0.25);
-    let simplified = kurbo::simplify::simplify_bezpath(b.elements().iter().cloned(), 0.12, &opts);
-    if simplified.elements().is_empty() {
-        b
-    } else {
-        simplified
-    }
+    out
 }
 
 fn op(a: &Contours, b: &Contours, rule: OverlayRule) -> Vec<Vec<Vec<[f64; 2]>>> {

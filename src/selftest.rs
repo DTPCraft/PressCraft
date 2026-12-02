@@ -50,7 +50,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartexpand" | "graphline" | "graphmove" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "linepatterns" | "fxwarp" | "stylecolor" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "chartframe" | "graphframe") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartpart" | "chartexpand" | "graphline" | "graphmove" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "linepatterns" | "fxwarp" | "stylecolor" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "stitchkinds" | "chartframe" | "graphframe") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
         // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
         // and drags it to the right, still held for the picture; =tabhover rests on the left
         // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
@@ -501,9 +501,39 @@ pub fn run() -> bool {
     // SVG back in.
     let svg_in = crate::fileio::import_svg(&dir.join("prueba.svg"));
     check("importar SVG", svg_in.map(|(n, w, _)| !n.is_empty() && w > 100.0).unwrap_or(false), &mut r);
+    // Another program's SVG: its texts come in as editable text (each line, its spans in their
+    // own format), its clipping paths as clipping masks and its layers as layers.
+    let foreign_svg = dir.join("ajeno.svg");
+    let wrote = std::fs::write(
+        &foreign_svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="400" height="300" viewBox="0 0 200 150">
+  <defs><clipPath id="c"><circle cx="50" cy="50" r="30"/></clipPath>
+  <linearGradient id="g"><stop offset="0" stop-color="#3366CC"/><stop offset="1" stop-color="#FFFFFF"/></linearGradient></defs>
+  <g inkscape:groupmode="layer" id="layer1" inkscape:label="Fondo"><rect width="200" height="150" fill="#EEEEEE"/></g>
+  <g inkscape:groupmode="layer" id="layer2" inkscape:label="Arte">
+    <g clip-path="url(#c)"><rect x="10" y="10" width="90" height="90" fill="url(#g)"/></g>
+    <text x="20" y="120" font-family="Helvetica" font-size="12" fill="#CC0000">Hola <tspan font-weight="bold">mundo</tspan></text>
+    <text x="100" y="20" font-size="10" text-anchor="middle"><tspan x="100" y="20">Uno</tspan><tspan x="100" dy="12">Dos</tspan></text>
+  </g>
+</svg>"##,
+    )
+    .is_ok();
+    let opened = crate::fileio::open_any(&foreign_svg);
+    let ok = wrote
+        && opened.as_ref().is_ok_and(|d| {
+            let layers: Vec<&str> = d.pages[0].layers.iter().map(|l| l.name.as_str()).collect();
+            let all: Vec<&Node> = d.pages[0].layers.iter().flat_map(|l| l.children.iter()).collect();
+            let texts: Vec<String> = all.iter().filter_map(|n| if let Kind::Text(t) = &n.kind { d.stories.iter().find(|s| s.id == t.story).map(|s| s.paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("/")) } else { None }).collect();
+            let bold_span = d.stories.iter().any(|s| s.paras.iter().any(|p| p.text == "Hola mundo" && p.runs.len() == 2 && p.runs[0].fmt.color.r > 0.7));
+            let clip = all.iter().any(|n| n.name == "Máscara de recorte" && !n.children.is_empty());
+            // The drawing is scaled by its viewBox: the text sits at twice its coordinates.
+            let placed = all.iter().any(|n| matches!(&n.kind, Kind::Text(t) if (t.xf.a().translation().x - 40.0).abs() < 1.0));
+            layers == ["Fondo", "Arte"] && texts.len() == 3 && texts.iter().any(|t| t == "Uno") && texts.iter().any(|t| t == "Dos") && bold_span && clip && placed
+        });
+    check("un SVG ajeno trae sus textos editables, máscaras de recorte y capas", ok, &mut r);
     // The Shape tool's shapes fill their box; the spiral stays open.
     for k in ShapeKind::ALL {
-        let b = Geom::Preset { kind: k, w: 100.0, h: 80.0, a: k.default_param() }.to_bez();
+        let b = Geom::Preset { kind: k, w: 100.0, h: 80.0, a: k.default_param(), x: [0.0; 4] }.to_bez();
         let bb = kurbo::Shape::bounding_box(&b);
         let closed = matches!(b.elements().last(), Some(kurbo::PathEl::ClosePath));
         let fits = bb.x0 > -0.6 && bb.y0 > -0.6 && bb.x1 < 100.6 && bb.y1 < 80.6 && bb.width() > 60.0 && bb.height() > 40.0;
@@ -1313,13 +1343,57 @@ fn graph_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     let mut all_ok = true;
     for k in DiagramKind::ALL {
         let d = graph::example(k);
-        let l = graph::layout(&d, fonts);
+        let mut l = graph::layout(&d, fonts);
+        // A Venn's sets cross by design (and hold what's in them): only what's in them counts.
+        if k == DiagramKind::Venn {
+            l.nodes.retain(|n| n.depth != 1);
+        }
         let o = overlaps(&l);
-        let placed = l.nodes.len() == d.nodes.len();
+        let placed = l.nodes.len() == d.nodes.len() || k == DiagramKind::Venn;
         all_ok &= o == 0 && placed;
         report.push(format!("{} {}/{}{}", k.short(), l.nodes.len(), d.nodes.len(), if o > 0 { format!(", {o} encimados") } else { String::new() }));
     }
-    check(&format!("diagramas: los seis tipos se ordenan solos sin nodos encimados ({})", report.join(" · ")), all_ok, r);
+    check(&format!("diagramas: los {} tipos se ordenan solos sin nodos encimados ({})", DiagramKind::ALL.len(), report.join(" · ")), all_ok, r);
+    // The later kinds draw what makes them what they are.
+    {
+        let has = |k: DiagramKind| graph::layout(&graph::example(k), fonts);
+        let gantt = has(DiagramKind::Gantt);
+        let gantt_ok = gantt.decor.iter().filter(|dc| dc.node.is_some()).count() >= 10 && gantt.labels.iter().any(|lb| lb.text.starts_with("Semana")) && gantt.edges.iter().any(|e| e.link.is_some() && e.arrow.is_some());
+        let ish = has(DiagramKind::Ishikawa);
+        let ish_ok = ish.edges.len() + 1 == ish.nodes.len() && !ish.decor.is_empty();
+        let venn = has(DiagramKind::Venn);
+        let venn_ok = venn.nodes.iter().filter(|n| n.path.is_some()).count() == 3;
+        let pyr = has(DiagramKind::Pyramid);
+        let pyr_ok = pyr.nodes.iter().all(|n| n.path.is_some()) && pyr.nodes.windows(2).all(|w| w[1].rect.width() > w[0].rect.width());
+        let fun = has(DiagramKind::Funnel);
+        let fun_ok = fun.nodes.windows(2).all(|w| w[1].rect.width() < w[0].rect.width()) && fun.nodes.iter().all(|n| n.text_rect.is_some_and(|t| t.intersect(n.rect).area() > 0.0));
+        let er = has(DiagramKind::Er);
+        let er_ok = er.nodes.iter().all(|n| n.band.is_some() && n.lines.iter().any(|l| l.rule)) && er.edges.iter().all(|e| e.head == crate::model::ArrowHead::CrowMany && e.tail_head == crate::model::ArrowHead::CrowOne);
+        let uml = has(DiagramKind::Uml);
+        let uml_ok = uml.edges.iter().filter(|e| e.link.is_none()).all(|e| e.tail_head == crate::model::ArrowHead::HollowTriangle) && uml.nodes.iter().any(|n| n.lines.iter().filter(|l| l.rule).count() == 2);
+        let syn = has(DiagramKind::Synoptic);
+        let syn_ok = syn.edges.len() == graph::example(DiagramKind::Synoptic).nodes.iter().filter(|n| graph::example(DiagramKind::Synoptic).kids(n.id).len() > 0).count();
+        let dfd = has(DiagramKind::Dfd);
+        let shapes: Vec<NodeShape> = dfd.nodes.iter().map(|n| n.shape).collect();
+        let dfd_ok = shapes.contains(&NodeShape::Store) && shapes.contains(&NodeShape::Circle) && shapes.contains(&NodeShape::Rect);
+        let ok = gantt_ok && ish_ok && venn_ok && pyr_ok && fun_ok && er_ok && uml_ok && syn_ok && dfd_ok;
+        check(&format!("diagramas nuevos: Gantt con barras, semanas y dependencias ({gantt_ok}), Ishikawa con espina y espinas ({ish_ok}), Venn de tres círculos ({venn_ok}), pirámide y embudo por niveles ({pyr_ok}, {fun_ok}), ER con bandas y patas de gallo ({er_ok}), UML con herencia y compartimentos ({uml_ok}), sinóptico con llaves ({syn_ok}), DFD con procesos, entidades y almacenes ({dfd_ok})"), ok, r);
+        // A Gantt's days: written in the outline and read back; a task after what leads to it.
+        let g = graph::example(DiagramKind::Gantt);
+        let mut back = Diagram::new(DiagramKind::Gantt);
+        graph::apply_outline(&mut back, &graph::to_outline(&g));
+        let days = |d: &Diagram, name: &str| d.nodes.iter().find(|n| n.text == name).and_then(|n| n.days);
+        let span = graph::gantt_days(&g);
+        let id_of = |name: &str| g.nodes.iter().find(|n| n.text == name).map(|n| n.id).unwrap_or(0);
+        let after = span.get(&id_of("Bocetos")).map(|s| s.0).unwrap_or(-1.0) >= span.get(&id_of("Requisitos")).map(|s| s.1).unwrap_or(99.0);
+        let phase = span.get(&id_of("Planificación")).copied() == Some((0.0, 5.0));
+        check(&format!("Gantt: duraciones de ida y vuelta por texto ({:?}, hito {:?}), una tarea empieza tras la que lleva a ella ({after}) y una fase abarca sus tareas ({phase})", days(&back, "Requisitos"), days(&back, "Publicación")), days(&back, "Requisitos") == Some(3.0) && days(&back, "Publicación") == Some(0.0) && after && phase, r);
+        // Dates: a Gantt with a first day shows months and the days of the month.
+        let mut dated = graph::example(DiagramKind::Gantt);
+        dated.day0 = "2026-12-01".into();
+        let dl = graph::layout(&dated, fonts);
+        check("Gantt con fecha: meses por su nombre y días del mes", dl.labels.iter().any(|lb| lb.text == "diciembre 2026") && graph::parse_day("01/12/2026") == graph::parse_day("2026-12-01") && graph::parse_day("2026-12-01").is_some(), r);
+    }
     // Org chart: each level under the one above, each parent centred over its children.
     let org = graph::example(DiagramKind::OrgChart);
     let l = graph::layout(&org, fonts);
@@ -1528,7 +1602,7 @@ fn chart_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     let mut flow = crate::graph::example(crate::graph::DiagramKind::Flow);
     let target = flow.nodes.iter().find(|n| n.parent.is_some()).map(|n| n.id).unwrap_or(0);
     if let Some(n) = flow.node_mut(target) {
-        n.look = crate::graph::LineLook { route: Some(crate::graph::LinkStyle::Elbow), start: Some(ArrowHead::Circle), end: Some(ArrowHead::None), dash: crate::graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(3.0), mid: None };
+        n.look = crate::graph::LineLook { route: Some(crate::graph::LinkStyle::Elbow), start: Some(ArrowHead::Circle), end: Some(ArrowHead::None), dash: crate::graph::LineDash::Dotted, color: Some(Rgba::hex(0xFF3B30)), width: Some(3.0), mid: None, head_size: None, tail_size: None };
     }
     let l = crate::graph::layout(&flow, fonts);
     let looked = l.edges.iter().find(|e| e.to == target && e.link.is_none()).is_some_and(|e| e.arrow.is_none() && e.tail.is_some() && e.tail_head == ArrowHead::Circle && e.dotted && (e.width - 3.0).abs() < 1e-9 && e.path.elements().len() >= 3);
@@ -1780,6 +1854,159 @@ fn pack_stitch_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     }
     let st = d.stats();
     check(&format!("bordados: relleno dentro de la forma, corrido en la línea, y DST, PES, PEC, JEF y EXP se leen igual ({} puntadas, {} colores{})", st.stitches, st.colors, if wrong.is_empty() { String::new() } else { format!("; fallan {}", wrong.join(", ")) }), filled && kinds && st.colors == 2 && wrong.is_empty(), r);
+    // Stitch after StitchConsole: motif fill (whole motifs inside), program split (the needle
+    // where the rows cross the bricks' joints), the carving stamp (points on the star), appliqué
+    // (two stops), the sewing order (fewer thread changes), the repeat's copies sewn, turning
+    // the object turns the rows, and text on an arc.
+    use crate::stitch::{Block, StitchKind as SK, StitchSpec as SS};
+    let mm = crate::stitch::MM;
+    let shape = |id: u64, geom: Geom, x: f64, y: f64, spec: SS| {
+        let mut n = Node::new(id, "Forma", Kind::Shape(ShapeData { geom, fill: Paint::Solid(Rgba::hex(0x2E7D6B)), stroke: StrokeStyle::default(), xf: Xf::translate(x, y), frame: false }));
+        n.stitch = Some(Box::new(spec));
+        n
+    };
+    let big = 40.0 * mm;
+    let circle = shape(3, Geom::Ellipse { w: big, h: big }, 0.0, 0.0, SS { kind: SK::Motif, motif_size: 6.0, motif_gap: 1.0, angle: 0.0, ..SS::default() });
+    let mb = crate::stitch::node_blocks(&circle, &doc, &layouts);
+    let r0 = big / 2.0;
+    let motifs_in = mb.first().is_some_and(|b| b.stitches() > 100 && b.pts.iter().all(|(p, _)| p.distance(kurbo::Point::new(r0, r0)) <= r0 + 0.5));
+    let rect = Geom::Rect { w: big, h: big, r: 0.0, rc: None, ck: None };
+    let split = shape(4, rect.clone(), 0.0, 0.0, SS { kind: SK::Split, pattern: crate::stitchmore::SplitPattern::Bricks, pattern_size: 8.0, angle: 0.0, underlay: false, pull: 0.0, ..SS::default() });
+    let sb = crate::stitch::node_blocks(&split, &doc, &layouts);
+    let cell = 8.0 * mm;
+    let on_joint = sb.first().map(|b| b.pts.iter().filter(|(p, _)| {
+        let u = (p.x / cell).fract();
+        u.min(1.0 - u) * cell < 0.05 * mm || ((p.x / cell - 0.5).rem_euclid(1.0)).min(1.0 - (p.x / cell - 0.5).rem_euclid(1.0)) * cell < 0.05 * mm
+    }).count()).unwrap_or(0);
+    let plain = shape(5, rect.clone(), 0.0, 0.0, SS { kind: SK::Fill, angle: 0.0, underlay: false, pull: 0.0, ..SS::default() });
+    let stamped = shape(6, rect.clone(), 0.0, 0.0, SS { kind: SK::Split, pattern: crate::stitchmore::SplitPattern::Stamp, motif: crate::stitchmore::Motif::Star, pattern_size: 30.0, angle: 0.0, underlay: false, pull: 0.0, ..SS::default() });
+    let count = |n: &Node| crate::stitch::node_blocks(n, &doc, &layouts).iter().map(|b| b.stitches()).sum::<usize>();
+    let stamp_more = count(&stamped) > count(&plain) + 20;
+    let app = shape(7, rect.clone(), 0.0, 0.0, SS { kind: SK::Applique, width: 3.0, ..SS::default() });
+    let ab = crate::stitch::node_blocks(&app, &doc, &layouts);
+    let stops = ab.len() == 3 && !ab[0].stop && ab[1].stop && ab[2].stop && crate::stitch::Design::from_blocks("A", &ab).stitches.iter().filter(|s| s.2 == crate::stitch::Cmd::Color).count() == 2;
+    let red = Rgba::hex(0xD62828);
+    let blue = Rgba::hex(0x1E6FD9);
+    let sq_at = |x: f64, c: Rgba| Block { color: c, pts: vec![(kurbo::Point::new(x, 0.0), false), (kurbo::Point::new(x + 10.0, 0.0), false), (kurbo::Point::new(x + 10.0, 10.0), false)], stop: false };
+    let order = vec![sq_at(0.0, red), sq_at(100.0, blue), sq_at(200.0, red), sq_at(300.0, blue)];
+    let changes = |bs: &[Block]| crate::stitch::Design::from_blocks("O", bs).colors.len();
+    let fewer = changes(&crate::stitchmore::sew_order(order.clone())) == 2 && changes(&order) == 4;
+    let mut rep = shape(8, Geom::Ellipse { w: 10.0 * mm, h: 10.0 * mm }, 50.0 * mm, 0.0, SS::default());
+    rep.repeat = Some(Repeat::new(RepeatKind::Radial, kurbo::Rect::new(50.0 * mm, 0.0, 60.0 * mm, 10.0 * mm)));
+    let copies = rep.repeat_instances().map(|c| c.len()).unwrap_or(0);
+    let mut pg = doc.pages[0].clone();
+    if let Some(l) = pg.layers.first_mut() {
+        l.children = vec![rep];
+    }
+    let sewn_copies = crate::stitch::page_blocks(&pg, &doc, &layouts).len();
+    let turned = {
+        let mut a = shape(9, rect.clone(), 0.0, 0.0, SS { kind: SK::Fill, angle: 0.0, underlay: false, lock: false, ..SS::default() });
+        if let Kind::Shape(s) = &mut a.kind {
+            s.xf = Xf::from(kurbo::Affine::rotate(std::f64::consts::FRAC_PI_2));
+        }
+        let b = crate::stitch::node_blocks(&a, &doc, &layouts);
+        // Rows that turned with it run up and down: most stitches move along y, hardly along x.
+        b.first().is_some_and(|b| b.pts.windows(2).filter(|w| !w[1].1).take(60).filter(|w| (w[1].0.x - w[0].0.x).abs() < 0.3 * mm && (w[1].0.y - w[0].0.y).abs() > 1.0 * mm).count() >= 30)
+    };
+    let mut word_doc = crate::sample::sample_document();
+    let st = crate::svgtext::SvgText { runs: vec![crate::svgtext::SvgRun { text: "ARCO".into(), families: vec![], weight: 400, italic: false, size: 20.0, color: Rgba::BLACK, underline: false, strike: false, tracking: 0.0, family: crate::text::DEFAULT_FAMILY.into(), style: "Regular".into() }], opacity: 1.0, xf: kurbo::Affine::translate((100.0, 100.0)), anchor: 0.0, width: Some(60.0), layer: None };
+    let mut word = crate::svgtext::text_node(&mut word_doc, &st);
+    crate::stitchui::text_on_arc(&mut word, 180.0);
+    let arc_ok = matches!(&word.kind, Kind::Text(t) if t.opts.path.as_ref().is_some_and(|p| {
+        let len: f64 = p.path.to_bez().segments().map(|s| kurbo::ParamCurveArclen::arclen(&s, 0.1)).sum();
+        (len - 60.0).abs() < 1.0 && (t.w - 2.0 * 60.0 / std::f64::consts::PI).abs() < 1.0
+    }));
+    // A table in text goes on row by row in the next linked frame, its header again on top, and
+    // what's edited in that part goes back to the table.
+    let split_ok = {
+        let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
+            title: "Tablas".into(),
+            kind: DocKind::Layout,
+            w: 600.0,
+            h: 600.0,
+            pages: 1,
+            facing: false,
+            margins: 20.0,
+            columns: 1,
+            gutter: 12.0,
+            bleed: 0.0,
+            dpi: 72.0,
+            unit: Unit::Mm,
+            color: ColorMode::Cmyk,
+            profile: None,
+            transparent: false,
+        });
+        let cf = CharFmt { family: crate::text::DEFAULT_FAMILY.into(), style: "Regular".into(), size: 11.0, ..CharFmt::default() };
+        let (f1, sid) = crate::sample::text_node(&mut doc, "Marco 1", 40.0, 40.0, 200.0, 300.0, vec![Para::new("Antes de la tabla.", "[Párrafo básico]", cf.clone(), ParaFmt::default())], 1);
+        let f2id = doc.new_id();
+        let mut f2 = f1.clone();
+        f2.id = f2id;
+        if let Kind::Text(t) = &mut f2.kind {
+            t.xf = Xf::translate(320.0, 40.0);
+            t.h = 500.0;
+        }
+        let tid = doc.new_id();
+        let mut tb = TableData::new(200.0, 400.0, 20, 3);
+        tb.keep_whole = false;
+        tb.header = true;
+        tb.heads = 1;
+        tb.repeat_header = true;
+        for r in 1..20 {
+            tb.set_cell(r, 0, &format!("Fila {r}"));
+        }
+        let table = Node::new(tid, "Tabla", Kind::Shape(ShapeData { geom: Geom::Table(Box::new(tb)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(40.0, 40.0), frame: false }));
+        if let Some(st) = doc.stories.iter_mut().find(|s| s.id == sid) {
+            st.frames.push(f2id);
+            let mut p = Para::new("", "[Párrafo básico]", cf.clone(), ParaFmt::default());
+            p.anchor = Some(tid);
+            st.paras.push(p);
+        }
+        if let Some(l) = doc.pages[0].layers.first_mut() {
+            l.children.extend([f1, f2, table]);
+        }
+        let mut tab = crate::app::DocTab::new(doc, None);
+        tab.touch();
+        tab.relayout(fonts);
+        let table_of = |tab: &crate::app::DocTab, id: u64| match tab.doc.get(id).map(|n| &n.kind) {
+            Some(Kind::Shape(ShapeData { geom: Geom::Table(t), .. })) => Some((**t).clone()),
+            _ => None,
+        };
+        let view = table_of(&tab, tid).and_then(|t| t.view);
+        let mut part: Option<(u64, TableData)> = None;
+        for l in &tab.doc.pages[0].layers {
+            l.walk(&mut |n| {
+                if let Kind::Shape(ShapeData { geom: Geom::Table(t), .. }) = &n.kind {
+                    if t.part.as_ref().is_some_and(|p| p.of == tid) {
+                        part = Some((n.id, (**t).clone()));
+                    }
+                }
+            });
+        }
+        let placed = part.as_ref().and_then(|(id, _)| tab.doc.get(*id).and_then(|n| n.page_bounds())).is_some_and(|b| b.x0 > 300.0);
+        let shape_ok = match (view, &part) {
+            (Some(k), Some((_, p))) => k > 1 && k < 20 && p.rows == 1 + (20 - k) && p.cell(0, 0) == "Columna 1" && p.cell(1, 0) == format!("Fila {k}"),
+            _ => false,
+        };
+        // Edit the part's first body row: it goes back to the table.
+        let back = match (view, part) {
+            (Some(k), Some((pid, _))) => {
+                if let Some(Kind::Shape(ShapeData { geom: Geom::Table(t), .. })) = tab.doc.get_mut(pid).map(|n| &mut n.kind) {
+                    t.set_cell(1, 0, "Editado");
+                }
+                tab.touch();
+                tab.relayout(fonts);
+                table_of(&tab, tid).is_some_and(|t| t.cell(k, 0) == "Editado")
+            }
+            _ => false,
+        };
+        shape_ok && placed && back
+    };
+    check(&format!("tablas en el texto: siguen fila a fila en el marco enlazado, con el encabezado otra vez, y lo editado allí vuelve a la tabla ({split_ok})"), split_ok, r);
+    check(
+        &format!("bordados como StitchConsole: motivos dentro ({motifs_in}), dibujo en las juntas ({on_joint} puntos), sello ({stamp_more}), aplicación con dos paradas ({stops}), orden con menos cambios ({fewer}), {sewn_copies} de {copies} copias bordadas, filas que giran con el objeto ({turned}), texto en arco ({arc_ok})"),
+        motifs_in && on_joint > 30 && stamp_more && stops && fewer && copies > 1 && sewn_copies == copies && turned && arc_ok,
+        r,
+    );
     // Graph: a diagram's box is its nodes' edges; Chart: its box is what it shows.
     let d = crate::graph::example(crate::graph::DiagramKind::MindMap);
     let l = crate::graph::layout(&d, fonts);

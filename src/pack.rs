@@ -53,10 +53,24 @@ pub enum PackKind {
     Cylinder,
     /// The Platonic solids (Package::solid).
     Polyhedron,
+    /// A coffin: six walls round a coffin's outline, a lid and a bottom.
+    Coffin,
+    /// A heart: a curved wall round a heart, a lid and a bottom.
+    Heart,
+    /// A gable-top carton (milk, juice): a tube with a roof and a top fin.
+    MilkCarton,
+    /// A box with sloping walls (wider at the top) and a hinged lid with a tuck.
+    TrapezoidLid,
+    /// An egg-shaped (ovoid) box with a curved wall.
+    Oval,
+    /// A box with an arched top: rounded side walls and a curved lid that wraps over them.
+    Curved,
+    /// A star-shaped box: walls round a five-pointed star, a lid and a bottom.
+    Star,
 }
 
 impl PackKind {
-    pub const ALL: [PackKind; 13] = [
+    pub const ALL: [PackKind; 20] = [
         PackKind::TuckReverse,
         PackKind::TuckStraight,
         PackKind::Mailer,
@@ -70,6 +84,13 @@ impl PackKind {
         PackKind::Prism,
         PackKind::Cylinder,
         PackKind::Polyhedron,
+        PackKind::Coffin,
+        PackKind::Heart,
+        PackKind::MilkCarton,
+        PackKind::TrapezoidLid,
+        PackKind::Oval,
+        PackKind::Curved,
+        PackKind::Star,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -86,6 +107,13 @@ impl PackKind {
             PackKind::Prism => "Caja poligonal",
             PackKind::Cylinder => "Cilindro",
             PackKind::Polyhedron => "Poliedro",
+            PackKind::Coffin => "Ataúd",
+            PackKind::Heart => "Corazón",
+            PackKind::MilkCarton => "Caja de leche",
+            PackKind::TrapezoidLid => "Caja trapezoidal con tapa",
+            PackKind::Oval => "Caja ovoide",
+            PackKind::Curved => "Caja curva",
+            PackKind::Star => "Estrella decorativa",
         }
     }
     /// The name under its tile.
@@ -104,6 +132,13 @@ impl PackKind {
             PackKind::Prism => "Poligonal",
             PackKind::Cylinder => "Cilindro",
             PackKind::Polyhedron => "Poliedro",
+            PackKind::Coffin => "Ataúd",
+            PackKind::Heart => "Corazón",
+            PackKind::MilkCarton => "Leche",
+            PackKind::TrapezoidLid => "Trapecio",
+            PackKind::Oval => "Ovoide",
+            PackKind::Curved => "Curva",
+            PackKind::Star => "Estrella",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -121,6 +156,13 @@ impl PackKind {
             PackKind::Prism => "pack-prism",
             PackKind::Cylinder => "pack-cylinder",
             PackKind::Polyhedron => "pack-poly",
+            PackKind::Coffin => "pack-coffin",
+            PackKind::Heart => "pack-heart",
+            PackKind::MilkCarton => "pack-milk",
+            PackKind::TrapezoidLid => "pack-trapezoid",
+            PackKind::Oval => "pack-oval",
+            PackKind::Curved => "pack-curved",
+            PackKind::Star => "pack-star",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -138,6 +180,13 @@ impl PackKind {
             PackKind::Prism => "Caja de n lados iguales, con tapa y fondo poligonales y pestañas.",
             PackKind::Cylinder => "Tubo con tapas redondas y dientes de pegado.",
             PackKind::Polyhedron => "Sólidos platónicos: tetraedro, cubo, octaedro, dodecaedro e icosaedro, con pestañas.",
+            PackKind::Coffin => "Ataúd de bandeja y tapa (algo mayor): paredes dobles que se pliegan hacia dentro, sin pegamento.",
+            PackKind::Heart => "Corazón de base y tapa: cada una, un tubo con dientes de pegado entre dos tapas (la de fuera y la de dentro).",
+            PackKind::MilkCarton => "Envase de tejado a dos aguas (leche, zumo): un tubo pegado, el techo del alto que elijas y una aleta de cierre.",
+            PackKind::TrapezoidLid => "Prisma trapezoidal: arriba y abajo de distinto tamaño, tapa con solapa, guardapolvos y hueco para el pulgar.",
+            PackKind::Oval => "Caja con forma de huevo, de base y tapa: tubos con dientes de pegado entre dos tapas.",
+            PackKind::Curved => "Caja de solapas con los laterales curvos (pliegues en arco), tapa con solapa y hueco para el pulgar.",
+            PackKind::Star => "Caja estrella de las puntas que elijas, tapa y fondo con pestañas y un agujero para colgarla.",
         }
     }
     /// The names of the measurements it uses (largo, ancho, alto), None when not used.
@@ -149,6 +198,8 @@ impl PackKind {
             PackKind::Prism => [Some("Lado"), None, Some("Alto")],
             PackKind::Cylinder => [Some("Diámetro"), None, Some("Alto")],
             PackKind::Polyhedron => [Some("Arista"), None, None],
+            PackKind::Star => [Some("Diámetro"), None, Some("Alto")],
+            PackKind::TrapezoidLid => [Some("Largo abajo"), Some("Ancho abajo"), Some("Alto")],
             _ => [Some("Largo"), Some("Ancho"), Some("Alto")],
         }
     }
@@ -157,13 +208,29 @@ impl PackKind {
         match self {
             PackKind::TuckReverse | PackKind::TuckStraight => Some("Solapa"),
             PackKind::LidBase => Some("Alto de la tapa"),
+            PackKind::TrapezoidLid | PackKind::Curved => Some("Solapa"),
+            PackKind::MilkCarton => Some("Aleta"),
             PackKind::Bag => Some("Dobladillo"),
             _ => None,
         }
     }
     /// Whether it has a glue flap whose width can be set.
     pub fn has_glue(self) -> bool {
-        matches!(self, PackKind::TuckReverse | PackKind::TuckStraight | PackKind::Pillow | PackKind::Bag | PackKind::Matchbox | PackKind::Prism | PackKind::Cylinder)
+        matches!(self, PackKind::TuckReverse | PackKind::TuckStraight | PackKind::Pillow | PackKind::Bag | PackKind::Matchbox | PackKind::Prism | PackKind::Cylinder | PackKind::Heart | PackKind::MilkCarton | PackKind::Oval | PackKind::Star | PackKind::Curved)
+    }
+    /// Its own settings beyond largo, ancho and alto: name, unit («mm», «%», «°» or none), the
+    /// range and the value that suits it.
+    pub fn extras(self) -> [Option<(&'static str, &'static str, f64, f64, f64)>; 4] {
+        match self {
+            PackKind::Coffin => [Some(("Alto de la tapa", "mm", 5.0, 300.0, 20.0)), Some(("Holgura de la tapa", "%", 0.0, 20.0, 7.0)), None, None],
+            PackKind::Heart => [Some(("Alto de la tapa", "mm", 5.0, 300.0, 30.0)), Some(("Holgura de la tapa", "%", 0.0, 20.0, 3.0)), Some(("Forma", "%", 25.0, 90.0, 55.0)), Some(("Inclinación", "°", 15.0, 75.0, 45.0))],
+            PackKind::Oval => [Some(("Alto de la tapa", "mm", 5.0, 300.0, 25.0)), Some(("Holgura de la tapa", "%", 0.0, 20.0, 3.0)), Some(("Forma de huevo", "%", 0.0, 40.0, 16.0)), None],
+            PackKind::MilkCarton => [Some(("Alto del tejado", "mm", 3.0, 200.0, 25.0)), Some(("Esquinas redondeadas", "mm", 0.0, 30.0, 8.0)), None, None],
+            PackKind::TrapezoidLid => [Some(("Largo arriba", "mm", 5.0, 2000.0, 120.0)), Some(("Ancho arriba", "mm", 5.0, 2000.0, 80.0)), Some(("Hueco para el pulgar", "mm", 0.0, 60.0, 15.0)), Some(("Guardapolvo", "mm", 0.0, 100.0, 15.0))],
+            PackKind::Curved => [Some(("Curva", "mm", -30.0, 30.0, 5.0)), Some(("Hueco para el pulgar", "mm", 0.0, 60.0, 10.0)), None, None],
+            PackKind::Star => [Some(("Puntas", "", 3.0, 12.0, 5.0)), Some(("Agujero para colgar", "mm", 0.0, 30.0, 7.0)), Some(("Hondo de las puntas", "%", 20.0, 80.0, 45.0)), None],
+            _ => [None; 4],
+        }
     }
     /// Measurements that suit it (largo, ancho, alto, solapa; mm).
     pub fn preset(self) -> (f64, f64, f64, f64) {
@@ -180,6 +247,13 @@ impl PackKind {
             PackKind::Prism => (40.0, 0.0, 90.0, 15.0),
             PackKind::Cylinder => (70.0, 0.0, 100.0, 15.0),
             PackKind::Polyhedron => (40.0, 0.0, 0.0, 15.0),
+            PackKind::Coffin => (168.0, 56.0, 46.0, 15.0),
+            PackKind::Heart => (100.0, 90.0, 40.0, 15.0),
+            PackKind::MilkCarton => (80.0, 80.0, 140.0, 18.0),
+            PackKind::TrapezoidLid => (90.0, 60.0, 50.0, 20.0),
+            PackKind::Oval => (110.0, 80.0, 45.0, 15.0),
+            PackKind::Curved => (60.0, 40.0, 100.0, 20.0),
+            PackKind::Star => (140.0, 0.0, 40.0, 15.0),
         }
     }
 }
@@ -294,6 +368,11 @@ pub struct Package {
     pub cut: Rgba,
     pub crease: Rgba,
     pub line_w: f64,
+    /// The kind's own settings (PackKind::extras; lengths in points), once set.
+    #[serde(default)]
+    pub extra: [f64; 4],
+    #[serde(default)]
+    pub extra_set: bool,
     #[serde(skip)]
     pub built: Option<Arc<Net>>,
 }
@@ -305,6 +384,28 @@ impl Default for Package {
 }
 
 impl Package {
+    /// Its kind's own setting `i` (lengths in points): the value that suits it until one is set.
+    pub fn ex(&self, i: usize) -> f64 {
+        let Some(Some((_, unit, _, _, preset))) = self.kind.extras().get(i).copied() else { return 0.0 };
+        if self.extra_set {
+            self.extra[i]
+        } else if unit == "mm" {
+            preset * MM
+        } else {
+            preset
+        }
+    }
+    /// Sets its kind's own setting `i` (lengths in points), keeping the others as they show.
+    pub fn set_ex(&mut self, i: usize, v: f64) {
+        if !self.extra_set {
+            let now: Vec<f64> = (0..4).map(|k| self.ex(k)).collect();
+            self.extra.copy_from_slice(&now);
+            self.extra_set = true;
+        }
+        if i < 4 {
+            self.extra[i] = v;
+        }
+    }
     pub fn new(kind: PackKind) -> Package {
         let (l, w, h, tuck) = kind.preset();
         Package {
@@ -327,6 +428,8 @@ impl Package {
             cut: Rgba::hex(0xE6007E),
             crease: Rgba::hex(0x009FE3),
             line_w: 0.6,
+            extra: [0.0; 4],
+            extra_set: false,
             built: None,
         }
     }
@@ -572,7 +675,7 @@ fn grow(pts: &[Point], d: f64) -> Vec<Point> {
                 return p1 + n1 * d;
             }
             let m = m / len;
-            let k = (d / m.dot(n1).max(0.34)).min(d * 3.0);
+            let k = (d / m.dot(n1).max(0.34)).clamp(-d.abs() * 3.0, d.abs() * 3.0);
             p1 + m * k
         })
         .collect()
@@ -924,6 +1027,554 @@ fn prism(b: &mut Nb, side: f64, h: f64, n: usize, glue: f64, soft: bool) {
     b.child(if soft { "Tapa" } else { "Tapa" }, &lid, first, pt(0.0, 0.0), pt(side, 0.0), 90.0, 1);
     let bottom = ngon_on_edge(pt(0.0, h), pt(side, h), n, pt(side / 2.0, 0.0));
     b.child("Fondo", &bottom, first, pt(0.0, h), pt(side, h), 90.0, 1);
+}
+
+/// A box whose walls go round `outline` (a closed polygon seen from above, any shape), `h`
+/// high: the walls in one strip folding at each corner by how much it turns (the other way at a
+/// concave one), a glue flap at its end, and the lid and bottom (the outline itself) on the first
+/// wall. `soft`: a curved wall (its strips without creases between them).
+fn outline_box(b: &mut Nb, outline: &[Point], h: f64, glue: f64, soft: bool) {
+    let mut pts = outline.to_vec();
+    if pts.len() < 3 {
+        return;
+    }
+    // Round it the way its turns add up to a whole turn to the same side as a regular one's.
+    if signed_area(&pts) > 0.0 {
+        pts.reverse();
+    }
+    let n = pts.len();
+    let lens: Vec<f64> = (0..n).map(|i| pts[i].distance(pts[(i + 1) % n])).collect();
+    // How much the outline turns at the corner after edge i (degrees).
+    let turn = |i: usize| -> f64 {
+        let e0 = pts[(i + 1) % n] - pts[i];
+        let e1 = pts[(i + 2) % n] - pts[(i + 1) % n];
+        let mut d = (e1.y.atan2(e1.x) - e0.y.atan2(e0.x)).to_degrees();
+        while d > 180.0 {
+            d -= 360.0;
+        }
+        while d < -180.0 {
+            d += 360.0;
+        }
+        -d
+    };
+    let first = b.root(if soft { "Pared" } else { "Pared 1" }, &rect_pts(0.0, 0.0, lens[0], h));
+    let mut prev = first;
+    let mut x = lens[0];
+    for k in 1..n {
+        let name = if soft { String::new() } else { format!("Pared {}", k + 1) };
+        let i = b.child(&name, &rect_pts(x, 0.0, x + lens[k], h), prev, pt(x, 0.0), pt(x, h), turn(k - 1), 0);
+        b.panels[i].soft = soft;
+        prev = i;
+        x += lens[k];
+    }
+    let g = glue.clamp(4.0 * MM, 15.0 * MM);
+    let gl = b.child("Pegado", &[pt(x, 0.0), pt(x + g, g * 0.35), pt(x + g, h - g * 0.35), pt(x, h)], prev, pt(x, 0.0), pt(x, h), turn(n - 1), 0);
+    b.glue(gl);
+    // The outline placed on the first wall's top edge (above it) and bottom edge (below it).
+    let place = |y: f64, above: bool| -> Vec<Point> {
+        let (p0, p1) = (pts[0], pts[1]);
+        let e = p1 - p0;
+        let ang = e.y.atan2(e.x);
+        let rot = |p: Point| {
+            let v = p - p0;
+            let (s, c) = (-ang).sin_cos();
+            Point::new(v.x * c - v.y * s, v.x * s + v.y * c)
+        };
+        let mut q: Vec<Point> = pts.iter().map(|p| rot(*p)).collect();
+        let cy: f64 = q.iter().map(|p| p.y).sum::<f64>() / q.len() as f64;
+        if (cy > 0.0) == above {
+            for p in &mut q {
+                p.y = -p.y;
+            }
+        }
+        q.into_iter().map(|p| Point::new(p.x, p.y + y)).collect()
+    };
+    b.child("Tapa", &place(0.0, true), first, pt(0.0, 0.0), pt(lens[0], 0.0), 90.0, 1);
+    b.child("Fondo", &place(h, false), first, pt(0.0, h), pt(lens[0], h), 90.0, 1);
+}
+
+/// A coffin's outline (seen from above): narrow at the head, widest at the shoulders, narrower
+/// at the foot.
+fn coffin_outline(l: f64, w: f64) -> Vec<Point> {
+    let (hw, head, foot) = (w / 2.0, w * 0.31, w * 0.225);
+    vec![pt(-head, 0.0), pt(head, 0.0), pt(hw, l * 0.27), pt(foot, l), pt(-foot, l), pt(-hw, l * 0.27)]
+}
+
+fn centroid_pts(p: &[Point]) -> Point {
+    if p.is_empty() {
+        return Point::ZERO;
+    }
+    let s = p.iter().fold(Vec2::ZERO, |s, q| s + q.to_vec2());
+    (s / p.len() as f64).to_point()
+}
+
+/// A heart in a box `w` × `l`, made the way heart boxes are drawn: an ellipse (its minor axis
+/// `shape` % of its major one) tilted by `tilt` degrees, cut down its middle and mirrored.
+fn heart_outline(l: f64, w: f64, n: usize, shape: f64, tilt: f64) -> Vec<Point> {
+    let (a, bb) = (1.0, (shape / 100.0).clamp(0.2, 0.95));
+    let phi = tilt.clamp(10.0, 80.0).to_radians();
+    let (sp, cp) = phi.sin_cos();
+    // Where the tilted ellipse crosses its vertical middle (the cleft at the top).
+    let t1 = (a * cp).atan2(bb * sp);
+    let at = |t: f64| -> (f64, f64) { (a * t.cos() * cp - bb * t.sin() * sp, a * t.cos() * sp + bb * t.sin() * cp) };
+    let half = n.max(8) / 2;
+    // The right half from the cleft down round the lobe to the tip (y up).
+    let right: Vec<(f64, f64)> = (0..=half).map(|i| at(t1 - std::f64::consts::PI * i as f64 / half as f64)).collect();
+    let mut raw: Vec<(f64, f64)> = right.iter().map(|&(x, y)| (x.max(0.0), y)).collect();
+    // The left half: the same mirrored, back up from the tip (its ends are the cleft and tip).
+    for &(x, y) in right.iter().rev().skip(1).take(half - 1) {
+        raw.push((-x.max(0.0), y));
+    }
+    let (x0, x1) = raw.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.0), m.1.max(p.0)));
+    let (y0, y1) = raw.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.1), m.1.max(p.1)));
+    raw.into_iter().map(|(x, y)| pt((x - x0) / (x1 - x0).max(1e-9) * w, (y1 - y) / (y1 - y0).max(1e-9) * l)).collect()
+}
+
+/// An egg's (ovoid) outline: rounder at one end by `egg` (0: an ellipse).
+fn oval_outline(l: f64, w: f64, n: usize, egg: f64) -> Vec<Point> {
+    (0..n)
+        .map(|i| {
+            let t = std::f64::consts::TAU * i as f64 / n as f64;
+            let y = l / 2.0 * t.cos();
+            let k = 1.0 + egg.clamp(0.0, 0.45) * t.cos();
+            pt(w / 2.0 * t.sin() * k, y)
+        })
+        .collect()
+}
+
+/// A star's outline with `n` points on a circle of diameter `d`, its inner corners `depth` of the
+/// way out.
+fn star_outline(d: f64, n: usize, depth: f64) -> Vec<Point> {
+    let n = n.clamp(3, 12);
+    let (r, ri) = (d / 2.0, d / 2.0 * depth.clamp(0.15, 0.9));
+    (0..2 * n)
+        .map(|i| {
+            let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * i as f64 / n as f64;
+            let rr = if i % 2 == 0 { r } else { ri };
+            pt(rr * a.cos(), rr * a.sin())
+        })
+        .collect()
+}
+
+/// A tray whose walls go round the convex `outline`, `h` high, each with a second layer that
+/// folds over its top to the inside: sturdy, the same colour inside and out, and no glue.
+/// Returns the base.
+fn double_walled_tray(b: &mut Nb, name: &str, outline: &[Point], h: f64, t: f64) -> usize {
+    let n = outline.len();
+    let base = b.root(name, outline);
+    let c = centroid_pts(outline);
+    // The inside angle at each corner.
+    let corner = |i: usize| -> f64 {
+        let (p0, p1, p2) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n]);
+        let (u, v) = ((p0 - p1).normalize(), (p2 - p1).normalize());
+        u.dot(v).clamp(-1.0, 1.0).acos().max(0.2)
+    };
+    let depth = (h - t - 0.5 * MM).max(h * 0.5);
+    for k in 0..n {
+        let (a, e) = (outline[k], outline[(k + 1) % n]);
+        let u = (e - a).normalize();
+        let mut nrm = Vec2::new(-u.y, u.x);
+        if (a.midpoint(e) - c).dot(nrm) < 0.0 {
+            nrm = -nrm;
+        }
+        let wall = b.child(&format!("Pared {}", k + 1), &[a, e, e + nrm * h, a + nrm * h], base, a, e, 90.0, 0);
+        // The inner layer: shorter at each end by what the corner takes inside, and tapering
+        // so it slides down past its neighbours.
+        let ia = (t / (corner(k) / 2.0).tan()).min(h) + 0.5 * MM;
+        let ie = (t / (corner((k + 1) % n) / 2.0).tan()).min(h) + 0.5 * MM;
+        let (a1, e1) = (a + nrm * h + u * ia, e + nrm * h - u * ie);
+        let len = (e1 - a1).dot(u);
+        if len < 3.0 * MM {
+            continue;
+        }
+        let taper = (depth * 0.12).min(len * 0.3);
+        let pts = [a1, e1, e1 + nrm * depth - u * taper, a1 + nrm * depth + u * taper];
+        b.child("", &pts, wall, a1, e1, 180.0, 1);
+    }
+    base
+}
+
+/// A coffin: a tray and a lid (`clear` % larger, `lid_h` high), both double-walled. Returns the
+/// way up once folded.
+fn coffin(b: &mut Nb, l: f64, w: f64, h: f64, lid_h: f64, clear: f64, t: f64) -> Up {
+    let tray_pts = coffin_outline(l, w);
+    let base = double_walled_tray(b, "Base", &tray_pts, h, t);
+    let k = 1.0 + clear.clamp(0.0, 30.0) / 100.0;
+    let lid_h = lid_h.clamp(5.0 * MM, h.max(5.0 * MM));
+    let gap = 15.0 * MM;
+    // The lid beside the tray in the net.
+    let dx = w / 2.0 + 2.0 * h + gap + w * k / 2.0 + 2.0 * lid_h;
+    let lid_pts: Vec<Point> = coffin_outline(l * k, w * k).into_iter().map(|p| pt(p.x + dx, p.y - (l * k - l) / 2.0)).collect();
+    let lid = double_walled_tray(b, "Tapa", &lid_pts, lid_h, t);
+    // Which way the walls rise once folded.
+    let xf = fold_all(&b.panels, &b.roots, 1.0);
+    let rise = b
+        .panels
+        .iter()
+        .position(|p| p.parent == Some(base))
+        .and_then(|i| b.panels[i].poly.as_ref().map(|pp| xf[i].apply(V3::from(pp[2])).z))
+        .unwrap_or(-1.0);
+    let s = if rise < 0.0 { -1.0 } else { 1.0 };
+    // Folded, the lid turns over about its length (head over head) and sits on the tray, a
+    // little open.
+    let (c0, c1) = (centroid_pts(&tray_pts), centroid_pts(&lid_pts));
+    if let Some(r) = b.roots.iter_mut().find(|r| r.panel == lid) {
+        r.axis = V3::new(0.0, 1.0, 0.0);
+        r.angle = 180.0;
+        r.pivot = V3::new(c1.x, c1.y, 0.0);
+        r.shift = V3::new(c0.x - c1.x, c0.y - c1.y, s * (h + lid_h + 12.0 * MM));
+    }
+    if s < 0.0 {
+        Up::NegZ
+    } else {
+        Up::PosZ
+    }
+}
+
+/// How much an outline turns at the corner after edge `i` (degrees), for a strip of walls.
+fn strip_turn(pts: &[Point], i: usize) -> f64 {
+    let n = pts.len();
+    let e0 = pts[(i + 1) % n] - pts[i];
+    let e1 = pts[(i + 2) % n] - pts[(i + 1) % n];
+    let mut d = (e1.y.atan2(e1.x) - e0.y.atan2(e0.x)).to_degrees();
+    while d > 180.0 {
+        d -= 360.0;
+    }
+    while d < -180.0 {
+        d += 360.0;
+    }
+    -d
+}
+
+/// A tube of curved walls round `outline`, `h` high, its strip at `y0` in the net, closed by a
+/// glue flap, with glue teeth on its capped edge (the bottom or the top) that fold in under the
+/// caps. Returns its walls in order and where each one starts along the strip.
+fn tube_strip(b: &mut Nb, name: &str, outline: &[Point], h: f64, y0: f64, cap_bottom: bool, glue: f64, teeth: f64) -> (Vec<usize>, Vec<f64>) {
+    let mut pts = outline.to_vec();
+    if signed_area(&pts) > 0.0 {
+        pts.reverse();
+    }
+    let n = pts.len();
+    let lens: Vec<f64> = (0..n).map(|i| pts[i].distance(pts[(i + 1) % n])).collect();
+    let first = b.root(name, &rect_pts(0.0, y0, lens[0], y0 + h));
+    let mut walls = vec![first];
+    let mut starts = vec![0.0];
+    let (mut prev, mut x) = (first, lens[0]);
+    for k in 1..n {
+        let i = b.child("", &rect_pts(x, y0, x + lens[k], y0 + h), prev, pt(x, y0), pt(x, y0 + h), strip_turn(&pts, k - 1), 0);
+        b.panels[i].soft = true;
+        walls.push(i);
+        starts.push(x);
+        prev = i;
+        x += lens[k];
+    }
+    let g = glue.clamp(4.0 * MM, 15.0 * MM);
+    let gl = b.child("Pegado", &[pt(x, y0), pt(x + g, y0 + g * 0.35), pt(x + g, y0 + h - g * 0.35), pt(x, y0 + h)], prev, pt(x, y0), pt(x, y0 + h), strip_turn(&pts, n - 1), 0);
+    b.glue(gl);
+    let (ye, yi) = if cap_bottom { (y0 + h, y0) } else { (y0, y0 + h) };
+    for (k, &wi) in walls.iter().enumerate() {
+        let (a, c) = (pt(starts[k], ye), pt(starts[k] + lens[k], ye));
+        let tooth = b.child_path("", flap(a, c, pt(starts[k] + lens[k] / 2.0, yi), teeth, 0.58, 0.0), wi, a, c, 90.0, 1);
+        b.glue(tooth);
+    }
+    (walls, starts)
+}
+
+/// Where a folded tube's edge at `edge_y` runs (3D), corner by corner.
+fn tube_edge(b: &Nb, walls: &[usize], starts: &[f64], edge_y: f64) -> Vec<V3> {
+    let xf = fold_all(&b.panels, &b.roots, 1.0);
+    walls.iter().zip(starts).map(|(&i, &x)| xf[i].apply(V3::new(x, edge_y, 0.0))).collect()
+}
+
+/// A cap closing a folded tube: a separate piece placed at `at` in the net, shaped like the
+/// tube's edge (`edge`, 3D) and turned into place once folded, its printed side out. `inner`:
+/// the layer inside, a little smaller, over the teeth. Returns its height in the net.
+fn tube_cap(b: &mut Nb, name: &str, edge: &[V3], bottom: bool, printed_out: bool, at: Point, inner: bool, t: f64) -> f64 {
+    if edge.len() < 3 {
+        return 0.0;
+    }
+    // Turned about x by θ, a net point (x, y) goes to (x, 0, s·y), s = sin θ.
+    let out_down = bottom == printed_out;
+    let theta: f64 = if out_down { -90.0 } else { 90.0 };
+    let s = theta.to_radians().sin().signum();
+    let xs: Vec<f64> = edge.iter().map(|p| p.x).collect();
+    let zs: Vec<f64> = edge.iter().map(|p| s * p.z).collect();
+    let (xmin, zmin) = (xs.iter().cloned().fold(f64::MAX, f64::min), zs.iter().cloned().fold(f64::MAX, f64::min));
+    let mut q: Vec<Point> = xs.iter().zip(&zs).map(|(x, z)| pt(x - xmin + at.x, z - zmin + at.y)).collect();
+    if inner {
+        q = grow(&q, -(2.0 * t).max(0.6 * MM));
+    }
+    // The inner layer sits a board's thickness inside the outer one.
+    let y = edge[0].y + if inner { if bottom { -t } else { t } } else { 0.0 };
+    let i = b.root(name, &q);
+    if let Some(r) = b.roots.iter_mut().find(|r| r.panel == i) {
+        r.axis = V3::new(1.0, 0.0, 0.0);
+        r.angle = theta;
+        r.pivot = V3::ZERO;
+        r.shift = V3::new(xmin - at.x, y, s * (zmin - at.y));
+    }
+    let (y0, y1) = q.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.y), m.1.max(p.y)));
+    y1 - y0
+}
+
+/// Whether a tube's printed side faces out once folded.
+fn printed_outside(b: &Nb, walls: &[usize], edge: &[V3]) -> bool {
+    let xf = fold_all(&b.panels, &b.roots, 1.0);
+    let Some(&w0) = walls.first() else { return true };
+    let n0 = xf[w0].r.mul(V3::new(0.0, 0.0, 1.0));
+    let c = edge.iter().fold(V3::ZERO, |s, p| s.add(*p)).scale(1.0 / edge.len().max(1) as f64);
+    let mid = edge[0].add(edge[1 % edge.len()]).scale(0.5);
+    n0.dot(mid.sub(c)) >= 0.0
+}
+
+/// A box of a base and a lid (`clear` % larger, `lid_h` high), each a tube round `outline` closed
+/// by two caps — one outside, one inside — with the tube's glue teeth between them.
+fn lidded_tube(b: &mut Nb, outline: &[Point], h: f64, lid_h: f64, clear: f64, glue: f64, t: f64) {
+    let gap = 12.0 * MM;
+    let lid_h = lid_h.clamp(5.0 * MM, h.max(5.0 * MM));
+    let teeth = (glue * 0.6).clamp(3.0 * MM, 9.0 * MM);
+    // The base: its tube along the top of the net, its caps below it.
+    let (bw, bs) = tube_strip(b, "Base", outline, h, 0.0, true, glue, teeth);
+    let edge = tube_edge(b, &bw, &bs, h);
+    let out = printed_outside(b, &bw, &edge);
+    let caps_y = h + teeth + gap;
+    let cap_w = {
+        let xs: Vec<f64> = edge.iter().map(|p| p.x).collect();
+        xs.iter().cloned().fold(f64::MIN, f64::max) - xs.iter().cloned().fold(f64::MAX, f64::min)
+    };
+    let ch = tube_cap(b, "Fondo", &edge, true, out, pt(0.0, caps_y), false, t);
+    tube_cap(b, "Fondo interior", &edge, true, out, pt(cap_w + gap, caps_y), true, t);
+    // The lid: the outline larger by the clearance, its tube lower in the net.
+    let c = centroid_pts(outline);
+    let k = 1.0 + clear.clamp(0.0, 30.0) / 100.0;
+    let big: Vec<Point> = outline.iter().map(|p| c + (*p - c) * k).collect();
+    let ly = caps_y + ch + gap + teeth;
+    let (lw, ls) = tube_strip(b, "Tapa", &big, lid_h, ly, false, glue, teeth);
+    // Folded, the lid's tube sits over the base's, a little above it.
+    let centre = |e: &[V3]| e.iter().fold(V3::ZERO, |s, p| s.add(*p)).scale(1.0 / e.len().max(1) as f64);
+    let (cb, cl) = (centre(&edge), centre(&tube_edge(b, &lw, &ls, ly)));
+    if let Some(r) = b.roots.iter_mut().find(|r| r.panel == lw[0]) {
+        r.shift = V3::new(cb.x - cl.x, -(lid_h + 10.0 * MM) - ly, cb.z - cl.z);
+    }
+    let ledge = tube_edge(b, &lw, &ls, ly);
+    let lout = printed_outside(b, &lw, &ledge);
+    let lcaps_y = ly + lid_h + gap;
+    let lcap_w = {
+        let xs: Vec<f64> = ledge.iter().map(|p| p.x).collect();
+        xs.iter().cloned().fold(f64::MIN, f64::max) - xs.iter().cloned().fold(f64::MAX, f64::min)
+    };
+    tube_cap(b, "Tapa", &ledge, false, lout, pt(0.0, lcaps_y), false, t);
+    tube_cap(b, "Tapa interior", &ledge, false, lout, pt(lcap_w + gap, lcaps_y), true, t);
+}
+
+/// A hole for a cord near a point of each star face (the same point of both), `d` across.
+fn cord_holes(b: &mut Nb, d: f64) {
+    if d < 0.5 * MM {
+        return;
+    }
+    let xf = fold_all(&b.panels, &b.roots, 1.0);
+    let faces: Vec<usize> = b.panels.iter().enumerate().filter(|(_, p)| p.name == "Tapa" || p.name == "Fondo").map(|(i, _)| i).collect();
+    // The point: the lid's corner furthest along x once folded; the bottom's nearest to it.
+    let mut target: Option<V3> = None;
+    for &i in &faces {
+        let Some(poly) = b.panels[i].poly.clone() else { continue };
+        let c = centroid_pts(&poly);
+        let far = poly.iter().map(|p| p.distance(c)).fold(0.0, f64::max);
+        let tips: Vec<Point> = poly.iter().copied().filter(|p| p.distance(c) > far * 0.98).collect();
+        let pick = match target {
+            None => tips.iter().copied().max_by(|a, b2| xf[i].apply(V3::from(*a)).x.partial_cmp(&xf[i].apply(V3::from(*b2)).x).unwrap_or(std::cmp::Ordering::Equal)),
+            Some(tg) => tips.iter().copied().min_by(|a, b2| {
+                let da = xf[i].apply(V3::from(*a));
+                let db = xf[i].apply(V3::from(*b2));
+                let ka = (da.x - tg.x).hypot(da.z - tg.z);
+                let kb = (db.x - tg.x).hypot(db.z - tg.z);
+                ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        };
+        let Some(tip) = pick else { continue };
+        if target.is_none() {
+            target = Some(xf[i].apply(V3::from(tip)));
+        }
+        let at = c + (tip - c) * 0.62;
+        // The hole round the other way from the face, so it stays open.
+        let r = d / 2.0;
+        let ccw = signed_area(&poly) < 0.0;
+        let mut hole = BezPath::new();
+        for k in 0..=24 {
+            let a = std::f64::consts::TAU * k as f64 / 24.0 * if ccw { 1.0 } else { -1.0 };
+            let p = pt(at.x + r * a.cos(), at.y + r * a.sin());
+            if k == 0 {
+                hole.move_to(p);
+            } else {
+                hole.line_to(p);
+            }
+        }
+        hole.close_path();
+        for el in hole.elements() {
+            b.panels[i].outline.push(*el);
+        }
+    }
+}
+
+/// A gable-top carton: four walls in a tube (glued), a roof `rise` high of two slopes meeting at
+/// the ridge with gable ends on the side walls, a closing fin (`fin` high, one side chamfered,
+/// the other glued), and a bottom with a flap whose corners are rounded by `radius`.
+fn milk_carton(b: &mut Nb, l: f64, w: f64, h: f64, fin: f64, glue: f64, rise: f64, radius: f64) {
+    let g = glue.clamp(5.0 * MM, w.max(5.0 * MM));
+    let (x1, x2, x3, x4, x5) = (g, g + l, g + l + w, g + 2.0 * l + w, g + 2.0 * l + 2.0 * w);
+    let rise = rise.clamp(3.0 * MM, w * 2.0);
+    let front = b.root("Frente", &rect_pts(x3, 0.0, x4, h));
+    // The side walls with their gable on top.
+    let side1 = b.child("Lateral", &[pt(x2, 0.0), pt((x2 + x3) / 2.0, -rise), pt(x3, 0.0), pt(x3, h), pt(x2, h)], front, pt(x3, 0.0), pt(x3, h), 90.0, 0);
+    let back = b.child("Trasera", &rect_pts(x1, 0.0, x2, h), side1, pt(x2, 0.0), pt(x2, h), 90.0, 0);
+    let taper = (g * 0.5).min(h * 0.12);
+    let gl = b.child("Pegado", &[pt(x1, 0.0), pt(0.0, taper), pt(0.0, h - taper), pt(x1, h)], back, pt(x1, 0.0), pt(x1, h), 90.0, 0);
+    b.glue(gl);
+    b.child("Lateral", &[pt(x4, 0.0), pt((x4 + x5) / 2.0, -rise), pt(x5, 0.0), pt(x5, h), pt(x4, h)], front, pt(x4, 0.0), pt(x4, h), 90.0, 0);
+    // The roof's two slopes, as long as the gables' sides, each with half of the fin on top.
+    let slope = (rise * rise + w * w / 4.0).sqrt();
+    let tilt = (w / 2.0).atan2(rise).to_degrees();
+    let fin = fin.clamp(5.0 * MM, 25.0 * MM);
+    for (wall, x0, xe) in [(front, x3, x4), (back, x1, x2)] {
+        let roof = b.child("Techo", &rect_pts(x0, -slope, xe, 0.0), wall, pt(x0, 0.0), pt(xe, 0.0), tilt, 2);
+        if wall == back {
+            let f = b.child("Aleta", &rect_pts(x0, -slope - fin, xe, -slope), roof, pt(x0, -slope), pt(xe, -slope), -tilt, 3);
+            b.glue(f);
+        } else {
+            let ch = (fin * 0.7).min((xe - x0) * 0.2);
+            b.child("Aleta", &[pt(x0, -slope), pt(xe, -slope), pt(xe - ch, -slope - fin), pt(x0 + ch, -slope - fin)], roof, pt(x0, -slope), pt(xe, -slope), -tilt, 3);
+        }
+    }
+    // The bottom: a panel on the front and a glued flap on the back.
+    b.child("Fondo", &rect_pts(x3, h, x4, h + w), front, pt(x3, h), pt(x4, h), 90.0, 2);
+    let (a, c) = (pt(x1 + REL, h), pt(x2 - REL, h));
+    let f = b.child_path("", flap(a, c, pt((x1 + x2) / 2.0, 0.0), w - REL * 2.0, 0.1, radius.max(0.0)), back, a, c, 90.0, 3);
+    b.glue(f);
+}
+
+/// A notch for a thumb, `d` across, in a polygon's top edge a→b (going into the panel, away
+/// from `out`): the points to put between a and b.
+fn thumb_notch(a: Point, c: Point, inside: Point, d: f64) -> Vec<Point> {
+    let r = (d / 2.0).min(a.distance(c) * 0.3);
+    if r < 0.5 * MM {
+        return vec![];
+    }
+    let u = (c - a).normalize();
+    let mut nrm = Vec2::new(-u.y, u.x);
+    if (inside - a.midpoint(c)).dot(nrm) < 0.0 {
+        nrm = -nrm;
+    }
+    let m = a.midpoint(c);
+    (0..=12)
+        .map(|k| {
+            let t = std::f64::consts::PI * k as f64 / 12.0;
+            m - u * (r * t.cos()) + nrm * (r * t.sin())
+        })
+        .collect()
+}
+
+/// A trapezoidal prism: its base `lb` × `wb`, its top `lt` × `wt` (larger or smaller), `h` high;
+/// the walls glued at the corners by ears on the front and back, a lid on the back with a tuck,
+/// dust flaps on the side walls under the lid and a thumb notch on the front.
+fn trapezoid_lid(b: &mut Nb, lb: f64, wb: f64, lt: f64, wt: f64, h: f64, tuck: f64, thumb: f64, dust: f64) {
+    let (dl, dw) = ((lt - lb) / 2.0, (wt - wb) / 2.0);
+    // Each wall's slant height and how far it leans out.
+    let (hf, lean_f) = ((h * h + dw * dw).sqrt(), dw.atan2(h).to_degrees());
+    let (hs, lean_s) = ((h * h + dl * dl).sqrt(), dl.atan2(h).to_degrees());
+    let base = b.root("Base", &rect_pts(0.0, 0.0, lb, wb));
+    let mut front_pts = vec![pt(0.0, wb), pt(lb, wb), pt(lb + dl, wb + hf)];
+    front_pts.extend(thumb_notch(pt(lb + dl, wb + hf), pt(-dl, wb + hf), pt(lb / 2.0, wb), thumb));
+    front_pts.push(pt(-dl, wb + hf));
+    let front = b.child("Frente", &front_pts, base, pt(0.0, wb), pt(lb, wb), 90.0 - lean_f, 0);
+    let back = b.child("Trasera", &[pt(lb, 0.0), pt(0.0, 0.0), pt(-dl, -hf), pt(lb + dl, -hf)], base, pt(0.0, 0.0), pt(lb, 0.0), 90.0 - lean_f, 0);
+    let left = b.child("Lateral", &[pt(0.0, 0.0), pt(0.0, wb), pt(-hs, wb + dw), pt(-hs, -dw)], base, pt(0.0, 0.0), pt(0.0, wb), 90.0 - lean_s, 2);
+    let right = b.child("Lateral", &[pt(lb, wb), pt(lb, 0.0), pt(lb + hs, -dw), pt(lb + hs, wb + dw)], base, pt(lb, 0.0), pt(lb, wb), 90.0 - lean_s, 2);
+    // Glue ears on the front and back walls' slanting sides, folded behind the side walls.
+    let e = (wb.min(wt) * 0.3).min(hf * 0.8).max(4.0 * MM);
+    for (wall, edges) in [(front, [(pt(0.0, wb), pt(-dl, wb + hf)), (pt(lb, wb), pt(lb + dl, wb + hf))]), (back, [(pt(0.0, 0.0), pt(-dl, -hf)), (pt(lb, 0.0), pt(lb + dl, -hf))])] {
+        let mid = if wall == front { pt(lb / 2.0, wb + hf / 2.0) } else { pt(lb / 2.0, -hf / 2.0) };
+        for (a, c) in edges {
+            let ear = b.child_path("", flap(a, c, mid, e, 0.45, 0.0), wall, a, c, 90.0, 1);
+            b.glue(ear);
+        }
+    }
+    // Dust flaps on the side walls' tops, folded in under the lid.
+    let dust = dust.clamp(0.0, wt.min(lt) * 0.5);
+    if dust > 1.0 * MM {
+        for (wall, a, c, inside) in [(left, pt(-hs, -dw + REL), pt(-hs, wb + dw - REL), pt(0.0, wb / 2.0)), (right, pt(lb + hs, -dw + REL), pt(lb + hs, wb + dw - REL), pt(lb, wb / 2.0))] {
+            b.child_path("", flap(a, c, inside, dust, 0.35, dust * 0.4), wall, a, c, 90.0, 3);
+        }
+    }
+    // The lid on the back wall's top edge, as large as the top, with its tuck.
+    let lid = b.child("Tapa", &rect_pts(-dl, -hf - wt, lb + dl, -hf), back, pt(-dl, -hf), pt(lb + dl, -hf), 90.0 + lean_f, 4);
+    let d = tuck.clamp(5.0 * MM, (hf * 0.6).max(5.0 * MM));
+    let (a, c) = (pt(-dl + REL, -hf - wt), pt(lb + dl - REL, -hf - wt));
+    b.child_path("Solapa", flap(a, c, pt(lb / 2.0, -hf - wt / 2.0), d, 0.12, d * 0.5), lid, a, c, 90.0, 5);
+}
+
+/// A tuck box whose side walls bulge out by `curve` (and the front and back pinch in to meet
+/// them): creases in arcs, a tuck lid on the back and a bottom on the front, dust flaps on the
+/// sides and a thumb notch on the front's top edge.
+fn curved_box(b: &mut Nb, l: f64, w: f64, h: f64, curve: f64, tuck: f64, glue: f64, thumb: f64) {
+    let g = glue.clamp(5.0 * MM, w.max(5.0 * MM));
+    let (x1, x2, x3, x4, x5) = (g, g + l, g + l + w, g + 2.0 * l + w, g + 2.0 * l + 2.0 * w);
+    let c = curve.clamp(-w * 0.3, w * 0.3);
+    // A panel between two arcs (left bowing by dl, right by dr), its top and bottom straight;
+    // `notch`: a thumb notch in its top edge.
+    let panel = |xa: f64, dl: f64, xb: f64, dr: f64, notch: f64| -> BezPath {
+        let mut p = BezPath::new();
+        p.move_to(pt(xa, 0.0));
+        for q in thumb_notch(pt(xa, 0.0), pt(xb, 0.0), pt((xa + xb) / 2.0, h), notch) {
+            p.line_to(q);
+        }
+        p.line_to(pt(xb, 0.0));
+        p.quad_to(pt(xb + 2.0 * dr, h / 2.0), pt(xb, h));
+        p.line_to(pt(xa, h));
+        p.quad_to(pt(xa + 2.0 * dl, h / 2.0), pt(xa, 0.0));
+        p.close_path();
+        p
+    };
+    let arc = |x: f64, dx: f64| {
+        let mut p = BezPath::new();
+        p.move_to(pt(x, 0.0));
+        p.quad_to(pt(x + 2.0 * dx, h / 2.0), pt(x, h));
+        p
+    };
+    let front = b.push("Frente", panel(x3, c, x4, -c, thumb), None, (Point::ZERO, Point::ZERO), 0.0, 0);
+    b.roots.push(Root { panel: front, axis: V3::new(1.0, 0.0, 0.0), angle: 0.0, pivot: V3::ZERO, shift: V3::ZERO });
+    let side1 = b.child_path("Lateral", panel(x2, -c, x3, c, 0.0), front, pt(x3, 0.0), pt(x3, h), 90.0, 0);
+    b.panels[side1].crease = Some(arc(x3, c));
+    let back = b.child_path("Trasera", panel(x1, c, x2, -c, 0.0), side1, pt(x2, 0.0), pt(x2, h), 90.0, 0);
+    b.panels[back].crease = Some(arc(x2, -c));
+    let taper = (g * 0.5).min(h * 0.12);
+    let mut gp = BezPath::new();
+    gp.move_to(pt(x1, 0.0));
+    gp.line_to(pt(0.0, taper));
+    gp.line_to(pt(0.0, h - taper));
+    gp.line_to(pt(x1, h));
+    gp.quad_to(pt(x1 + 2.0 * c, h / 2.0), pt(x1, 0.0));
+    gp.close_path();
+    let gl = b.child_path("Pegado", gp, back, pt(x1, 0.0), pt(x1, h), 90.0, 0);
+    b.panels[gl].crease = Some(arc(x1, c));
+    b.glue(gl);
+    let side2 = b.child_path("Lateral", panel(x4, -c, x5, c, 0.0), front, pt(x4, 0.0), pt(x4, h), 90.0, 0);
+    b.panels[side2].crease = Some(arc(x4, -c));
+    // The lid on the back and the bottom on the front, each with its tuck.
+    let d = tuck.clamp(5.0 * MM, (h * 0.6).max(5.0 * MM));
+    let lid = b.child("Tapa", &rect_pts(x1, -w, x2, 0.0), back, pt(x1, 0.0), pt(x2, 0.0), 90.0, 2);
+    let inside = pt((x1 + x2) / 2.0, 0.0);
+    b.child_path("Solapa", flap(pt(x1 + REL, -w), pt(x2 - REL, -w), inside, d, 0.12, d * 0.55), lid, pt(x1 + REL, -w), pt(x2 - REL, -w), 90.0, 3);
+    let bottom = b.child("Fondo", &rect_pts(x3, h, x4, h + w), front, pt(x3, h), pt(x4, h), 90.0, 2);
+    let inside = pt((x3 + x4) / 2.0, h);
+    b.child_path("Solapa", flap(pt(x3 + REL, h + w), pt(x4 - REL, h + w), inside, d, 0.12, d * 0.55), bottom, pt(x3 + REL, h + w), pt(x4 - REL, h + w), 90.0, 3);
+    // Dust flaps on the sides, top and bottom.
+    let dd = (w * 0.62).max(4.0 * MM).min(h * 0.45);
+    for (side, xs) in [(side1, x2), (side2, x4)] {
+        let (a, e) = (pt(xs + REL, 0.0), pt(xs + w - REL, 0.0));
+        b.child_path("", flap(a, e, pt(xs + w / 2.0, h), dd, 0.35, dd * 0.5), side, a, e, 90.0, 1);
+        let (a, e) = (pt(xs + REL, h), pt(xs + w - REL, h));
+        b.child_path("", flap(a, e, pt(xs + w / 2.0, 0.0), dd, 0.35, dd * 0.5), side, a, e, 90.0, 1);
+    }
 }
 
 fn polyhedron(b: &mut Nb, a: f64, solid: Solid) {
@@ -1364,6 +2015,28 @@ impl Package {
                 add_tabs(&mut b, 7.0 * MM);
                 up = Up::NegZ;
             }
+            PackKind::Coffin => {
+                up = coffin(&mut b, l, w, h, self.ex(0), self.ex(1), t);
+            }
+            PackKind::Heart => {
+                let outline = heart_outline(l, w, 40, self.ex(2), self.ex(3));
+                lidded_tube(&mut b, &outline, h, self.ex(0), self.ex(1), self.glue, t);
+            }
+            PackKind::Oval => {
+                lidded_tube(&mut b, &oval_outline(l, w, 36, self.ex(2) / 100.0), h, self.ex(0), self.ex(1), self.glue, t);
+            }
+            PackKind::Star => {
+                let n = (self.ex(0).round() as usize).clamp(3, 12);
+                outline_box(&mut b, &star_outline(self.l.max(10.0), n, self.ex(2) / 100.0), h, self.glue, false);
+                add_tabs(&mut b, 6.0 * MM);
+                cord_holes(&mut b, self.ex(1));
+            }
+            PackKind::MilkCarton => milk_carton(&mut b, l, w, h, self.tuck, self.glue, self.ex(0), self.ex(1)),
+            PackKind::TrapezoidLid => {
+                trapezoid_lid(&mut b, l, w, self.ex(0), self.ex(1), h, self.tuck, self.ex(2), self.ex(3));
+                up = Up::NegZ;
+            }
+            PackKind::Curved => curved_box(&mut b, l, w, h, self.ex(0), self.tuck, self.glue, self.ex(1)),
         }
         self.finish(b, up, fonts)
     }

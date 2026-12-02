@@ -343,8 +343,14 @@ impl App {
                 drag(&mut plan, &mut f, h0, h0 + kurbo::Vec2::new(40.0, 30.0));
             }
             Tool::PageTool => drag(&mut plan, &mut f, Point::new(w, h / 2.0), Point::new(w + 80.0, h / 2.0)),
+            // Draw and Form crop the objects under the rectangle (over the first one); Pixel the
+            // Lienzo.
             Tool::Crop => {
-                drag(&mut plan, &mut f, a, b);
+                if pixel {
+                    drag(&mut plan, &mut f, a, b);
+                } else {
+                    drag(&mut plan, &mut f, Point::new(R1.x0 - 10.0, R1.y0 - 10.0), r1);
+                }
                 at(&mut plan, &mut f, key(Key::Enter));
                 at(&mut plan, &mut f, vec![]);
             }

@@ -134,8 +134,6 @@ impl App {
         if self.tab().is_none_or(|t| t.sel.is_empty()) {
             return;
         }
-        ui.add_space(6.0);
-        crate::theme::section_title(ui, &pal, "Duplicación avanzada");
         let mut p = self.dup;
         let unit = self.tab().map(|t| t.doc.unit).unwrap_or(Unit::Pt);
         let k = self.tab().map(|t| t.doc.unit.pts(t.doc.dpi)).unwrap_or(1.0);
@@ -161,8 +159,13 @@ impl App {
             crate::theme::num_field!(ui, &mut p.skew, -80.0..=80.0, ui.add(egui::DragValue::new(&mut p.skew).range(-80.0..=80.0).speed(0.5).max_decimals(1).suffix("°")));
             ui.end_row();
             ui.label(RichText::new("Reflejar").size(12.0));
-            let w = ui.available_width().min(190.0);
-            crate::theme::segmented(ui, &pal, &mut p.flip, &[(0, "No"), (1, "Horizontal"), (2, "Vertical")], w);
+            let names = ["Ninguna", "Horizontal", "Vertical"];
+            let w = ui.available_width().max(110.0);
+            crate::theme::combo("dup-flip").width(w).selected_text(names[(p.flip as usize).min(2)]).show_ui(ui, |ui| {
+                for (i, n) in names.iter().enumerate() {
+                    ui.selectable_value(&mut p.flip, i as _, *n);
+                }
+            });
             ui.end_row();
         });
         p.dx = dx * k;

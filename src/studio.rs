@@ -91,65 +91,6 @@ impl App {
         }
     }
 
-    pub fn studio(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let full = ui.max_rect();
-        let cs = cards(self.persona);
-        let gap = 8.0;
-        let weights = [0.33, 0.37, 0.30];
-        let avail = full.height() - gap * 2.0;
-        let mut y = full.top();
-        for (ci, list) in cs.iter().enumerate() {
-            let h = avail * weights[ci];
-            let card = Rect::from_min_size(egui::pos2(full.left(), y), Vec2::new(full.width(), h));
-            y += h + gap;
-            crate::theme::paint_card(ui, card, &pal);
-            let key = (self.persona, ci as u8);
-            let mut cur = *self.tabs.get(&key).unwrap_or(&0) as usize;
-            if cur >= list.len() {
-                cur = 0;
-            }
-            // Tabs: pills with names when they fit, icons otherwise (FontCraft's tab style).
-            let tabs_r = Rect::from_min_size(card.min + Vec2::new(8.0, 8.0), Vec2::new(card.width() - 16.0, 26.0));
-            let n = list.len() as f32;
-            let tw = tabs_r.width() / n;
-            let icons_only = list.len() > 4;
-            for (ti, id) in list.iter().enumerate() {
-                let r = Rect::from_min_size(egui::pos2(tabs_r.left() + tw * ti as f32, tabs_r.top()), Vec2::new(tw, tabs_r.height())).shrink2(Vec2::new(1.5, 0.0));
-                let (name, icon) = panel_name(*id);
-                let resp = ui.interact(r, ui.id().with(("tab", ci, ti)), Sense::click()).on_hover_text(name);
-                let on = ti == cur;
-                if on {
-                    ui.painter().rect_filled(r, CornerRadius::same(7), pal.sel);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(7), pal.hover);
-                }
-                if icons_only {
-                    crate::icons::paint(ui, icon, Rect::from_center_size(r.center(), Vec2::splat(15.0)), if on { pal.ink } else { pal.muted });
-                } else {
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, name, if on { crate::theme::semibold(12.0) } else { egui::FontId::proportional(12.0) }, if on { pal.ink } else { pal.muted });
-                }
-                if resp.clicked() {
-                    cur = ti;
-                }
-            }
-            self.tabs.insert(key, cur as u8);
-            let body = Rect::from_min_max(egui::pos2(card.left() + 10.0, tabs_r.bottom() + 6.0), egui::pos2(card.right() - 10.0, card.bottom() - 8.0));
-            if icons_only {
-                // The active panel's name under the icons.
-                ui.painter().text(egui::pos2(body.left(), body.top() + 6.0), egui::Align2::LEFT_CENTER, panel_name(list[cur]).0, crate::theme::semibold(11.5), pal.muted);
-            }
-            let body = if icons_only { Rect::from_min_max(body.min + Vec2::new(0.0, 16.0), body.max) } else { body };
-            let id = list[cur];
-            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                egui::ScrollArea::vertical().id_salt(("studio", ci, id)).auto_shrink(false).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                    self.panel(ui, id);
-                });
-            });
-        }
-    }
-
     pub(crate) fn panel(&mut self, ui: &mut egui::Ui, id: u8) {
         let right = ui.max_rect().right();
         let r = ui.scope(|ui| self.panel_body(ui, id)).response.rect;
@@ -195,6 +136,12 @@ impl App {
         }
         // The chosen object's own colour, when its fill (or stroke) is one uniform colour.
         let fill = self.color_target == ColorTarget::Fill;
+        // A fill or stroke added on top, chosen in its tool's stack.
+        match self.look_target(fill) {
+            Some((_, _, Appearance::Fill(p))) => return p.main_color().unwrap_or(Rgba::BLACK),
+            Some((_, _, Appearance::Stroke(s))) => return s.paint.main_color().unwrap_or(Rgba::BLACK),
+            None => {}
+        }
         if let Some((f, s)) = self.selection_uniform_colors() {
             if let Some(c) = if fill { f } else { s } {
                 return c;
@@ -227,6 +174,18 @@ impl App {
             return;
         }
         let fill = self.color_target == ColorTarget::Fill;
+        // A fill or stroke added on top, chosen in its tool's stack: that one takes the colour.
+        if let Some((id, k, _)) = self.look_target(fill) {
+            self.live_edit("Color", |t| {
+                if let Some(a) = t.doc.get_mut(id).and_then(|n| n.appearance.get_mut(k)) {
+                    match a {
+                        Appearance::Fill(p) => *p = Paint::Solid(c),
+                        Appearance::Stroke(s) => s.paint = Paint::Solid(c),
+                    }
+                }
+            });
+            return;
+        }
         if fill {
             self.fill = Paint::Solid(c);
         } else {
@@ -311,13 +270,7 @@ impl App {
                 ui.label(RichText::new("Principal / secundario").size(11.0).color(pal.muted));
             } else {
                 self.paint_chips(ui, 22.0);
-                if crate::theme::icon_button(ui, &pal, "palette", 22.0, false, "Rueda de colores: armonías del color").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.open_harmony(&ctx);
-                }
-                let mut t = self.color_target;
-                crate::theme::segmented(ui, &pal, &mut t, &[(ColorTarget::Fill, "Relleno"), (ColorTarget::Stroke, "Trazo")], 150.0);
-                self.color_target = t;
+                ui.label(RichText::new(if self.color_target == ColorTarget::Fill { "Relleno delante" } else { "Trazado delante" }).size(11.0).color(pal.muted));
                 if crate::theme::icon_button(ui, &pal, "x", 22.0, false, "Sin color").clicked() {
                     if self.color_target == ColorTarget::Fill {
                         self.fill = Paint::None;
@@ -361,13 +314,38 @@ impl App {
     pub(crate) fn color_section(&mut self, ui: &mut egui::Ui, c: Rgba, key: &str) -> Option<Rgba> {
         let pal = self.pal;
         let mut out = None;
+        let doc_model = self.tab().map(|t| crate::colorui::ColorModel::for_mode(t.doc.color_mode)).unwrap_or_default();
+        let mut model = self.settings.color_model.unwrap_or(doc_model);
+        // The list: the colour systems, then the harmonies.
+        let mut harmony = self.settings.color_harmony;
+        let shown = if harmony { "Armonías" } else { crate::colorui::ColorModel::ALL.iter().find(|m| m.0 == model).map(|m| m.1).unwrap_or("RGB") };
+        crate::theme::combo(("color-system", key)).width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+            for (m, name) in crate::colorui::ColorModel::ALL {
+                if ui.selectable_label(!harmony && model == m, name).clicked() {
+                    model = m;
+                    harmony = false;
+                }
+            }
+            ui.separator();
+            if ui.selectable_label(harmony, "Armonías").on_hover_text("La rueda de colores con sus armonías").clicked() {
+                harmony = true;
+            }
+        });
+        if harmony != self.settings.color_harmony {
+            self.settings.color_harmony = harmony;
+            self.settings.save();
+        }
+        if harmony {
+            if let Some(nc) = self.harmony_inline(ui, c) {
+                out = Some(nc);
+            }
+            return out;
+        }
         if let Some(nc) = hsv_picker(ui, &pal, c) {
             out = Some(nc);
         }
         let c = out.unwrap_or(c);
-        let doc_model = self.tab().map(|t| crate::colorui::ColorModel::for_mode(t.doc.color_mode)).unwrap_or_default();
-        let mut model = self.settings.color_model.unwrap_or(doc_model);
-        if let Some(nc) = crate::colorui::editor(ui, &pal, c, &mut model) {
+        if let Some(nc) = crate::colorui::editor_body(ui, &pal, c, model) {
             out = Some(nc);
         }
         if Some(model) != self.settings.color_model && (self.settings.color_model.is_some() || model != doc_model) {
@@ -755,7 +733,14 @@ impl App {
             }
         }
         ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
-        ui.label(RichText::new(crate::keys::os("Clic aplica la muestra; arrástrala a cualquier objeto (al borde o con ⌥, a su trazo). Doble clic la edita; clic derecho, más opciones. Las tintas planas llevan la marca ◉.")).size(11.0).color(pal.muted));
+        // A spot ink (or a tint of one) as the colour: how much of the ink, its tint.
+        if let Some((name, ink, k)) = swatches.iter().filter(|s| s.spot).find_map(|s| crate::spot::tint_of(current, s.color).map(|k| (s.name.clone(), s.color, k))) {
+            let mut pct = k * 100.0;
+            if crate::theme::pslider(ui, &format!("Matiz de «{name}»"), &mut pct, 0.0..=100.0, " %", 0, false).on_hover_text("El porcentaje de la tinta plana: se imprime en su plancha con esa trama").changed() {
+                pick = Some(Paint::Solid(crate::spot::tint(ink, pct / 100.0)));
+            }
+        }
+        ui.label(RichText::new(crate::keys::os("Clic aplica la muestra; arrástrala a cualquier objeto (al borde o con ⌥, a su trazo). Doble clic la edita; clic derecho, más opciones. Las tintas planas llevan la marca ◉ y su matiz se elige debajo.")).size(11.0).color(pal.muted));
         if let Some(i) = toggle_spot {
             self.edit("Tinta plana", |t| {
                 if let Some(s) = t.doc.swatches.get_mut(i) {

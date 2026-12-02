@@ -473,12 +473,14 @@ impl App {
             (Some("pack3d"), 60) => self.test_pack_3d(None),
             (Some(v), 60) if v.starts_with("pack3d:") => self.test_pack_3d(v["pack3d:".len()..].parse().ok()),
             (Some(v @ ("stitchsample" | "stitchsim" | "stitchdesign")), 60) => self.test_stitch(v),
+            (Some("stitchkinds"), 60) => self.test_stitch_kinds(),
             (Some("threads"), 60) => self.test_threads(),
             (Some(v @ ("tabledialog" | "tablestyles")), 60) => {
                 self.test_table_mode();
                 self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft { section: if v == "tablestyles" { 2 } else { 0 }, ..Default::default() }));
             }
             (Some(v @ ("chartdata" | "chartsel")), 60) => self.test_chart_data(v == "chartdata"),
+            (Some("chartpart"), 60) => self.test_chart_part(),
             (Some("chartexpand"), 60) => self.test_chart_data(false),
             (Some("chartexpand"), 70) => {
                 if let Some(id) = self.tab().and_then(|t| t.sel.first().copied()) {

@@ -27,6 +27,13 @@ impl App {
     pub fn canvas_input(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
         let ctx = ui.ctx().clone();
         let tool = if self.space_down { Tool::Hand } else { self.tool() };
+        // Relleno and Trazado keep the chosen object in edit mode on the Lienzo: it moves,
+        // scales, turns and has its centre point as with the selection, while the options show
+        // only the tool's own.
+        let tool = match tool {
+            Tool::Gradient | Tool::Outline if self.persona != Persona::Pixel => Tool::Move,
+            t => t,
+        };
         let mods = ctx.input(|i| i.modifiers);
         let Some(tab) = self.docs.get(self.active) else { return };
         let tol = 4.0 / tab.zoom;
@@ -239,7 +246,7 @@ impl App {
             }
             // Draw and Form: a line across objects splits them (a click on a curve still cuts it).
             Tool::Knife if matches!(self.persona, Persona::Vector | Persona::Layout) => {
-                self.drag = Drag::KnifeLine { page, start: pt, cur: pt };
+                self.drag = if self.knife_free { Drag::KnifeFree { page, pts: vec![pt] } } else { Drag::KnifeLine { page, start: pt, cur: pt } };
             }
             Tool::Knife => {
                 let tab = &self.docs[self.active];
@@ -387,6 +394,30 @@ impl App {
                 let all = mods.alt || tab.doc.look.guides_all;
                 tab.snapshot("Mover guía");
                 self.drag = Drag::Guide { page: gp, vertical: g.vertical, pos: g.pos, all };
+                return;
+            }
+        }
+        // Relleno on a mesh fill: its nodes come first.
+        if self.mesh_press(pt) {
+            return;
+        }
+        // The chosen object's effects show their handles on it (a transparency's ends, a shadow's
+        // offset, an extrusion, an envelope, a perspective, a warp): they come first.
+        if self.docs[self.active].sel.len() == 1 {
+            let zoom = self.docs[self.active].zoom;
+            if let Some((id, kind, idx, _)) = self.live_fx_handles().into_iter().find(|h| h.3.distance(pt) <= 8.0 / zoom) {
+                let tab = &mut self.docs[self.active];
+                if let Some(orig) = tab.doc.get(id).cloned() {
+                    tab.snapshot(match kind {
+                        4 => "Transparencia",
+                        5 => "Sombra",
+                        3 => "Extrusión",
+                        2 => "Deformación",
+                        1 => "Perspectiva",
+                        _ => "Envoltura",
+                    });
+                    self.drag = Drag::FxHandle { node: id, kind, idx, orig };
+                }
                 return;
             }
         }
@@ -1448,6 +1479,19 @@ impl App {
     }
 
     fn double_click(&mut self, tool: Tool, pos: Pos2) {
+        // The eraser: a double click deletes the object under it.
+        if self.tool() == Tool::VEraser {
+            if let Some((page, p)) = self.tab().map(|t| self.page_point(t, pos)) {
+                self.eraser_delete(page, p);
+            }
+            return;
+        }
+        // Relleno on a mesh: a double click inside it adds a row and a column there.
+        if let Some((_, p)) = self.tab().map(|t| self.page_point(t, pos)) {
+            if self.mesh_double_click(p) {
+                return;
+            }
+        }
         // Extrusion: a double click on its depth handle puts it in front of the object or behind.
         if tool == Tool::Extrude {
             let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0);

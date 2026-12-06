@@ -265,7 +265,7 @@ impl App {
         }
         let n = tab.first_selected()?;
         let Kind::Shape(s) = &n.kind else { return None };
-        if matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)) || s.frame || !(s.stroke.visible() || s.stroke.motif.is_some()) || n.locked {
+        if matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_) | Geom::Code(_) | Geom::Math(_) | Geom::Dim(_)) || s.frame || !(s.stroke.visible() || s.stroke.motif.is_some()) || n.locked {
             return None;
         }
         let g = self.width_geo(true)?;
@@ -299,7 +299,7 @@ impl App {
     }
 
     /// The top-level object under a point of page `page`.
-    fn object_at(&self, page: usize, p: Point, tol: f64) -> Option<u64> {
+    pub(crate) fn object_at(&self, page: usize, p: Point, tol: f64) -> Option<u64> {
         let tab = self.tab()?;
         tab.pages().get(page).and_then(|pg| hit_test(pg, p, tol, false))
     }
@@ -349,6 +349,48 @@ impl App {
                 (n.id, i, own * Point::new(bx.x0 + u * bx.width(), bx.y0 + v * bx.height()))
             })
             .collect()
+    }
+
+    /// The effects the chosen object has, edited on it with the selection (or the Relleno and
+    /// Trazado tools): each handle's object, kind, index and place on the page. A transparency's
+    /// two ends (kind 4), a shadow's offset (5), an extrusion's way and far face (3), an
+    /// envelope's points (0), a perspective's corners (1), a warp's bend and distortions (2).
+    pub(crate) fn live_fx_handles(&self) -> Vec<(u64, u8, usize, Point)> {
+        let Some(tab) = self.tab() else { return vec![] };
+        if tab.sel.len() != 1 {
+            return vec![];
+        }
+        let Some(n) = tab.first_selected() else { return vec![] };
+        let mut out = vec![];
+        if let Some((bx, own)) = crate::render::node_frame(n) {
+            if let Some(f) = &n.vfx.fade {
+                let at = |u: [f64; 2]| own * Point::new(bx.x0 + u[0] * bx.width(), bx.y0 + u[1] * bx.height());
+                out.push((n.id, 4, 0, at(f.start)));
+                out.push((n.id, 4, 1, at(f.end)));
+            }
+            if n.effects.drop_shadow.on {
+                let c = own * bx.center();
+                out.push((n.id, 5, 0, c + Vec2::new(n.effects.drop_shadow.dx, n.effects.drop_shadow.dy)));
+            }
+        }
+        let mut add = |kind: u8| {
+            for (id, i, q) in self.fx_handles(kind) {
+                out.push((id, kind, i, q));
+            }
+        };
+        if n.vfx.extrude.is_some() {
+            add(3);
+        }
+        if n.vfx.envelope.is_some_and(|e| e != ENVELOPE_IDENTITY) {
+            add(0);
+        }
+        if n.vfx.perspective.is_some_and(|q| q != PERSPECTIVE_IDENTITY) {
+            add(1);
+        }
+        if n.vfx.warp.is_some() {
+            add(2);
+        }
+        out
     }
 
     /// The page's resize handles (right, bottom, bottom-right), in page units.
@@ -456,6 +498,17 @@ impl App {
             }
             // Pack: a package where clicked (or the one clicked), then the selection tool.
             Tool::Pack => self.pack_press(page, p),
+            // Cotas: the points measured, then where the line goes.
+            Tool::Dimension => self.dim_press(page, p),
+            // Silueta: dragged from an object's edge outward or inward.
+            Tool::Contour => self.contour_press(page, p, tol),
+            // The eraser: its trail, erased when the button is let go.
+            Tool::VEraser => {
+                self.drag = Drag::Erase { page, pts: vec![p] };
+                true
+            }
+            // Code and Fórmula: the one clicked is chosen to edit; elsewhere the next is placed.
+            Tool::Code | Tool::Formula => self.code_tool_press(tool, page, p, tol),
             // Stitch: the object clicked becomes embroidery (a picture is digitized).
             Tool::Stitch => self.stitch_press(page, p),
             Tool::Mesh => {
@@ -465,7 +518,7 @@ impl App {
                 if needs {
                     self.edit("Relleno de malla", |t| {
                         if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
-                            s.fill = Paint::Mesh(Mesh::new(3, 3, base, Rgba::WHITE));
+                            s.fill = Paint::Mesh(Mesh::new(2, 2, base, Rgba::WHITE));
                         }
                         t.sel = vec![id];
                     });
@@ -665,10 +718,37 @@ impl App {
                 let page = tab.page_of(node).unwrap_or(tab.page);
                 let p = self.to_page(page, pos);
                 let mut n = orig.clone();
-                if let Some((bx, own)) = crate::render::node_frame(&n) {
+                if kind == 7 {
+                    // Silueta: outward or inward as far as the pointer.
+                    self.contour_drag(&mut n, p);
+                } else if let Some((bx, own)) = crate::render::node_frame(&n) {
                     let l = own.inverse() * p;
                     let uv = [(l.x - bx.x0) / bx.width().max(1e-9), (l.y - bx.y0) / bx.height().max(1e-9)];
-                    if kind == 2 {
+                    if kind == 6 {
+                        // A mesh node: dragged to bend the flow of the colours.
+                        if let Kind::Shape(s) = &mut n.kind {
+                            if let Paint::Mesh(m) = &mut s.fill {
+                                let (c, r) = (idx % m.cols.max(1), idx / m.cols.max(1));
+                                if r < m.rows {
+                                    m.set_pos(c, r, uv);
+                                }
+                            }
+                        }
+                    } else if kind == 4 {
+                        // A transparency's ends: where it's opaque and where it fades out.
+                        if let Some(f) = &mut n.vfx.fade {
+                            if idx == 0 {
+                                f.start = uv;
+                            } else {
+                                f.end = uv;
+                            }
+                        }
+                    } else if kind == 5 {
+                        // A shadow's offset from the object's middle.
+                        let c = own * bx.center();
+                        n.effects.drop_shadow.dx = (p.x - c.x).round();
+                        n.effects.drop_shadow.dy = (p.y - c.y).round();
+                    } else if kind == 2 {
                         // The warp: the top's middle bends it, the right's middle distorts it
                         // across, the bottom's middle down.
                         let mut w = n.vfx.warp.unwrap_or_default();
@@ -738,6 +818,14 @@ impl App {
             }
             Drag::KnifeLine { page, cur, .. } => {
                 *cur = self.to_page(*page, pos);
+                true
+            }
+            Drag::KnifeFree { page, pts } | Drag::Erase { page, pts } => {
+                let q = self.to_page(*page, pos);
+                let zoom = self.docs[self.active].zoom;
+                if pts.last().is_none_or(|l| l.distance(q) * zoom >= 1.5) {
+                    pts.push(q);
+                }
                 true
             }
             Drag::PageResize { page, handle, start, w0, h0 } => {
@@ -818,6 +906,15 @@ impl App {
                 self.hint.clear();
                 true
             }
+            // A click on a mesh node only chooses it: no undo step.
+            Drag::FxHandle { node, kind: 6, orig, .. } => {
+                if let Some(t) = self.tab_mut() {
+                    if t.doc.get(node) == Some(&orig) && t.undo.last().is_some_and(|u| u.0 == "Nodo de malla") {
+                        t.undo.pop();
+                    }
+                }
+                true
+            }
             Drag::FxHandle { .. } | Drag::PageResize { .. } | Drag::PathBracket { .. } | Drag::FillGizmo { .. } | Drag::Repeat { .. } => true,
             graph @ (Drag::GraphNode { .. } | Drag::GraphLink { .. } | Drag::GraphNodeSize { .. } | Drag::GraphNodeTurn { .. }) => {
                 self.drag = graph;
@@ -826,6 +923,20 @@ impl App {
             }
             Drag::ChartPart { .. } => {
                 self.hint.clear();
+                true
+            }
+            Drag::KnifeFree { page, pts } => {
+                let zoom = self.tab().map(|t| t.zoom).unwrap_or(1.0);
+                let len: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+                if len * zoom < 4.0 {
+                    self.knife_click(page, pts[0]);
+                } else {
+                    self.knife_free(page, &pts);
+                }
+                true
+            }
+            Drag::Erase { page, pts } => {
+                self.erase_along(page, &pts);
                 true
             }
             Drag::KnifeLine { page, start, .. } => {
@@ -890,14 +1001,138 @@ impl App {
         let mut best: Option<((usize, usize), f64)> = None;
         for r in 0..m.rows {
             for c in 0..m.cols {
-                let q = s.xf.a() * Point::new(bx.x0 + bx.width() * c as f64 / (m.cols - 1) as f64, bx.y0 + bx.height() * r as f64 / (m.rows - 1) as f64);
+                let uv = m.pos(c, r);
+                let q = s.xf.a() * Point::new(bx.x0 + bx.width() * uv[0], bx.y0 + bx.height() * uv[1]);
                 let d = q.distance(p);
-                if d <= tol.max(1e-9) * 3.0 && best.map(|b| d < b.1).unwrap_or(true) {
+                if d <= tol.max(1e-9) && best.map(|b| d < b.1).unwrap_or(true) {
                     best = Some(((c, r), d));
                 }
             }
         }
         best.map(|b| b.0)
+    }
+
+    /// Whether the chosen object's mesh nodes are at hand on the Lienzo (with Relleno).
+    pub(crate) fn mesh_edit_on(&self) -> bool {
+        matches!(self.tool(), Tool::Gradient | Tool::Mesh)
+    }
+
+    /// The one chosen object filled with a mesh.
+    pub(crate) fn mesh_target(&self) -> Option<u64> {
+        let tab = self.tab()?;
+        let [id] = tab.sel.as_slice() else { return None };
+        match &tab.doc.get(*id)?.kind {
+            Kind::Shape(s) if matches!(s.fill, Paint::Mesh(_)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// A press with Relleno on the chosen mesh: a node is chosen (for the Color palette) and can
+    /// be dragged. Returns whether it took the press.
+    pub(crate) fn mesh_press(&mut self, pt: Point) -> bool {
+        if !self.mesh_edit_on() {
+            return false;
+        }
+        let Some(id) = self.mesh_target() else { return false };
+        let zoom = self.docs[self.active].zoom;
+        let Some((c, r)) = self.mesh_node_at(id, pt, 8.0 / zoom) else { return false };
+        let cols = match self.tab().and_then(|t| t.doc.get(id)).map(|n| &n.kind) {
+            Some(Kind::Shape(ShapeData { fill: Paint::Mesh(m), .. })) => m.cols,
+            _ => return false,
+        };
+        let tab = &mut self.docs[self.active];
+        if let Some(orig) = tab.doc.get(id).cloned() {
+            tab.snapshot("Nodo de malla");
+            self.drag = Drag::FxHandle { node: id, kind: 6, idx: r * cols + c, orig };
+        }
+        self.mesh_sel = Some((id, c, r));
+        self.mesh_bind = true;
+        self.hint = "Nodo elegido: dale un color o una muestra en la paleta Color; arrástralo para curvar el paso de los colores.".into();
+        true
+    }
+
+    /// A double click with Relleno inside the chosen mesh: a row and a column through that point.
+    pub(crate) fn mesh_double_click(&mut self, pt: Point) -> bool {
+        if !self.mesh_edit_on() {
+            return false;
+        }
+        let Some(id) = self.mesh_target() else { return false };
+        let Some(Kind::Shape(s)) = self.tab().and_then(|t| t.doc.get(id)).map(|n| &n.kind) else { return false };
+        let Paint::Mesh(m) = &s.fill else { return false };
+        let bx = s.local_bounds();
+        let l = s.xf.a().inverse() * pt;
+        let (u, v) = ((l.x - bx.x0) / bx.width().max(1e-9), (l.y - bx.y0) / bx.height().max(1e-9));
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return false;
+        }
+        let mut m = m.clone();
+        let Some((c, r)) = m.insert_at(u, v) else {
+            self.hint = "Ahí no cabe otra línea de la malla (hay una muy cerca o ya tiene 16).".into();
+            return true;
+        };
+        self.edit("Añadir nodos a la malla", |t| {
+            if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                s.fill = Paint::Mesh(m);
+            }
+        });
+        self.mesh_sel = Some((id, c, r));
+        self.mesh_bind = true;
+        true
+    }
+
+    /// Supr with Relleno and a mesh node chosen: its row and column go (the edges stay).
+    /// Returns whether it took the key.
+    pub(crate) fn mesh_delete(&mut self) -> bool {
+        if !self.mesh_edit_on() {
+            return false;
+        }
+        let Some(id) = self.mesh_target() else { return false };
+        let Some((sid, c, r)) = self.mesh_sel.filter(|s| s.0 == id) else { return false };
+        let Some(Kind::Shape(s)) = self.tab().and_then(|t| t.doc.get(sid)).map(|n| &n.kind) else { return false };
+        let Paint::Mesh(m) = &s.fill else { return false };
+        let mut m = m.clone();
+        if !m.remove_lines(c, r) {
+            self.hint = "Las líneas del borde de la malla se quedan.".into();
+            return true;
+        }
+        let (c, r) = (c.min(m.cols - 1), r.min(m.rows - 1));
+        self.edit("Quitar nodos de la malla", |t| {
+            if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                s.fill = Paint::Mesh(m);
+            }
+        });
+        self.mesh_sel = Some((id, c, r));
+        self.mesh_bind = true;
+        true
+    }
+
+    /// Every pass: the Color palette edits the chosen mesh node while it's at hand.
+    pub(crate) fn mesh_sync(&mut self, ctx: &egui::Context) {
+        let Some((nid, c, r)) = self.mesh_sel else { return };
+        if !self.mesh_edit_on() || self.mesh_target() != Some(nid) {
+            return;
+        }
+        let col = match self.tab().and_then(|t| t.doc.get(nid)).map(|n| &n.kind) {
+            Some(Kind::Shape(ShapeData { fill: Paint::Mesh(m), .. })) if c < m.cols && r < m.rows => m.node(c, r),
+            _ => return,
+        };
+        let key = egui::Id::new(("mesh-node", nid, c, r));
+        if std::mem::take(&mut self.mesh_bind) {
+            crate::colorui::bind_value(ctx, key, col, true);
+            return;
+        }
+        if let Some(new) = crate::colorui::take_bound_value(ctx, key, col) {
+            self.live_edit("Color del nodo de malla", |t| {
+                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(nid) {
+                    if let Paint::Mesh(m) = &mut s.fill {
+                        let cols = m.cols;
+                        if let Some(k) = m.colors.get_mut(r * cols + c) {
+                            *k = new;
+                        }
+                    }
+                }
+            });
+        }
     }
 
     /// What the new tools draw over the canvas: the 3-point preview, the connector being drawn,
@@ -1007,8 +1242,86 @@ impl App {
             _ => {}
         }
         let tool = self.tool();
-        // Mesh nodes.
-        if tool == Tool::Mesh {
+        // The chosen object's effects, edited on it: a transparency's ends (white where it's
+        // opaque, hollow where it fades), a shadow's offset, an extrusion's way and far face, an
+        // envelope's or a perspective's points and a warp's handles.
+        if matches!(tool, Tool::Move | Tool::Gradient | Tool::Outline) && matches!(self.drag, Drag::None | Drag::FxHandle { .. }) {
+            let hs = self.live_fx_handles();
+            if let Some((id, _, _, _)) = hs.first() {
+                if let (Some(page), Some(n)) = (tab.page_of(*id), tab.doc.get(*id)) {
+                    let a = xf_to_screen(tab, view, page);
+                    let dragged = match &self.drag {
+                        Drag::FxHandle { kind, idx, .. } => Some((*kind, *idx)),
+                        _ => None,
+                    };
+                    let frame = crate::render::node_frame(n);
+                    for kind in [0u8, 1, 2, 3, 4, 5] {
+                        let mine: Vec<(usize, Pos2)> = hs.iter().filter(|h| h.1 == kind).map(|h| (h.2, pt(a * h.3))).collect();
+                        if mine.is_empty() {
+                            continue;
+                        }
+                        match kind {
+                            4 if mine.len() == 2 => {
+                                painter.add(egui::Shape::dashed_line(&[mine[0].1, mine[1].1], Stroke::new(1.4, accent), 5.0, 3.0));
+                                for (i, s) in &mine {
+                                    let on = dragged == Some((4, *i));
+                                    let r = if on { 7.0 } else { 6.0 };
+                                    if *i == 0 {
+                                        painter.circle(*s, r, Color32::WHITE, Stroke::new(1.5, accent));
+                                    } else {
+                                        painter.circle(*s, r, Color32::from_black_alpha(40), Stroke::new(1.5, accent));
+                                        painter.circle_stroke(*s, r - 3.0, Stroke::new(1.0, Color32::WHITE));
+                                    }
+                                }
+                            }
+                            5 => {
+                                if let Some((bx, own)) = frame {
+                                    let c = pt(a * (own * bx.center()));
+                                    painter.add(egui::Shape::dashed_line(&[c, mine[0].1], Stroke::new(1.2, accent), 4.0, 3.0));
+                                    let r = egui::Rect::from_center_size(mine[0].1, egui::Vec2::splat(10.0));
+                                    painter.rect_filled(r, 2.0, Color32::from_gray(40));
+                                    painter.rect_stroke(r, 2.0, Stroke::new(1.5, if dragged == Some((5, 0)) { accent } else { Color32::WHITE }), egui::StrokeKind::Outside);
+                                }
+                            }
+                            3 => {
+                                if let (Some((bx, own)), Some(e)) = (frame, n.vfx.extrude.as_ref()) {
+                                    let ctr = pt(a * (own * bx.center()));
+                                    painter.add(egui::Shape::dashed_line(&[ctr, mine[0].1], Stroke::new(1.2, accent), 5.0, 3.0));
+                                    let (sn, cs) = e.angle.to_radians().sin_cos();
+                                    let d = Vec2::new(cs * e.depth, sn * e.depth);
+                                    let k = e.base / 100.0;
+                                    let c = bx.center();
+                                    let corners = [Point::new(bx.x0, bx.y0), Point::new(bx.x1, bx.y0), Point::new(bx.x1, bx.y1), Point::new(bx.x0, bx.y1)];
+                                    let s: Vec<Pos2> = corners.iter().map(|p| pt(a * (own * (c + (*p - c) * k + d)))).collect();
+                                    painter.add(egui::Shape::closed_line(s, Stroke::new(1.0, accent.gamma_multiply(0.7))));
+                                }
+                                for (i, s) in &mine {
+                                    handle(*s, dragged == Some((3, *i)));
+                                }
+                            }
+                            2 => {
+                                for (i, s) in &mine {
+                                    let on = dragged == Some((2, *i));
+                                    painter.circle(*s, if on { 6.5 } else { 5.5 }, if on { accent } else { Color32::WHITE }, Stroke::new(1.5, accent));
+                                }
+                            }
+                            _ => {
+                                let s: Vec<Pos2> = mine.iter().map(|m| m.1).collect();
+                                painter.add(egui::Shape::closed_line(s, Stroke::new(1.0, accent.gamma_multiply(0.6))));
+                                for (i, s) in &mine {
+                                    let r = egui::Rect::from_center_size(*s, egui::Vec2::splat(8.0));
+                                    painter.rect_filled(r, 4.0, if dragged == Some((kind, *i)) { accent } else { Color32::WHITE });
+                                    painter.rect_stroke(r, 4.0, Stroke::new(1.2, accent), egui::StrokeKind::Inside);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Mesh nodes (Relleno on an object filled with a mesh): its grid lines, and each node as
+        // a dot of its colour, the chosen one ringed in the accent.
+        if self.mesh_edit_on() {
             for id in &tab.sel {
                 let Some(n) = tab.doc.get(*id) else { continue };
                 let Kind::Shape(s) = &n.kind else { continue };
@@ -1016,21 +1329,28 @@ impl App {
                 let Some(page) = tab.page_of(*id) else { continue };
                 let a = xf_to_screen(tab, view, page) * s.xf.a();
                 let bx = s.local_bounds();
-                let at = |c: usize, r: usize| pt(a * Point::new(bx.x0 + bx.width() * c as f64 / (m.cols - 1) as f64, bx.y0 + bx.height() * r as f64 / (m.rows - 1) as f64));
+                let at = |c: usize, r: usize| {
+                    let uv = m.pos(c, r);
+                    pt(a * Point::new(bx.x0 + bx.width() * uv[0], bx.y0 + bx.height() * uv[1]))
+                };
+                let line = |pts: Vec<Pos2>| {
+                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.5, Color32::from_black_alpha(70))));
+                    painter.add(egui::Shape::line(pts, Stroke::new(1.0, accent)));
+                };
                 for r in 0..m.rows {
-                    let row: Vec<Pos2> = (0..m.cols).map(|c| at(c, r)).collect();
-                    painter.add(egui::Shape::line(row, Stroke::new(1.0, accent.gamma_multiply(0.7))));
+                    line((0..m.cols).map(|c| at(c, r)).collect());
                 }
                 for c in 0..m.cols {
-                    let col: Vec<Pos2> = (0..m.rows).map(|r| at(c, r)).collect();
-                    painter.add(egui::Shape::line(col, Stroke::new(1.0, accent.gamma_multiply(0.7))));
+                    line((0..m.rows).map(|r| at(c, r)).collect());
                 }
                 for r in 0..m.rows {
                     for c in 0..m.cols {
                         let on = self.mesh_sel == Some((*id, c, r));
                         let q = at(c, r);
-                        painter.circle_filled(q, 5.5, crate::theme::to_c32(m.node(c, r)));
-                        painter.circle_stroke(q, 5.5, Stroke::new(if on { 2.5 } else { 1.2 }, if on { accent } else { Color32::WHITE }));
+                        let rad = if on { 6.5 } else { 5.0 };
+                        painter.circle_filled(q, rad + 1.5, Color32::from_black_alpha(60));
+                        painter.circle_filled(q, rad, crate::theme::to_c32(m.node(c, r)));
+                        painter.circle_stroke(q, rad, Stroke::new(if on { 2.5 } else { 1.5 }, if on { accent } else { Color32::WHITE }));
                     }
                 }
             }

@@ -184,7 +184,7 @@ impl App {
             A::PasteInPlace => self.paste(true, now),
             // In Graph, the chosen node (or line) of a diagram goes, not the whole diagram.
             A::Delete => {
-                if !self.graph_delete() {
+                if !self.mesh_delete() && !self.graph_delete() {
                     self.delete_selection();
                 }
             }
@@ -365,6 +365,21 @@ impl App {
             A::CanvasSize => {
                 if let Some(t) = self.tab() {
                     self.dialog = Some(Dialog::canvas_size(t));
+                }
+            }
+            A::CropToObjects => {
+                let r = self.tab().and_then(|t| {
+                    let page = t.page;
+                    let pg = t.pages().get(page)?;
+                    let b = pg.layers.iter().filter(|l| l.visible).flat_map(|l| l.children.iter()).filter(|c| c.visible).filter_map(|c| c.page_bounds()).reduce(|a, b| a.union(b))?;
+                    Some((page, b))
+                });
+                match r {
+                    Some((page, r)) if r.width() > 0.5 && r.height() > 0.5 => self.crop_page(page, r),
+                    _ => {
+                        let now = self.graph.now;
+                        self.notify("No hay objetos en el Lienzo.", now);
+                    }
                 }
             }
             A::CropToSelection => {

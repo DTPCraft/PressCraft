@@ -1338,6 +1338,14 @@ pub enum Geom {
     /// A package's dieline drawn from its measurements (Pack), in its own units; the object's
     /// fill is its printed area.
     Pack(Box<crate::pack::Package>),
+    /// A barcode or 2D code made from its data (Code), in its own units; the object's fill
+    /// paints its bars or modules over its own background.
+    Code(Box<crate::codes::Code>),
+    /// A formula laid out from its source (Math), in its own units; the object's fill paints it.
+    Math(Box<crate::mathobj::Formula>),
+    /// A dimension line (Cotas): what it measures, its lines and its value, in its own units;
+    /// the object's fill paints it.
+    Dim(Box<crate::dims::Dimension>),
 }
 
 impl Geom {
@@ -1360,7 +1368,7 @@ impl Geom {
             Geom::Rect { w, h, .. } | Geom::Ellipse { w, h } | Geom::Polygon { w, h, .. } | Geom::Preset { w, h, .. } => Some((w, h)),
             Geom::Table(t) => Some((&mut t.w, &mut t.h)),
             Geom::Chart(c) => Some((&mut c.w, &mut c.h)),
-            Geom::Path(_) | Geom::Diagram(_) | Geom::Pack(_) => None,
+            Geom::Path(_) | Geom::Diagram(_) | Geom::Pack(_) | Geom::Code(_) | Geom::Math(_) | Geom::Dim(_) => None,
         }
     }
 
@@ -1425,6 +1433,18 @@ impl Geom {
                 Some(n) if !n.area.elements().is_empty() => n.area.clone(),
                 _ => p.bounds().to_path(0.1),
             },
+            Geom::Code(c) => match &c.built {
+                Some(b) if !b.path.elements().is_empty() => b.path.clone(),
+                _ => c.bounds().to_path(0.1),
+            },
+            Geom::Math(f) => match &f.built {
+                Some(b) if !b.path.elements().is_empty() => b.path.clone(),
+                _ => f.bounds().to_path(0.1),
+            },
+            Geom::Dim(d) => match &d.built {
+                Some(b) if !b.path.elements().is_empty() => b.path.clone(),
+                _ => d.bounds().to_path(0.1),
+            },
             Geom::Chart(c) => {
                 let r = Rect::new(0.0, 0.0, c.w, c.h);
                 let k = c.corner.clamp(0.0, c.w.abs().min(c.h.abs()) / 2.0);
@@ -1473,6 +1493,9 @@ impl Geom {
             Geom::Diagram(_) => "mode-graph",
             Geom::Chart(c) => c.kind.icon(),
             Geom::Pack(p) => p.kind.icon(),
+            Geom::Code(_) => "code-tool",
+            Geom::Math(_) => "formula",
+            Geom::Dim(_) => "dimension",
         }
     }
 }
@@ -1505,6 +1528,9 @@ impl ShapeData {
                 }
             }
             Geom::Pack(p) => p.bounds(),
+            Geom::Code(c) => c.bounds(),
+            Geom::Math(f) => f.bounds(),
+            Geom::Dim(d) => d.bounds(),
             Geom::Path(p) => {
                 let b = p.to_bez();
                 if b.elements().is_empty() {
@@ -3224,6 +3250,10 @@ impl Node {
                 if let Some(e) = &self.vfx.extrude {
                     let (s, c) = e.angle.to_radians().sin_cos();
                     b = b.union(b + kurbo::Vec2::new(c * e.depth, s * e.depth));
+                }
+                if let Some(c) = self.vfx.contour.as_ref().filter(|c| c.dir == 0) {
+                    let r = c.offset * c.steps as f64 * xf.determinant().abs().sqrt();
+                    b = b.inflate(r, r);
                 }
                 Some(b)
             }

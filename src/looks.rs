@@ -58,9 +58,7 @@ impl App {
         } else {
             section(ui, &pal, "Trazado", None, |ui| self.panel_outline(ui));
         }
-        // The Color palette as it is (its colour systems and harmonies, and Muestras), for the
-        // fill or stroke chosen above.
-        self.color_sections(ui);
+        // No Color palette here: a colour field above opens it beside the options.
     }
 
     /// The chosen object's fills (or strokes): the added ones on top first, its own one always

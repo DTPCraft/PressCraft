@@ -84,6 +84,17 @@ pub enum Tool {
     GraphLink,
     /// Chart: makes charts (a click or a drag) and picks a chart's series and values.
     Chart,
+    /// Rubs out parts of vector objects along a drag (TraceDraw's eraser), in the Cut group.
+    VEraser,
+    /// Silueta: concentric outlines inside or outside an object (TraceDraw's and CorelDRAW's
+    /// contour), in the Cut group.
+    Contour,
+    /// Cotas: dimension lines that measure (and follow) what they measure.
+    Dimension,
+    /// Code: a barcode or 2D code where clicked (or the one clicked chosen).
+    Code,
+    /// Math: a formula where clicked (or the one clicked chosen).
+    Formula,
 }
 
 pub struct ToolInfo {
@@ -158,6 +169,11 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Diagram => i("Diagrama", "graph-diagram", 'D'),
         Tool::GraphLink => i("Enlace", "graph-link", 'L'),
         Tool::Chart => i("Gráfico", "chart-column", 'X'),
+        Tool::VEraser => i("Borrador", "eraser-vector", 'E'),
+        Tool::Contour => i("Silueta", "contour", ' '),
+        Tool::Dimension => i("Cotas", "dimension", ' '),
+        Tool::Code => i("Código", "code-tool", 'Q'),
+        Tool::Formula => i("Fórmula", "formula", 'F'),
     }
 }
 
@@ -172,8 +188,7 @@ pub struct Group {
 // One tool selects and edits, as FreeHand's pointer: a click picks an object (its box, handles
 // and centre point), a double click edits its nodes (Tool::Node, which has no button).
 const MOVE: Group = Group { name: "Selección", tools: &[Tool::Move] };
-// 2 — Frames and artistic text (tables have their own mode, Tabla).
-const FRAMES: Group = Group { name: "Marcos de imagen", tools: &[Tool::RectFrame, Tool::EllipseFrame] };
+// 2 — Artistic text (tables have their own mode, Board; any shape or text can hold a picture).
 const ART_TEXT: Group = Group { name: "Texto", tools: &[Tool::ArtText] };
 const CELLS: Group = Group { name: "Celdas", tools: &[Tool::Cell] };
 const PACK: Group = Group { name: "Envase", tools: &[Tool::Pack] };
@@ -181,7 +196,8 @@ const STITCH: Group = Group { name: "Puntadas", tools: &[Tool::Stitch] };
 // 3 — Shapes and lines: «Formas y figuras» (FORMS, by collection), drawing, artistic lines and
 // connectors.
 const DRAW: Group = Group { name: "Dibujo", tools: &[Tool::Pen, Tool::Pencil, Tool::Line] };
-const ART_LINES: Group = Group { name: "Líneas artísticas", tools: &[Tool::Calligraphic] };
+// Dimension lines (TraceDraw's and CorelDRAW's dimension tools, in one).
+const DIMENSION: Group = Group { name: "Cotas", tools: &[Tool::Dimension] };
 pub const FLOW: &[Tool] = &[
     Tool::Shape(ShapeKind::FlowProcess),
     Tool::Shape(ShapeKind::FlowDecision),
@@ -198,14 +214,14 @@ pub const FLOW: &[Tool] = &[
     Tool::Shape(ShapeKind::FlowManualOp),
     Tool::Shape(ShapeKind::FlowDisplay),
 ];
-// 4 — Fill and outline.
-const FILLS: Group = Group { name: "Relleno", tools: &[Tool::Gradient, Tool::Mesh, Tool::Fill, Tool::Eyedropper] };
+// 4 — Fill, outline and the eyedropper (each on its own button). Effects (transparency, shadow,
+// extrusion, envelope) have no tool: they're set in the options and edited on the chosen object.
+const FILLS: Group = Group { name: "Relleno", tools: &[Tool::Gradient, Tool::Fill] };
 const OUTLINE: Group = Group { name: "Trazado", tools: &[Tool::Outline] };
-// 5 — Effects.
-const EFFECTS: Group = Group { name: "Efectos", tools: &[Tool::Transparency, Tool::Shadow, Tool::Extrude, Tool::Envelope, Tool::Perspective] };
-// 6 — Pages (and cutting pages and paths).
+const EYEDROPPER: Group = Group { name: "Cuentagotas", tools: &[Tool::Eyedropper] };
+// 6 — Pages, and cutting: crop, knife, eraser and silhouette (contour).
 const PAGES: Group = Group { name: "Lienzo", tools: &[Tool::PageTool] };
-const CUT: Group = Group { name: "Cortar", tools: &[Tool::Crop, Tool::Knife] };
+const CUT: Group = Group { name: "Cortar", tools: &[Tool::Crop, Tool::Knife, Tool::VEraser, Tool::Contour] };
 // 7 — Pixels.
 const MARQUEE: Group = Group { name: "Selección de píxeles", tools: &[Tool::MarqueeRect, Tool::MarqueeEllipse] };
 const LASSO: Group = Group { name: "Lazo (mano alzada)", tools: &[Tool::Lasso, Tool::PolyLasso] };
@@ -226,6 +242,9 @@ const DIAGRAM: Group = Group { name: "Diagrama", tools: &[Tool::Diagram] };
 const LINK: Group = Group { name: "Enlace", tools: &[Tool::GraphLink] };
 // 11 — Chart.
 const CHART: Group = Group { name: "Gráfico", tools: &[Tool::Chart] };
+// 12 — Code and Math.
+const CODE: Group = Group { name: "Código", tools: &[Tool::Code] };
+const FORMULA: Group = Group { name: "Fórmula", tools: &[Tool::Formula] };
 
 /// A collection of «Formas y figuras», the way Pixelmator Pro groups its shapes and symbols,
 /// with Affinity's range of shapes.
@@ -301,21 +320,19 @@ pub fn collection_of(t: Tool) -> Option<usize> {
 /// and lines; fill and outline; effects; page and cutting; view); Pixel adds its own (pixel
 /// selections, brushes, cloning, retouching, tone and the paint bucket) before the view tools.
 pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
-    let common = |frames_first: bool| -> Vec<Option<&'static Group>> {
+    let common = |_frames_first: bool| -> Vec<Option<&'static Group>> {
         vec![
             Some(&MOVE),
             None,
-            Some(if frames_first { &FRAMES } else { &ART_TEXT }),
-            Some(if frames_first { &ART_TEXT } else { &FRAMES }),
+            Some(&ART_TEXT),
             None,
             Some(&*FORMS),
             Some(&DRAW),
-            Some(&ART_LINES),
+            Some(&DIMENSION),
             None,
             Some(&FILLS),
             Some(&OUTLINE),
-            None,
-            Some(&EFFECTS),
+            Some(&EYEDROPPER),
             None,
             Some(&PAGES),
             Some(&CUT),
@@ -336,10 +353,16 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
         Persona::Table => vec![Some(&MOVE), None, Some(&CELLS), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
         // Pack: the selection, the package tool, and what designs its faces (text, pictures,
         // shapes), the view.
-        Persona::Pack => vec![Some(&MOVE), None, Some(&PACK), None, Some(&ART_TEXT), Some(&FRAMES), Some(&*FORMS), None, Some(&HAND), Some(&ZOOM)],
+        Persona::Pack => vec![Some(&MOVE), None, Some(&PACK), None, Some(&ART_TEXT), Some(&*FORMS), None, Some(&HAND), Some(&ZOOM)],
         // Stitch: the selection, the stitch tool, and what draws what's embroidered (text in any
         // font, shapes, the pen and pencil), the view.
         Persona::Stitch => vec![Some(&MOVE), None, Some(&STITCH), None, Some(&ART_TEXT), Some(&*FORMS), Some(&DRAW), None, Some(&HAND), Some(&ZOOM)],
+        // Code: the selection, the code tool (codes of every kind, with a preview), text for
+        // notes beside them, the view.
+        Persona::Code => vec![Some(&MOVE), None, Some(&CODE), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
+        // Math: the selection, the formula tool, text, the view.
+        Persona::Math => vec![Some(&MOVE), None, Some(&FORMULA), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
+        Persona::Ai => vec![Some(&MOVE), None, Some(&ART_TEXT), None, Some(&HAND), Some(&ZOOM)],
     }
 }
 
@@ -399,7 +422,12 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Trace => "Haz clic en una imagen para vectorizarla. La vista previa cambia al momento con cada opción; arrastra la línea divisoria para comparar el original con el trazado. «Vectorizar» deja las curvas en el documento, listas para editar.",
         Tool::Diagram => "Clic en el Lienzo: un diagrama nuevo del tipo elegido. Clic en un nodo lo elige; doble clic (o espacio) escribe en él. Tab añade un hijo, ↩ un hermano, ⌫ lo borra y las flechas recorren el diagrama. Arrastra un nodo para llevarlo donde quieras: sus líneas lo siguen y se alinea con los demás nodos (⌘ sin ajuste, ⇧ en línea recta); suéltalo sobre otro para colgarlo de él, o arrástralo con ⌥ para cambiar su orden. Desde los puntos junto a un nodo sale una línea nueva: a otro nodo, o a un nodo nuevo donde la sueltes.",
         Tool::GraphLink => "Arrastra de un nodo a otro para unirlos con una línea (flujos, redes y enlaces entre ramas). Clic en una línea la elige; ⌫ la borra y doble clic escribe su etiqueta.",
-        Tool::Chart => "Clic en el Lienzo: un gráfico nuevo del tipo elegido; arrastra para darle el tamaño. Clic en una columna, un sector o un punto elige su serie para cambiar su color, su forma o su tendencia. Doble clic en un gráfico abre «Datos del gráfico»: escribe o pega los números de una hoja de cálculo."
+        Tool::Chart => "Clic en el Lienzo: un gráfico nuevo del tipo elegido; arrastra para darle el tamaño. Clic en una columna, un sector o un punto elige su serie para cambiar su color, su forma o su tendencia. Doble clic en un gráfico abre «Datos del gráfico»: escribe o pega los números de una hoja de cálculo.",
+        Tool::VEraser => "Arrastra sobre los objetos para borrar las partes por las que pasas (un clic borra un punto). Grosor y punta redonda o cuadrada en las opciones. Doble clic en un objeto lo borra entero.",
+        Tool::Contour => "Arrastra desde un objeto hacia fuera para una silueta exterior, o hacia su centro para una interior. Pasos, distancia, esquinas y colores en las opciones.",
+        Tool::Dimension => "Clic en dos puntos y donde va la línea para medir la distancia (paralela, horizontal o vertical, según el tipo elegido); los puntos se ajustan a los objetos y la cota los sigue. Angular: clic en el vértice, en cada lado y donde va el arco. Segmento: clic en un segmento.",
+        Tool::Code => "Clic en el Lienzo: el código elegido, con los datos y el aspecto de las opciones (su vista previa está en ellas). Clic en un código lo elige para cambiarlo.",
+        Tool::Formula => "Clic en el Lienzo: la fórmula escrita en las opciones (su vista previa está en ellas). Clic en una fórmula la elige para cambiarla."
     }
 }
 
@@ -517,6 +545,9 @@ pub enum Drag {
     GraphNodeTurn { diagram: u64, node: u32 },
     /// The knife's line being drawn across objects (Draw and Form).
     KnifeLine { page: usize, start: Point, cur: Point },
+    /// The knife drawn freehand, and the eraser's trail (page units).
+    KnifeFree { page: usize, pts: Vec<Point> },
+    Erase { page: usize, pts: Vec<Point> },
     /// A chart's title, subtitle, legend or axis title dragged where it goes (`base`: how far
     /// it was moved when the drag began, chart units).
     ChartPart { chart: u64, part: crate::chart::Part, page: usize, start: Point, base: [f64; 2], moved: bool },
@@ -813,7 +844,7 @@ pub fn drag_shape_handle(geom: &mut Geom, handle: ShapeHandle, start: Point, p: 
 /// tools that draw shapes (what they just drew stays selected and can be resized, turned and
 /// flipped at once, as in Affinity).
 pub fn shows_handles(tool: Tool) -> bool {
-    matches!(tool, Tool::Move | Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Shape(_) | Tool::Line | Tool::RectFrame | Tool::EllipseFrame)
+    matches!(tool, Tool::Move | Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Shape(_) | Tool::Line | Tool::RectFrame | Tool::EllipseFrame | Tool::Gradient | Tool::Outline)
 }
 
 /// The node under `pt` on a page (top first). Picks the object inside its layer, or the deepest
@@ -841,7 +872,7 @@ pub fn hit_test(page: &Page, pt: Point, tol: f64, deep: bool) -> Option<u64> {
 
 fn deepest(n: &Node, pt: Point, tol: f64) -> u64 {
     // Into groups, and into what a frame or clipping mask holds.
-    if n.is_group() || (matches!(n.kind, Kind::Shape(_)) && !n.children.is_empty()) {
+    if n.is_group() || (matches!(n.kind, Kind::Shape(_) | Kind::Text(_)) && !n.children.is_empty()) {
         for c in n.children.iter().rev() {
             if c.visible && !c.locked && node_hit(c, pt, tol) {
                 return deepest(c, pt, tol);
@@ -872,7 +903,7 @@ fn node_hit_once(n: &Node, pt: Point, tol: f64) -> bool {
             let ltol = tol / scale;
             // A chart, a diagram or a package is taken anywhere in its box (a click inside its
             // frame), as a picture is.
-            if matches!(s.geom, Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_) | Geom::Table(_)) {
+            if matches!(s.geom, Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_) | Geom::Table(_) | Geom::Code(_) | Geom::Math(_) | Geom::Dim(_)) {
                 return s.local_bounds().inflate(ltol, ltol).contains(lp);
             }
             let bez = s.geom.to_bez();
@@ -935,7 +966,7 @@ pub fn resize_node(n: &mut Node, m: Affine, top: bool) {
         }
         // A diagram scales as a whole (its layout keeps its own sizes), as a picture does; so
         // does a package (its measurements are set in Pack).
-        Kind::Shape(s) if matches!(s.geom, Geom::Diagram(_) | Geom::Pack(_)) => s.xf.set(m * s.xf.a()),
+        Kind::Shape(s) if matches!(s.geom, Geom::Diagram(_) | Geom::Pack(_) | Geom::Code(_) | Geom::Math(_) | Geom::Dim(_)) => s.xf.set(m * s.xf.a()),
         // A chart's box is what it shows: the frame it's laid out in grows or shrinks as much.
         Kind::Shape(s) if matches!(s.geom, Geom::Chart(_)) && own(s.xf.a()).is_some() => {
             let xf = s.xf.a();

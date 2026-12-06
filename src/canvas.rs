@@ -509,6 +509,9 @@ impl App {
             self.paint_graph(&painter, hover);
             self.paint_chart(&painter);
             self.paint_knife(&painter);
+            self.paint_cut_trails(&painter);
+            self.paint_dim_draft(&painter);
+            self.paint_move_distances(&painter);
             // A gradient colour chosen on the Lienzo: its colour card beside it.
             self.grad_stop_popover(ui.ctx());
         }

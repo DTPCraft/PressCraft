@@ -340,7 +340,7 @@ fn convert(p: &Paint, kind: usize) -> Paint {
         4 => Paint::Conical(centred(&g)),
         5 => Paint::Square(centred(&g)),
         6 => Paint::Shaped(g),
-        7 => Paint::Mesh(Mesh::new(3, 3, a, b)),
+        7 => Paint::Mesh(Mesh::new(2, 2, a, b)),
         8 => Paint::Pattern(PatternFill::new(PatternKind::Stripes, a, b)),
         9 => Paint::Texture(TextureFill::new(TextureKind::Clouds, a, b)),
         10 => Paint::Dots(DotsFill { fg: a, bg: b, ..Default::default() }),
@@ -650,7 +650,15 @@ impl App {
         let (ids, fill) = self.current_fill();
         let p = self.paint_body(ui, &fill, &ids);
         if p != fill {
+            // Malla chosen for the object: it goes to Relleno, which shows the mesh's nodes on it.
+            let to_mesh = matches!(p, Paint::Mesh(_)) && !matches!(fill, Paint::Mesh(_)) && !ids.is_empty();
             self.set_fill(&ids, p);
+            if to_mesh {
+                self.mesh_sel = None;
+                if self.tool() == crate::tools::Tool::Move {
+                    self.set_tool(crate::tools::Tool::Gradient);
+                }
+            }
         }
     }
 
@@ -699,34 +707,47 @@ impl App {
                 });
             }
             Paint::Mesh(m) => {
+                let max = crate::model::MESH_MAX;
                 ui.horizontal(|ui| {
                     let (mut c, mut r) = (m.cols, m.rows);
                     ui.label("Nodos");
-                    let ch = crate::theme::num_field!(ui, &mut c, 2..=8, ui.add(egui::DragValue::new(&mut c).range(2..=8).prefix("↔ "))).changed() | crate::theme::num_field!(ui, &mut r, 2..=8, ui.add(egui::DragValue::new(&mut r).range(2..=8).prefix("↕ "))).changed();
+                    let ch = crate::theme::num_field!(ui, &mut c, 2..=max, ui.add(egui::DragValue::new(&mut c).range(2..=max).prefix("↔ "))).changed() | crate::theme::num_field!(ui, &mut r, 2..=max, ui.add(egui::DragValue::new(&mut r).range(2..=max).prefix("↕ "))).changed();
                     if ch {
                         *m = m.resized(c, r);
                     }
                 });
-                ui.label(RichText::new("Colores de los nodos (clic en un nodo con la herramienta Malla para elegirlo):").size(11.0).color(pal.muted));
+                ui.add(egui::Label::new(RichText::new("En el Lienzo, con Relleno: clic en un nodo para darle color en la paleta Color; arrástralo para curvar el paso de los colores; doble clic dentro de la malla añade una fila y una columna; Supr quita las del nodo elegido.").size(11.0).color(pal.muted)).wrap());
                 let sel = self.mesh_sel.filter(|(id, _, _)| ids.contains(id)).map(|(_, c, r)| (c, r));
-                egui::Grid::new("mesh-grid").spacing([4.0, 4.0]).show(ui, |ui| {
-                    for r in 0..m.rows {
-                        for c in 0..m.cols {
-                            let k = r * m.cols + c;
-                            let mut col = m.colors[k];
-                            let resp = ui.scope(|ui| {
-                                if sel == Some((c, r)) {
-                                    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(2.0, pal.accent);
+                // The nodes' colours as fields, while the grid fits the palette.
+                if m.cols <= 6 {
+                    egui::Grid::new("mesh-grid").spacing([4.0, 4.0]).show(ui, |ui| {
+                        for r in 0..m.rows {
+                            for c in 0..m.cols {
+                                let k = r * m.cols + c;
+                                let mut col = m.colors[k];
+                                let resp = ui.scope(|ui| {
+                                    if sel == Some((c, r)) {
+                                        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(2.0, pal.accent);
+                                    }
+                                    color_button(ui, &mut col)
+                                });
+                                if resp.inner {
+                                    m.colors[k] = col;
                                 }
-                                color_button(ui, &mut col)
-                            });
-                            if resp.inner {
-                                m.colors[k] = col;
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
-                });
+                    });
+                } else if let Some((c, r)) = sel.filter(|(c, r)| *c < m.cols && *r < m.rows) {
+                    ui.horizontal(|ui| {
+                        ui.label("Nodo elegido");
+                        let k = r * m.cols + c;
+                        let mut col = m.colors[k];
+                        if color_button(ui, &mut col) {
+                            m.colors[k] = col;
+                        }
+                    });
+                }
             }
             Paint::Pattern(pf) => {
                 let tiles = self.tab().map(|t| t.doc.library.patterns.clone()).unwrap_or_default();
@@ -986,17 +1007,40 @@ impl App {
             ui.end_row();
             // The line drawn as a pattern (waves, zigzag, saw, diamonds, bars), with pictures.
             ui.label("Dibujo");
-            crate::theme::combo("outline-pattern").selected_text(st.pattern.name()).show_ui(ui, |ui| {
+            // «Borde rugoso» goes right after «Línea»: a line with a dry-brush edge.
+            let rough = st.rough > 0.0 && st.pattern == LinePattern::None;
+            let shown = if rough { "Borde rugoso" } else { st.pattern.name() };
+            crate::theme::combo("outline-pattern").selected_text(shown).show_ui(ui, |ui| {
                 for k in LinePattern::ALL {
                     ui.horizontal(|ui| {
                         let pic = crate::widths::pattern_preview(ui, &pal, k, Vec2::new(56.0, 16.0));
-                        if ui.selectable_label(st.pattern == k, k.name()).clicked() || pic.clicked() {
+                        if ui.selectable_label(st.pattern == k && !(k == LinePattern::None && rough), k.name()).clicked() || pic.clicked() {
                             st.pattern = k;
+                            st.rough = 0.0;
                         }
                     });
+                    if k == LinePattern::None {
+                        ui.horizontal(|ui| {
+                            let pic = crate::widths::pattern_preview(ui, &pal, LinePattern::None, Vec2::new(56.0, 16.0));
+                            if ui.selectable_label(rough, "Borde rugoso").on_hover_text("Un borde de pincel seco, tiza o carboncillo").clicked() || pic.clicked() {
+                                st.pattern = LinePattern::None;
+                                if st.rough <= 0.0 {
+                                    st.rough = 0.5;
+                                }
+                            }
+                        });
+                    }
                 }
             });
             ui.end_row();
+            if rough {
+                ui.label("Rugosidad");
+                let mut r = st.rough * 100.0;
+                if crate::theme::num_field!(ui, &mut r, 1.0..=100.0, ui.add(egui::DragValue::new(&mut r).range(1.0..=100.0).speed(1.0).max_decimals(0).suffix(" %"))).changed() {
+                    st.rough = r / 100.0;
+                }
+                ui.end_row();
+            }
             // How high the drawing swings across the line.
             if st.pattern != LinePattern::None {
                 ui.label("Altura");
@@ -1077,6 +1121,8 @@ impl App {
                 });
             }
             let mut remove: Option<usize> = None;
+            // Lines swapped in the order (0 is the stroke's own, 1.. the added ones).
+            let mut swap: Option<(usize, usize)> = None;
             let n = st.lines.len();
             for (i, l) in st.lines.iter_mut().enumerate() {
                 egui::Frame::new().fill(pal.field).corner_radius(8).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
@@ -1088,6 +1134,13 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("×").on_hover_text("Quitar esta línea").clicked() {
                                 remove = Some(i);
+                            }
+                            // The order of the lines, from the outer edge in.
+                            if i + 1 < n && ui.small_button("↓").on_hover_text("Bajar esta línea (más hacia dentro)").clicked() {
+                                swap = Some((i + 1, i + 2));
+                            }
+                            if ui.small_button("↑").on_hover_text("Subir esta línea (más hacia fuera)").clicked() {
+                                swap = Some((i, i + 1));
                             }
                         });
                     });
@@ -1110,6 +1163,21 @@ impl App {
             }
             if let Some(i) = remove {
                 st.lines.remove(i);
+            } else if let Some((a, b)) = swap {
+                if a == 0 {
+                    // The stroke's own line and the first added one change places.
+                    if let Some(l) = st.lines.get_mut(b - 1) {
+                        let own = (st.paint.main_color().unwrap_or(Rgba::BLACK), st.width, st.dash.clone());
+                        st.paint = Paint::Solid(l.color);
+                        st.width = l.width;
+                        st.dash = std::mem::take(&mut l.dash);
+                        l.color = own.0;
+                        l.width = own.1;
+                        l.dash = own.2;
+                    }
+                } else if b - 1 < st.lines.len() {
+                    st.lines.swap(a - 1, b - 1);
+                }
             }
             ui.add_enabled_ui(st.lines.len() < StrokeStyle::MAX_LINES, |ui| {
                 if ui.button("+ Añadir línea").on_hover_text("Hasta tres líneas más, hacia dentro del objeto (sin pinceles, grosor variable ni plumilla)").clicked() {
@@ -1164,7 +1232,7 @@ impl App {
                     cal = !cal;
                     st.nib = cal.then_some(Nib { angle: 40.0, thin: 0.2 });
                 }
-                ui.label(RichText::new("Caligrafía (plumilla)").size(12.0));
+                ui.label(RichText::new("Caligrafía (Plumilla)").size(12.0));
             });
             if let Some(nb) = &mut st.nib {
                 ui.horizontal(|ui| {
@@ -1710,7 +1778,15 @@ impl App {
                         act = Some(a);
                     }
                 }
-                if ui.add_enabled(has_sel, egui::Button::new("Recortar a la selección")).on_hover_text("El Lienzo toma el tamaño de los objetos elegidos").clicked() {
+            });
+            // Cutting the Lienzo down to what's on it: every object, or the chosen ones.
+            ui.horizontal_wrapped(|ui| {
+                use crate::menus::Action as A;
+                ui.label(RichText::new("Recortar").size(12.0));
+                if ui.button("A los objetos").on_hover_text("El Lienzo toma el tamaño de todos sus objetos").clicked() {
+                    act = Some(A::CropToObjects);
+                }
+                if ui.add_enabled(has_sel, egui::Button::new("A la selección")).on_hover_text("El Lienzo toma el tamaño de los objetos elegidos").clicked() {
                     act = Some(A::CropToSelection);
                 }
             });
@@ -1932,9 +2008,14 @@ impl App {
         let diagram = sel.first().filter(|n| matches!(geom_of(n), Some(Geom::Diagram(_)))).map(|n| n.id);
         let text_sel = sel.iter().any(|n| matches!(n.kind, Kind::Text(_)));
         // Every group of options is a card as wide as the sidebar, as Pixelmator Pro's sections
-        // (Rellenar, Trazo...) are; the style ones fold.
+        // (Rellenar, Trazo...) are; the style ones fold. No Color palette inside them.
         use crate::theme::{fold_section, section};
+        self.options_pass = true;
         match tool {
+            // Modo AI: the assistant beside the document.
+            _ if self.persona == crate::app::Persona::Ai && !editing_text => {
+                self.ai_panel(ui);
+            }
             Tool::Node => {
                 section(ui, &pal, "Nodos", None, |ui| self.node_options(ui));
             }
@@ -1988,6 +2069,30 @@ impl App {
                 self.pack_options(ui);
                 section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
             }
+            // The knife (straight or freehand) and the eraser.
+            Tool::Knife => self.knife_options(ui),
+            Tool::VEraser => self.eraser_options(ui),
+            Tool::Contour => self.contour_options(ui),
+            Tool::Dimension => self.dim_options(ui),
+            Tool::Move if self.dim_target().is_some() => {
+                self.dim_options(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+            }
+            // Code and Math: a code's or a formula's cards (the one chosen, or the next one).
+            Tool::Code => self.code_options(ui),
+            Tool::Formula => self.formula_options(ui),
+            // A code or a formula chosen with the selection, in any mode: its cards, then its
+            // place.
+            Tool::Move if self.code_target().is_some() => {
+                self.code_options(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
+            }
+            Tool::Move if self.formula_target().is_some() => {
+                self.formula_options(ui);
+                section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
+                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
+            }
             // Stitch with the selection: the stitches first, then the objects' place (and a
             // text's font: any installed or active one).
             Tool::Move if self.persona == crate::app::Persona::Stitch => {
@@ -2028,5 +2133,6 @@ impl App {
                 }
             }
         }
+        self.options_pass = false;
     }
 }

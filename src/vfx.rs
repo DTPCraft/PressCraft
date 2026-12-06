@@ -65,6 +65,22 @@ pub fn extrusion_profile(local: &BezPath, stroke: Option<&StrokeStyle>, tol: f64
     out
 }
 
+/// For an extrusion in front of the object with its far face closed: where the object is drawn
+/// again as that face (the object's units → the far face's), so it shows the object's own fill
+/// and stroke.
+pub fn extrusion_far(local: &BezPath, stroke: Option<&StrokeStyle>, e: &Extrude, tol: f64) -> Option<Affine> {
+    if !e.front || e.open_base || e.depth.abs() < 1e-6 {
+        return None;
+    }
+    let polys = extrusion_profile(local, stroke, tol);
+    let bb = polys.iter().flatten().fold(None::<Rect>, |r, p| Some(r.map(|r| r.union_pt(*p)).unwrap_or(Rect::from_points(*p, *p))))?;
+    let (s, c) = e.angle.to_radians().sin_cos();
+    let d = Vec2::new(c * e.depth, s * e.depth);
+    let k = (e.base / 100.0).clamp(0.0, 4.0);
+    let centre = bb.center();
+    Some(Affine::new([k, 0.0, 0.0, k, (1.0 - k) * centre.x + d.x, (1.0 - k) * centre.y + d.y]))
+}
+
 /// Draws an extrusion: behind the object (the object its near face; drawn before it) or in front
 /// of it (the object its far face; drawn after it, capped with the extrusion's colour). Its sides
 /// go from the outline (the stroke's outer edge when there's a stroke) to the far face, which is
@@ -223,6 +239,12 @@ pub fn extrude_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, ex: &mut Opti
     pslider(ui, "Profundidad", &mut e.depth, 0.0..=1000.0, " pt", 1, false);
     pslider(ui, "Dirección", &mut e.angle, -180.0..=180.0, "°", 0, false).on_hover_text("Hacia dónde va el fondo (0°: a la derecha, 90°: abajo)");
     pslider(ui, "Tamaño del fondo", &mut e.base, 0.0..=300.0, " %", 0, false).on_hover_text("Menos de 100 %: se estrecha hacia el punto de fuga; más: se ensancha");
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Fondo sin relleno").size(12.0)).on_hover_text("La extrusión llega hasta un fondo abierto: sus caras acaban en un borde y se ve su interior");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::theme::toggle(ui, pal, &mut e.open_base);
+        });
+    });
     crate::theme::section_title(ui, pal, "Color");
     segmented(ui, pal, &mut e.color_mode, &[(0, "Sólido"), (1, "Del objeto"), (2, "Sombreado")], w);
     ui.horizontal(|ui| {
@@ -307,56 +329,97 @@ pub fn draw_bevel(target: &mut Pixmap, local: &BezPath, fill: Option<Rgba>, e: &
     }
 }
 
-/// An extrusion, with the object's fill (for «Del objeto»).
-pub fn draw_extrusion_with(target: &mut Pixmap, local: &BezPath, stroke: Option<&StrokeStyle>, fill: Option<Rgba>, e: &Extrude, a: Affine, clip: Option<&Mask>) {
+/// Whether a fill hides what's behind it everywhere (no see-through colour in it).
+pub fn paint_opaque(p: &Paint) -> bool {
+    let op = |c: &Rgba| c.a >= 0.999;
+    match p {
+        Paint::None => false,
+        Paint::Solid(c) => op(c),
+        Paint::Linear(g) | Paint::Radial(g) | Paint::Conical(g) | Paint::Square(g) | Paint::Shaped(g) => g.stops.iter().all(|s| op(&s.1)),
+        Paint::Mesh(m) => m.colors.iter().all(op),
+        Paint::Pattern(f) => op(&f.fg) && op(&f.bg),
+        Paint::Texture(t) => op(&t.a) && op(&t.b),
+        Paint::Dots(d) => op(&d.fg) && op(&d.bg),
+        Paint::Procedural(f) => f.colors.stops.iter().all(|s| op(&s.1)),
+    }
+}
+
+/// One face of an extrusion (the object's own units), in the order it's drawn.
+pub struct ExtrusionFace {
+    pub path: BezPath,
+    /// Its colour; a shaded face («Sombreado») goes from it at `shaded.0` to `shaded.2` at
+    /// `shaded.1`.
+    pub color: Rgba,
+    pub shaded: Option<(Point, Point, Rgba)>,
+    /// The far face (filled even-odd, with the holes of the object); the sides are sealed with a
+    /// hairline of their own colour so no seam shows between them.
+    pub cap: bool,
+}
+
+/// The faces of an extrusion as they're drawn, as a solid seen from the front: what's turned
+/// away only when it can be seen (through an object that lets the eye through, or through an open
+/// far face), then the sides turned to the eye, the farthest first, then the far face when the
+/// extrusion is in front of the object. `opaque`: the object's fill hides what's behind it.
+pub fn extrusion_faces(local: &BezPath, stroke: Option<&StrokeStyle>, fill: Option<Rgba>, opaque: bool, e: &Extrude, tol: f64) -> Vec<ExtrusionFace> {
+    let mut out = vec![];
     if e.depth.abs() < 1e-6 {
-        return;
+        return out;
     }
     let (s, c) = e.angle.to_radians().sin_cos();
     let d = Vec2::new(c * e.depth, s * e.depth);
-    let scale = a.determinant().abs().sqrt().max(1e-6);
-    let polys: Vec<Vec<Point>> = extrusion_profile(local, stroke, (0.4 / scale).max(0.01)).into_iter().filter(|p| p.len() >= 2).collect();
+    let polys: Vec<Vec<Point>> = extrusion_profile(local, stroke, tol).into_iter().filter(|p| p.len() >= 2).collect();
     if polys.is_empty() {
-        return;
+        return out;
     }
-    let bb = polys.iter().flatten().fold(None::<kurbo::Rect>, |r, p| Some(r.map(|r| r.union_pt(*p)).unwrap_or(kurbo::Rect::from_points(*p, *p)))).unwrap_or_default();
+    let bb = polys.iter().flatten().fold(None::<Rect>, |r, p| Some(r.map(|r| r.union_pt(*p)).unwrap_or(Rect::from_points(*p, *p)))).unwrap_or_default();
     let centre = bb.center();
     let k = (e.base / 100.0).clamp(0.0, 4.0);
     // Where a point of the outline is on the far face.
     let far = |p: Point| centre + (p - centre) * k + d;
-    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
-    let face = |polys: &Vec<Vec<Point>>, map: &dyn Fn(Point) -> Point| {
+    // The faces are as opaque as their colours: «Del objeto» takes the fill's colour, solid.
+    let near_c = if e.color_mode == 1 { fill.map(|f| Rgba { a: 1.0, ..f }).unwrap_or(e.color) } else { e.color };
+    let far_c = if e.color_mode == 2 { e.color2 } else { near_c };
+    let light = light_dir(e);
+    let signed = |pts: &[Point]| -> f64 {
+        let n = pts.len();
+        (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum::<f64>()
+    };
+    // Which side is nearer the eye where two overlap: along the extrusion's way when its far
+    // face keeps the object's size; else by the distance to the point the sides run towards.
+    let vanish = ((1.0 - k).abs() > 1e-6).then(|| centre + d / (1.0 - k));
+    let nearness = |m: Point| -> f64 {
+        let behind = match vanish {
+            None => m.to_vec2().dot(d),
+            Some(v) if k < 1.0 => -m.distance(v),
+            Some(v) => m.distance(v),
+        };
+        if e.front {
+            -behind
+        } else {
+            behind
+        }
+    };
+    let cap = |colour: Rgba| {
         let mut b = BezPath::new();
-        for poly in polys {
+        for poly in &polys {
             for (i, p) in poly.iter().enumerate() {
                 if i == 0 {
-                    b.move_to(map(*p));
+                    b.move_to(far(*p));
                 } else {
-                    b.line_to(map(*p));
+                    b.line_to(far(*p));
                 }
             }
             b.close_path();
         }
-        b
+        ExtrusionFace { path: b, color: colour, shaded: None, cap: true }
     };
-    let near_c = if e.color_mode == 1 { fill.unwrap_or(e.color) } else { e.color };
-    let far_c = if e.color_mode == 2 { e.color2 } else { near_c };
-    // Behind: the far face first, under the sides.
-    if !e.front {
-        if let Some(sp) = to_skia_path(&face(&polys, &far)) {
-            paint.set_color(skia_color(shade(far_c, 1.0 - e.shade * 0.6 * e.power)));
-            target.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), clip);
-        }
-    }
-    // Sides, farthest first.
-    let light = light_dir(e);
-    let mut quads: Vec<(f64, [Point; 4], f32)> = vec![];
+    let (mut away, mut toward): (Vec<(f64, ExtrusionFace)>, Vec<(f64, ExtrusionFace)>) = (vec![], vec![]);
     for poly in &polys {
-        let area: f64 = poly.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>() + {
-            let (l, f) = (poly[poly.len() - 1], poly[0]);
-            l.x * f.y - f.x * l.y
-        };
-        let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+        let area = signed(poly);
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        let sign = area.signum();
         let n = poly.len();
         for i in 0..n {
             let (p, q) = (poly[i], poly[(i + 1) % n]);
@@ -364,50 +427,82 @@ pub fn draw_extrusion_with(target: &mut Pixmap, local: &BezPath, stroke: Option<
                 continue;
             }
             let edge = (q - p).normalize();
-            // The outward normal (y points down).
+            // The outward normal (y points down), lit by how it faces the light.
             let normal = Vec2::new(edge.y, -edge.x) * sign;
             let lit = (0.5 + 0.5 * normal.dot(light)) as f32;
-            let k = 1.0 - e.shade * (1.0 - lit) * e.power;
-            let mid = p.midpoint(q);
-            // Behind, the sides nearest the far face are farthest from the eye; in front, the
-            // other way round.
-            let depth_key = if e.front { -mid.to_vec2().dot(d) } else { mid.to_vec2().dot(d) };
-            quads.push((depth_key, [p, q, far(q), far(p)], k));
-        }
-    }
-    quads.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-    let hair = tiny_skia::Stroke { width: (0.6 / scale) as f32, ..Default::default() };
-    for (_, q, k) in quads {
-        let mut b = BezPath::new();
-        b.move_to(q[0]);
-        b.line_to(q[1]);
-        b.line_to(q[2]);
-        b.line_to(q[3]);
-        b.close_path();
-        if let Some(sp) = to_skia_path(&b) {
-            if e.color_mode == 2 {
-                // Shaded from the object's colour to the far one along the depth.
-                let (p0, p1) = (q[0].midpoint(q[1]), q[3].midpoint(q[2]));
-                let (c0, c1) = (shade(near_c, k), shade(far_c, k));
-                if let Some(sh) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(p0.x as f32, p0.y as f32), tiny_skia::Point::from_xy(p1.x as f32, p1.y as f32), vec![tiny_skia::GradientStop::new(0.0, skia_color(c0)), tiny_skia::GradientStop::new(1.0, skia_color(c1))], tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity()) {
-                    let gp = tiny_skia::Paint { shader: sh, anti_alias: true, ..Default::default() };
-                    target.fill_path(&sp, &gp, FillRule::Winding, skia_xf(a), clip);
-                    target.stroke_path(&sp, &gp, &hair, skia_xf(a), clip);
-                    continue;
-                }
+            let kk = 1.0 - e.shade * (1.0 - lit) * e.power;
+            // Turned to the eye when, taken round the solid's outside, it winds as the face
+            // nearest the eye does.
+            let wind = if e.front { signed(&[far(q), far(p), p, q]) } else { signed(&[q, p, far(p), far(q)]) };
+            let mut b = BezPath::new();
+            b.move_to(p);
+            b.line_to(q);
+            b.line_to(far(q));
+            b.line_to(far(p));
+            b.close_path();
+            let face = ExtrusionFace { path: b, color: shade(near_c, kk), shaded: (e.color_mode == 2).then(|| (p.midpoint(q), far(p).midpoint(far(q)), shade(far_c, kk))), cap: false };
+            let key = nearness(p.midpoint(q));
+            if wind * sign > 0.0 {
+                toward.push((key, face));
+            } else {
+                away.push((key, face));
             }
-            paint.set_color(skia_color(shade(near_c, k)));
-            target.fill_path(&sp, &paint, FillRule::Winding, skia_xf(a), clip);
-            // A hairline in the same colour hides the seams between faces.
-            target.stroke_path(&sp, &paint, &hair, skia_xf(a), clip);
         }
     }
-    // In front: its near face (lit), over the sides.
+    let by_nearness = |v: &mut Vec<(f64, ExtrusionFace)>| v.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    by_nearness(&mut away);
+    by_nearness(&mut toward);
     if e.front {
-        if let Some(sp) = to_skia_path(&face(&polys, &far)) {
-            paint.set_color(skia_color(shade(e.color, 1.0)));
-            target.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), clip);
+        // In front: the object is the far end; the face nearest the eye (the object itself,
+        // drawn there by `extrusion_far`) closes it unless it's left open: then the inside
+        // shows, the object at its bottom.
+        if e.open_base {
+            out.extend(away.into_iter().map(|f| f.1));
         }
+        out.extend(toward.into_iter().map(|f| f.1));
+    } else {
+        // Behind: what's turned away shows only through an object that lets the eye through.
+        if !opaque {
+            if !e.open_base {
+                out.push(cap(shade(far_c, 1.0 - e.shade * 0.6 * e.power)));
+            }
+            out.extend(away.into_iter().map(|f| f.1));
+        }
+        out.extend(toward.into_iter().map(|f| f.1));
+    }
+    out
+}
+
+/// Draws an extrusion: behind the object (the object its near face; drawn before it) or in front
+/// of it (the object its far face; drawn after it). Its sides go from the outline (the stroke's
+/// outer edge when there's a stroke) to the far face, which is `base` % of the object's size.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_extrusion_with(target: &mut Pixmap, local: &BezPath, stroke: Option<&StrokeStyle>, fill: Option<Rgba>, opaque: bool, e: &Extrude, a: Affine, clip: Option<&Mask>) {
+    let scale = a.determinant().abs().sqrt().max(1e-6);
+    let faces = extrusion_faces(local, stroke, fill, opaque, e, (0.4 / scale).max(0.01));
+    // A hairline of each side's own colour, a pixel wide, covers the seams where faces meet
+    // (and where the sides meet the object).
+    let hair = tiny_skia::Stroke { width: (1.0 / scale) as f32, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    for f in faces {
+        let Some(sp) = to_skia_path(&f.path) else { continue };
+        if f.cap {
+            paint.shader = tiny_skia::Shader::SolidColor(skia_color(f.color));
+            target.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), clip);
+            continue;
+        }
+        let shaded = f.shaded.and_then(|(p0, p1, c1)| {
+            tiny_skia::LinearGradient::new(
+                tiny_skia::Point::from_xy(p0.x as f32, p0.y as f32),
+                tiny_skia::Point::from_xy(p1.x as f32, p1.y as f32),
+                vec![tiny_skia::GradientStop::new(0.0, skia_color(f.color)), tiny_skia::GradientStop::new(1.0, skia_color(c1))],
+                tiny_skia::SpreadMode::Pad,
+                tiny_skia::Transform::identity(),
+            )
+        });
+        paint.shader = shaded.unwrap_or(tiny_skia::Shader::SolidColor(skia_color(f.color)));
+        target.fill_path(&sp, &paint, FillRule::Winding, skia_xf(a), clip);
+        target.stroke_path(&sp, &paint, &hair, skia_xf(a), clip);
     }
 }
 
@@ -460,6 +555,58 @@ pub fn draw_warped_glyphs(target: &mut Pixmap, fl: &crate::text::FrameLayout, vf
         if let Some(sp) = to_skia_path(&warped) {
             paint.set_color(skia_color(d.color));
             target.fill_path(&sp, &paint, FillRule::Winding, skia_xf(fx), clip);
+        }
+    }
+}
+
+#[cfg(test)]
+mod extrude_look {
+    use super::*;
+
+    fn star() -> BezPath {
+        let mut b = BezPath::new();
+        for i in 0..10 {
+            let r = if i % 2 == 0 { 60.0 } else { 26.0 };
+            let a = std::f64::consts::PI * (i as f64 / 5.0) - std::f64::consts::FRAC_PI_2;
+            let p = Point::new(80.0 + r * a.cos(), 80.0 + r * a.sin());
+            if i == 0 {
+                b.move_to(p);
+            } else {
+                b.line_to(p);
+            }
+        }
+        b.close_path();
+        b
+    }
+
+    #[test]
+    #[ignore]
+    fn extrusion_pictures() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/extrude_look");
+        let _ = std::fs::create_dir_all(&dir);
+        let shapes = [("star", star()), ("circle", kurbo::Shape::to_path(&kurbo::Circle::new((80.0, 80.0), 50.0), 0.1))];
+        for (name, path) in shapes {
+            for (k, (kname, front, base)) in EXTRUDE_KINDS.iter().enumerate() {
+                let mut pm = Pixmap::new(480, 480).unwrap();
+                pm.fill(tiny_skia::Color::WHITE);
+                let e = Extrude { front: *front, base: *base, depth: 40.0, ..Default::default() };
+                let a = Affine::scale(2.0) * Affine::translate((40.0, 40.0));
+                let fill = Rgba::hex(0xF2A23A);
+                if !e.front {
+                    draw_extrusion_with(&mut pm, &path, None, Some(fill), true, &e, a, None);
+                }
+                let sp = to_skia_path(&path).unwrap();
+                let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+                paint.set_color(skia_color(fill));
+                pm.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a), None);
+                if e.front {
+                    draw_extrusion_with(&mut pm, &path, None, Some(fill), true, &e, a, None);
+                    if let Some(f) = extrusion_far(&path, None, &e, 0.05) {
+                        pm.fill_path(&sp, &paint, FillRule::EvenOdd, skia_xf(a * f), None);
+                    }
+                }
+                pm.save_png(dir.join(format!("{name}-{k}-{}.png", kname.replace(' ', "_")))).unwrap();
+            }
         }
     }
 }

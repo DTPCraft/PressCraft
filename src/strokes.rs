@@ -800,32 +800,7 @@ fn draw_motifs(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, m: &Motif
                         _ => x / mw0 * l,
                     }
                 };
-                for s in &m.shapes {
-                    let mut b = BezPath::new();
-                    for tr in Track::of(&s.path.to_bez(), mw0 / 600.0) {
-                        let mut started = false;
-                        for (k, q1) in tr.pts.iter().enumerate() {
-                            let n = if k == 0 { 1 } else { ((q1.x - tr.pts[k - 1].x).abs().max((q1.y - tr.pts[k - 1].y).abs() * 0.25) / step).ceil().clamp(1.0, 4000.0) as usize };
-                            for j in 1..=n {
-                                let q = if k == 0 { *q1 } else { tr.pts[k - 1].lerp(*q1, j as f64 / n as f64) };
-                                let (p, d) = t.point(along(q.x));
-                                let nrm = Vec2::new(-d.y, d.x);
-                                let r = p + nrm * ((q.y - mh0 / 2.0) * h / mh0);
-                                if started {
-                                    b.line_to(r);
-                                } else {
-                                    b.move_to(r);
-                                    started = true;
-                                }
-                            }
-                        }
-                        b.close_path();
-                    }
-                    if let Some(sp) = to_skia_path(&b) {
-                        let paint = tint.unwrap_or(&s.fill);
-                        crate::paints::fill_path(target, &sp, &b, paint, b.bounding_box(), a, clip);
-                    }
-                }
+                bend_shapes(target, m, &t, &along, step, h, tint, a, clip);
             }
             MotifMode::Scatter => {
                 let step = (len_one * (1.0 + m.spacing)).max(len_one * 0.05).max(0.2);
@@ -842,17 +817,84 @@ fn draw_motifs(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, m: &Motif
                 }
             }
             _ => {
-                // Copies one after another, spaced to fill the line exactly.
+                // Copies one after another, spaced to fill the line exactly. Vector copies that
+                // turn with the line bend along it, so they follow its curves and stay joined at
+                // its corners; with no spacing they meet end to end all the way round.
+                let bend = m.image.is_none() && m.rotate;
+                let seamless = bend && m.spacing.abs() < 1e-6;
                 let step = (len_one * (1.0 + m.spacing)).max(len_one * 0.05).max(0.2);
-                let n = (((l - len_one) / step).floor() as i64 + 1).max(1) as usize;
+                let n = if seamless { ((l / len_one).round() as usize).max(1) } else { (((l - len_one) / step).floor() as i64 + 1).max(1) as usize };
                 let n = n.min(50_000);
                 let fit = if n > 1 { (l - len_one) / (n - 1) as f64 } else { 0.0 };
+                let fine = mw0 / 160.0;
                 for i in 0..n {
-                    let c = if n > 1 { len_one / 2.0 + fit * i as f64 } else { l / 2.0 };
-                    let (p, d) = t.point(c);
-                    draw_copy(target, place(p, d, 1.0, 0.0, 0.0));
+                    if bend {
+                        let (s0, span) = if seamless {
+                            (l * i as f64 / n as f64, l / n as f64)
+                        } else {
+                            let c = if n > 1 { len_one / 2.0 + fit * i as f64 } else { l / 2.0 };
+                            (c - len_one / 2.0, len_one)
+                        };
+                        let along = |x: f64| s0 + x / mw0 * span;
+                        bend_shapes(target, m, &t, &along, fine, h, tint, a, clip);
+                    } else {
+                        let c = if n > 1 { len_one / 2.0 + fit * i as f64 } else { l / 2.0 };
+                        let (p, d) = t.point(c);
+                        draw_copy(target, place(p, d, 1.0, 0.0, 0.0));
+                    }
                 }
             }
+        }
+    }
+}
+
+/// A vector motif's shapes bent along a stretch of a line: a place `x` of the motif goes to
+/// `along(x)` on the line, its height across it (long straight runs are cut into steps of `step`
+/// first, so they bend with the line).
+#[allow(clippy::too_many_arguments)]
+fn bend_shapes(target: &mut Pixmap, m: &Motif, t: &Track, along: &dyn Fn(f64) -> f64, step: f64, h: f64, tint: Option<&Paint>, a: Affine, clip: Option<&Mask>) {
+    let (mw0, mh0) = (m.w.max(1e-6), m.h.max(1e-6));
+    let step = step.max(1e-6);
+    // The way across the line turns smoothly round its corners (over about the motif's height),
+    // so a copy bending round a corner sweeps round it instead of folding over itself.
+    let l = t.len();
+    let closed = t.pts.len() > 2 && t.pts[0].distance(t.pts[t.pts.len() - 1]) < 1e-6;
+    let r = (h * 0.5).min(l * 0.25);
+    let dir_at = |s: f64| -> Vec2 {
+        let at = |x: f64| if closed { x.rem_euclid(l) } else { x.clamp(0.0, l) };
+        let sum = t.point(at(s - r)).1 + t.point(at(s)).1 * 2.0 + t.point(at(s + r)).1;
+        if sum.hypot() > 1e-9 {
+            sum.normalize()
+        } else {
+            t.point(at(s)).1
+        }
+    };
+    for s in &m.shapes {
+        let mut b = BezPath::new();
+        for tr in Track::of(&s.path.to_bez(), mw0 / 600.0) {
+            let mut started = false;
+            for (k, q1) in tr.pts.iter().enumerate() {
+                let n = if k == 0 { 1 } else { ((q1.x - tr.pts[k - 1].x).abs().max((q1.y - tr.pts[k - 1].y).abs() * 0.25) / step).ceil().clamp(1.0, 4000.0) as usize };
+                for j in 1..=n {
+                    let q = if k == 0 { *q1 } else { tr.pts[k - 1].lerp(*q1, j as f64 / n as f64) };
+                    let sa = along(q.x);
+                    let p = t.point(if closed { sa.rem_euclid(l) } else { sa }).0;
+                    let d = dir_at(sa);
+                    let nrm = Vec2::new(-d.y, d.x);
+                    let r = p + nrm * ((q.y - mh0 / 2.0) * h / mh0);
+                    if started {
+                        b.line_to(r);
+                    } else {
+                        b.move_to(r);
+                        started = true;
+                    }
+                }
+            }
+            b.close_path();
+        }
+        if let Some(sp) = to_skia_path(&b) {
+            let paint = tint.unwrap_or(&s.fill);
+            crate::paints::fill_path(target, &sp, &b, paint, b.bounding_box(), a, clip);
         }
     }
 }
@@ -1320,4 +1362,28 @@ fn joins(path: &BezPath) -> (Vec<(Point, Vec2, Vec2)>, Vec<(Point, Vec2, bool)>)
     }
     flush(&mut segs, false, &mut corners, &mut ends);
     (corners, ends)
+}
+
+#[cfg(test)]
+mod motif_look {
+    use super::*;
+
+    /// Pictures of motifs along a square and a circle in target/motif_look (run by hand).
+    #[test]
+    #[ignore]
+    fn motif_pictures() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/motif_look");
+        let _ = std::fs::create_dir_all(&dir);
+        let shapes = [kurbo::Shape::to_path(&kurbo::Rect::new(30.0, 30.0, 170.0, 170.0), 0.1), kurbo::Shape::to_path(&kurbo::Circle::new((100.0, 100.0), 70.0), 0.1)];
+        for m in builtin_motifs() {
+            let mut pm = Pixmap::new(800, 400).unwrap();
+            pm.fill(tiny_skia::Color::WHITE);
+            for (i, p) in shapes.iter().enumerate() {
+                let st = StrokeStyle { paint: Paint::Solid(Rgba::hex(0x3A7A3A)), width: 6.0, motif: Some(m.clone()), ..Default::default() };
+                let a = Affine::scale(2.0) * Affine::translate((i as f64 * 200.0, 0.0));
+                draw(&mut pm, p, &st, p.bounding_box(), a, None, true);
+            }
+            pm.save_png(dir.join(format!("{}.png", m.name.replace(' ', "_")))).unwrap();
+        }
+    }
 }

@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------------------------
 // Fills
 
-/// A mesh fill: a grid of colours blended smoothly across the object's box.
+/// A mesh fill: a grid of colours blended smoothly across the object's box. Its nodes can be
+/// dragged to bend the flow of the colours (the edges stay on the box's edges).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     /// Nodes across and down (at least 2 × 2).
@@ -18,11 +19,18 @@ pub struct Mesh {
     pub rows: usize,
     /// The nodes' colours, row by row.
     pub colors: Vec<Rgba>,
+    /// Where each node sits in the object's box (0..1), row by row, once one has been moved or
+    /// a grid line added; empty: an even grid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pts: Vec<[f64; 2]>,
 }
+
+/// The most grid lines a mesh has each way.
+pub const MESH_MAX: usize = 16;
 
 impl Mesh {
     pub fn new(cols: usize, rows: usize, a: Rgba, b: Rgba) -> Mesh {
-        let (cols, rows) = (cols.clamp(2, 8), rows.clamp(2, 8));
+        let (cols, rows) = (cols.clamp(2, MESH_MAX), rows.clamp(2, MESH_MAX));
         let mut colors = vec![];
         for r in 0..rows {
             for c in 0..cols {
@@ -30,33 +38,283 @@ impl Mesh {
                 colors.push(a.lerp(b, t));
             }
         }
-        Mesh { cols, rows, colors }
+        Mesh { cols, rows, colors, pts: vec![] }
     }
     pub fn node(&self, c: usize, r: usize) -> Rgba {
         self.colors.get(r * self.cols + c).copied().unwrap_or(Rgba::WHITE)
     }
+    fn even(&self, c: usize, r: usize) -> [f64; 2] {
+        [c as f64 / (self.cols - 1) as f64, r as f64 / (self.rows - 1) as f64]
+    }
+    /// Where node (c, r) sits in the box (0..1).
+    pub fn pos(&self, c: usize, r: usize) -> [f64; 2] {
+        if self.pts.len() == self.cols * self.rows {
+            self.pts[r * self.cols + c]
+        } else {
+            self.even(c, r)
+        }
+    }
+    /// Whether a node has left the even grid.
+    pub fn warped(&self) -> bool {
+        self.pts.len() == self.cols * self.rows
+            && self.pts.iter().enumerate().any(|(i, p)| {
+                let e = self.even(i % self.cols, i / self.cols);
+                (p[0] - e[0]).abs() > 1e-9 || (p[1] - e[1]).abs() > 1e-9
+            })
+    }
+    /// The colour at (s, t) inside cell (c0, r0), both 0..1.
+    fn cell_color(&self, c0: usize, r0: usize, s: f64, t: f64) -> Rgba {
+        // Smoothstep makes the joins between cells soft, as a mesh fill's curves are.
+        let ss = |t: f64| (t * t * (3.0 - 2.0 * t)) as f32;
+        let top = self.node(c0, r0).lerp(self.node(c0 + 1, r0), ss(s));
+        let bot = self.node(c0, r0 + 1).lerp(self.node(c0 + 1, r0 + 1), ss(s));
+        top.lerp(bot, ss(t))
+    }
+    /// The cell holding (u, v) and where in it (0..1 each way).
+    pub fn locate(&self, u: f64, v: f64) -> Option<(usize, usize, f64, f64)> {
+        if !self.warped() {
+            let x = u.clamp(0.0, 1.0) * (self.cols - 1) as f64;
+            let y = v.clamp(0.0, 1.0) * (self.rows - 1) as f64;
+            let (c0, r0) = ((x.floor() as usize).min(self.cols - 2), (y.floor() as usize).min(self.rows - 2));
+            return Some((c0, r0, x - c0 as f64, y - r0 as f64));
+        }
+        for r0 in 0..self.rows - 1 {
+            for c0 in 0..self.cols - 1 {
+                let q = [self.pos(c0, r0), self.pos(c0 + 1, r0), self.pos(c0 + 1, r0 + 1), self.pos(c0, r0 + 1)];
+                if let Some((s, t)) = inv_bilinear([u, v], q) {
+                    let e = 1e-6;
+                    if (-e..=1.0 + e).contains(&s) && (-e..=1.0 + e).contains(&t) {
+                        return Some((c0, r0, s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)));
+                    }
+                }
+            }
+        }
+        None
+    }
     /// The colour at (u, v) in the box (0..1), blended from the four nearest nodes.
     pub fn color_at(&self, u: f64, v: f64) -> Rgba {
-        let x = u.clamp(0.0, 1.0) * (self.cols - 1) as f64;
-        let y = v.clamp(0.0, 1.0) * (self.rows - 1) as f64;
-        let (c0, r0) = ((x.floor() as usize).min(self.cols - 2), (y.floor() as usize).min(self.rows - 2));
-        let (fx, fy) = ((x - c0 as f64) as f32, (y - r0 as f64) as f32);
-        // Smoothstep makes the joins between cells soft, as a mesh fill's curves are.
-        let s = |t: f32| t * t * (3.0 - 2.0 * t);
-        let top = self.node(c0, r0).lerp(self.node(c0 + 1, r0), s(fx));
-        let bot = self.node(c0, r0 + 1).lerp(self.node(c0 + 1, r0 + 1), s(fx));
-        top.lerp(bot, s(fy))
+        let (c0, r0, s, t) = self.locate(u, v).unwrap_or_else(|| {
+            let x = u.clamp(0.0, 1.0) * (self.cols - 1) as f64;
+            let y = v.clamp(0.0, 1.0) * (self.rows - 1) as f64;
+            let (c0, r0) = ((x.floor() as usize).min(self.cols - 2), (y.floor() as usize).min(self.rows - 2));
+            (c0, r0, x - c0 as f64, y - r0 as f64)
+        });
+        self.cell_color(c0, r0, s, t)
     }
-    /// Changes the grid, keeping the colours where they were.
+    /// Changes the grid (back to an even one), keeping the colours where they were.
     pub fn resized(&self, cols: usize, rows: usize) -> Mesh {
-        let (cols, rows) = (cols.clamp(2, 8), rows.clamp(2, 8));
+        let (cols, rows) = (cols.clamp(2, MESH_MAX), rows.clamp(2, MESH_MAX));
         let mut colors = vec![];
         for r in 0..rows {
             for c in 0..cols {
                 colors.push(self.color_at(c as f64 / (cols - 1) as f64, r as f64 / (rows - 1) as f64));
             }
         }
-        Mesh { cols, rows, colors }
+        Mesh { cols, rows, colors, pts: vec![] }
+    }
+    /// Moves node (c, r) to `p` (0..1 in the box): the corners stay, a node on an edge slides
+    /// along it, and no node passes its neighbours (so the grid never folds over).
+    pub fn set_pos(&mut self, c: usize, r: usize, p: [f64; 2]) {
+        if self.pts.len() != self.cols * self.rows {
+            self.pts = (0..self.cols * self.rows).map(|i| self.even(i % self.cols, i / self.cols)).collect();
+        }
+        let gap = 0.01;
+        let x = if c == 0 {
+            0.0
+        } else if c + 1 == self.cols {
+            1.0
+        } else {
+            let (lo, hi) = (self.pos(c - 1, r)[0] + gap, self.pos(c + 1, r)[0] - gap);
+            p[0].clamp(lo, hi.max(lo))
+        };
+        let y = if r == 0 {
+            0.0
+        } else if r + 1 == self.rows {
+            1.0
+        } else {
+            let (lo, hi) = (self.pos(c, r - 1)[1] + gap, self.pos(c, r + 1)[1] - gap);
+            p[1].clamp(lo, hi.max(lo))
+        };
+        self.pts[r * self.cols + c] = [x, y];
+    }
+    /// The place and colour at grid coordinates (column and row with fractions).
+    fn at_grid(&self, cg: f64, rg: f64) -> ([f64; 2], Rgba) {
+        let c0 = (cg.floor().max(0.0) as usize).min(self.cols - 2);
+        let r0 = (rg.floor().max(0.0) as usize).min(self.rows - 2);
+        let (s, t) = ((cg - c0 as f64).clamp(0.0, 1.0), (rg - r0 as f64).clamp(0.0, 1.0));
+        let (a, b, c, d) = (self.pos(c0, r0), self.pos(c0 + 1, r0), self.pos(c0, r0 + 1), self.pos(c0 + 1, r0 + 1));
+        let mix = |k: usize| (1.0 - s) * (1.0 - t) * a[k] + s * (1.0 - t) * b[k] + (1.0 - s) * t * c[k] + s * t * d[k];
+        ([mix(0), mix(1)], self.cell_color(c0, r0, s, t))
+    }
+    /// Adds a column and a row through (u, v) (a double click in the mesh), each only where
+    /// there's room for it; returns the node where they cross (or the nearest one).
+    pub fn insert_at(&mut self, u: f64, v: f64) -> Option<(usize, usize)> {
+        let (c0, r0, s, t) = self.locate(u, v)?;
+        let add_c = self.cols < MESH_MAX && s > 0.05 && s < 0.95;
+        let add_r = self.rows < MESH_MAX && t > 0.05 && t < 0.95;
+        if !add_c && !add_r {
+            return None;
+        }
+        let mut cgs: Vec<f64> = (0..self.cols).map(|c| c as f64).collect();
+        let mut rgs: Vec<f64> = (0..self.rows).map(|r| r as f64).collect();
+        if add_c {
+            cgs.insert(c0 + 1, c0 as f64 + s);
+        }
+        if add_r {
+            rgs.insert(r0 + 1, r0 as f64 + t);
+        }
+        let (mut pts, mut colors) = (vec![], vec![]);
+        for rg in &rgs {
+            for cg in &cgs {
+                let (p, col) = self.at_grid(*cg, *rg);
+                pts.push(p);
+                colors.push(col);
+            }
+        }
+        let nc = if add_c { c0 + 1 } else { c0 + (s >= 0.5) as usize };
+        let nr = if add_r { r0 + 1 } else { r0 + (t >= 0.5) as usize };
+        *self = Mesh { cols: cgs.len(), rows: rgs.len(), colors, pts };
+        Some((nc, nr))
+    }
+    /// Takes away the column and the row through node (c, r); the grid lines on the mesh's
+    /// edges stay. Returns whether anything went.
+    pub fn remove_lines(&mut self, c: usize, r: usize) -> bool {
+        let rm_c = c > 0 && c + 1 < self.cols && self.cols > 2;
+        let rm_r = r > 0 && r + 1 < self.rows && self.rows > 2;
+        if !rm_c && !rm_r {
+            return false;
+        }
+        let (mut pts, mut colors) = (vec![], vec![]);
+        for rr in 0..self.rows {
+            if rm_r && rr == r {
+                continue;
+            }
+            for cc in 0..self.cols {
+                if rm_c && cc == c {
+                    continue;
+                }
+                pts.push(self.pos(cc, rr));
+                colors.push(self.node(cc, rr));
+            }
+        }
+        self.cols -= rm_c as usize;
+        self.rows -= rm_r as usize;
+        self.colors = colors;
+        self.pts = pts;
+        if !self.warped() {
+            self.pts.clear();
+        }
+        true
+    }
+    /// The fill as `w` × `h` colours over the box, the cells drawn as small shaded triangles (a
+    /// warped mesh; an even one is quicker with `color_at`).
+    pub fn raster(&self, w: usize, h: usize) -> Vec<Rgba> {
+        let mut out: Vec<Rgba> = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                out.push(self.color_at_even((x as f64 + 0.5) / w as f64, (y as f64 + 0.5) / h as f64));
+            }
+        }
+        const S: usize = 8;
+        let (wf, hf) = (w as f64, h as f64);
+        for r0 in 0..self.rows - 1 {
+            for c0 in 0..self.cols - 1 {
+                let corner = [self.pos(c0, r0), self.pos(c0 + 1, r0), self.pos(c0, r0 + 1), self.pos(c0 + 1, r0 + 1)];
+                let at = |s: f64, t: f64| -> ([f64; 2], Rgba) {
+                    let mix = |k: usize| (1.0 - s) * (1.0 - t) * corner[0][k] + s * (1.0 - t) * corner[1][k] + (1.0 - s) * t * corner[2][k] + s * t * corner[3][k];
+                    ([mix(0) * wf, mix(1) * hf], self.cell_color(c0, r0, s, t))
+                };
+                for j in 0..S {
+                    for i in 0..S {
+                        let (s0, s1) = (i as f64 / S as f64, (i + 1) as f64 / S as f64);
+                        let (t0, t1) = (j as f64 / S as f64, (j + 1) as f64 / S as f64);
+                        let (a, b, c, d) = (at(s0, t0), at(s1, t0), at(s1, t1), at(s0, t1));
+                        shade_triangle(&mut out, w, h, a, b, c);
+                        shade_triangle(&mut out, w, h, a, c, d);
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// The colour at (u, v) as if the grid were even (under a warped mesh's cells).
+    fn color_at_even(&self, u: f64, v: f64) -> Rgba {
+        let x = u.clamp(0.0, 1.0) * (self.cols - 1) as f64;
+        let y = v.clamp(0.0, 1.0) * (self.rows - 1) as f64;
+        let (c0, r0) = ((x.floor() as usize).min(self.cols - 2), (y.floor() as usize).min(self.rows - 2));
+        self.cell_color(c0, r0, x - c0 as f64, y - r0 as f64)
+    }
+}
+
+/// Where `p` falls in the four-sided cell `q` (corners top-left, top-right, bottom-right,
+/// bottom-left) as (s, t), solving the bilinear map backwards.
+fn inv_bilinear(p: [f64; 2], q: [[f64; 2]; 4]) -> Option<(f64, f64)> {
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let (a, b, c, d) = (q[0], q[1], q[2], q[3]);
+    let e = sub(b, a);
+    let f = sub(d, a);
+    let g = [a[0] - b[0] + c[0] - d[0], a[1] - b[1] + c[1] - d[1]];
+    let h = sub(p, a);
+    let k2 = cross(g, f);
+    let k1 = cross(e, f) + cross(h, g);
+    let k0 = cross(h, e);
+    let u_for = |v: f64| {
+        let (dx, dy) = (e[0] + g[0] * v, e[1] + g[1] * v);
+        if dx.abs() >= dy.abs() {
+            (h[0] - f[0] * v) / dx
+        } else {
+            (h[1] - f[1] * v) / dy
+        }
+    };
+    if k2.abs() < 1e-12 {
+        if k1.abs() < 1e-12 {
+            return None;
+        }
+        let v = -k0 / k1;
+        return Some((u_for(v), v));
+    }
+    let w = k1 * k1 - 4.0 * k0 * k2;
+    if w < 0.0 {
+        return None;
+    }
+    let w = w.sqrt();
+    let ik2 = 0.5 / k2;
+    let v = (-k1 - w) * ik2;
+    let u = u_for(v);
+    if (-1e-6..=1.0 + 1e-6).contains(&u) && (-1e-6..=1.0 + 1e-6).contains(&v) {
+        return Some((u, v));
+    }
+    let v = (-k1 + w) * ik2;
+    Some((u_for(v), v))
+}
+
+/// Paints one triangle into `out` (`w` × `h`), its corners' colours blended across it.
+fn shade_triangle(out: &mut [Rgba], w: usize, h: usize, a: ([f64; 2], Rgba), b: ([f64; 2], Rgba), c: ([f64; 2], Rgba)) {
+    let area = (b.0[0] - a.0[0]) * (c.0[1] - a.0[1]) - (b.0[1] - a.0[1]) * (c.0[0] - a.0[0]);
+    if area.abs() < 1e-12 {
+        return;
+    }
+    let x0 = a.0[0].min(b.0[0]).min(c.0[0]).floor().max(0.0) as usize;
+    let x1 = (a.0[0].max(b.0[0]).max(c.0[0]).ceil().max(0.0) as usize).min(w);
+    let y0 = a.0[1].min(b.0[1]).min(c.0[1]).floor().max(0.0) as usize;
+    let y1 = (a.0[1].max(b.0[1]).max(c.0[1]).ceil().max(0.0) as usize).min(h);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let wa = ((b.0[0] - px) * (c.0[1] - py) - (b.0[1] - py) * (c.0[0] - px)) / area;
+            let wb = ((c.0[0] - px) * (a.0[1] - py) - (c.0[1] - py) * (a.0[0] - px)) / area;
+            let wc = 1.0 - wa - wb;
+            if wa >= -1e-6 && wb >= -1e-6 && wc >= -1e-6 {
+                let (wa, wb, wc) = (wa as f32, wb as f32, wc as f32);
+                out[y * w + x] = Rgba {
+                    r: a.1.r * wa + b.1.r * wb + c.1.r * wc,
+                    g: a.1.g * wa + b.1.g * wb + c.1.g * wc,
+                    b: a.1.b * wa + b.1.b * wb + c.1.b * wc,
+                    a: a.1.a * wa + b.1.a * wb + c.1.a * wc,
+                };
+            }
+        }
     }
 }
 
@@ -875,6 +1133,9 @@ pub struct Extrude {
     /// A bevel round the object's face: how wide (points; 0: none).
     #[serde(default)]
     pub bevel: f64,
+    /// The far face (the base) left without fill: the sides end in an open rim.
+    #[serde(default)]
+    pub open_base: bool,
 }
 
 fn full_base() -> f64 {
@@ -895,7 +1156,7 @@ fn full_power() -> f32 {
 
 impl Default for Extrude {
     fn default() -> Self {
-        Extrude { depth: 24.0, angle: 45.0, color: Rgba::hex(0x3B2A7A), shade: 0.45, front: false, base: 100.0, color_mode: 0, color2: far_colour(), light: light_from(), power: 1.0, bevel: 0.0 }
+        Extrude { depth: 24.0, angle: 45.0, color: Rgba::hex(0x3B2A7A), shade: 0.45, front: false, base: 100.0, color_mode: 0, color2: far_colour(), light: light_from(), power: 1.0, bevel: 0.0, open_base: false }
     }
 }
 
@@ -1052,6 +1313,33 @@ pub struct VectorFx {
     /// The envelope's shape when it came from the list (0 puff, 1 pinch, 2 funnel) and how much.
     pub envelope_kind: Option<u8>,
     pub envelope_amount: f64,
+    /// A contour (Silueta): copies of the outline stepped outward or inward.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contour: Option<Contour>,
+}
+
+/// A contour (Silueta, CorelDRAW's and TraceDraw's Contour): the object's outline repeated in
+/// steps outward, inward or to its middle, each a little further, coloured from the object's own
+/// fill and outline to the last step's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Contour {
+    /// 0 outside, 1 inside, 2 to the middle.
+    pub dir: u8,
+    pub steps: u32,
+    /// The distance between one step and the next (points).
+    pub offset: f64,
+    /// Its corners: 0 mitered, 1 round, 2 beveled.
+    pub corners: u8,
+    /// The last step's fill and outline colours.
+    pub fill: Rgba,
+    pub stroke: Rgba,
+}
+
+impl Default for Contour {
+    fn default() -> Self {
+        Contour { dir: 0, steps: 4, offset: 6.0, corners: 1, fill: Rgba::hex(0xF2F0FF), stroke: Rgba::hex(0x7B5CFF) }
+    }
 }
 
 impl VectorFx {
@@ -1929,4 +2217,39 @@ pub(crate) fn fit(mut b: BezPath) -> BezPath {
         b.apply_affine(Affine::scale_non_uniform(1.0 / r.width(), 1.0 / r.height()) * Affine::translate((-r.x0, -r.y0)));
     }
     b
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    #[test]
+    fn mesh_nodes_add_move_and_go() {
+        let (a, b) = (Rgba::hex(0xff0000), Rgba::hex(0x0000ff));
+        let mut m = Mesh::new(2, 2, a, b);
+        assert!(!m.warped());
+        // A double click adds a column and a row through the point.
+        let (c, r) = m.insert_at(0.3, 0.6).unwrap();
+        assert_eq!((m.cols, m.rows, c, r), (3, 3, 1, 1));
+        assert!((m.pos(1, 1)[0] - 0.3).abs() < 1e-9 && (m.pos(1, 1)[1] - 0.6).abs() < 1e-9);
+        assert_eq!(m.node(0, 0), a);
+        assert_eq!(m.node(2, 2), b);
+        // Dragged nodes: the inner one moves, the corners stay.
+        m.set_pos(1, 1, [0.5, 0.5]);
+        assert!(m.warped());
+        m.set_pos(0, 0, [0.4, 0.4]);
+        assert_eq!(m.pos(0, 0), [0.0, 0.0]);
+        // The colour at a node is the node's, drawn or sampled.
+        let n = m.node(1, 1);
+        let s = m.color_at(0.5, 0.5);
+        assert!((s.r - n.r).abs() < 1e-3 && (s.b - n.b).abs() < 1e-3);
+        let px = m.raster(40, 40);
+        assert_eq!(px.len(), 1600);
+        let mid = px[20 * 40 + 20];
+        assert!((mid.r - n.r).abs() < 0.05 && (mid.b - n.b).abs() < 0.05);
+        // Supr: the node's row and column go; the edges stay.
+        assert!(m.remove_lines(1, 1));
+        assert_eq!((m.cols, m.rows), (2, 2));
+        assert!(!m.remove_lines(0, 0));
+    }
 }

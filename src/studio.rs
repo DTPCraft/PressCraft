@@ -76,6 +76,7 @@ pub fn cards(p: Persona) -> [Vec<u8>; 3] {
         Persona::Trace => [vec![P_COLOR], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
         Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack => [vec![P_COLOR, P_STROKE], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
         Persona::Stitch => [vec![P_COLOR], vec![P_LAYERS, P_CHARACTER], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
+        Persona::Code | Persona::Math | Persona::Ai => [vec![P_COLOR], vec![P_LAYERS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
     }
 }
 
@@ -264,6 +265,11 @@ impl App {
 
     fn panel_color(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
+        // A colour field chosen (clicked in the options or a window): the palette edits it.
+        if crate::colorui::bound(ui.ctx()).is_some() {
+            self.color_sections(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             if self.persona == Persona::Pixel {
                 self.fg_bg_chips(ui);
@@ -290,6 +296,45 @@ impl App {
     /// or the stroke as `color_target` says. Estilo shows them too.
     pub(crate) fn color_sections(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
+        // The tool options hold no Color palette: their colour fields open it beside them.
+        if self.options_pass {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        // A colour field chosen: the palette edits that field's colour.
+        if let Some(b) = crate::colorui::bound(&ctx) {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(28.0, 20.0), egui::Sense::hover());
+                let none = b.none_ok && b.current.a <= 0.0;
+                crate::theme::paint_chip(ui.painter(), r, &if none { Paint::None } else { Paint::Solid(b.current) }, 4.0);
+                ui.painter().rect_stroke(r.expand(2.0), 5.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Outside);
+                ui.label(RichText::new("Color del campo elegido").size(11.0).color(pal.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::theme::icon_button(ui, &pal, "x", 20.0, false, "Dejar de editar este campo").clicked() {
+                        crate::colorui::unbind(&ctx);
+                    }
+                    if b.none_ok && ui.small_button("Ningún color").clicked() {
+                        crate::colorui::bound_set(&ctx, Rgba { a: 0.0, ..b.current });
+                    }
+                });
+            });
+            let shown = Rgba { a: if b.current.a <= 0.0 { 1.0 } else { b.current.a }, ..b.current };
+            let mut picked: Option<Rgba> = None;
+            crate::theme::fold_section(ui, &pal, "color-sec-color", "Color", true, |ui| {
+                picked = self.color_section(ui, shown, "panel");
+            });
+            if let Some(nc) = picked {
+                crate::colorui::bound_set(&ctx, nc);
+            }
+            let mut chosen: Option<Paint> = None;
+            crate::theme::fold_section(ui, &pal, "color-sec-swatches", "Muestras", true, |ui| {
+                chosen = self.swatches_section(ui, "panel", shown);
+            });
+            if let Some(c) = chosen.and_then(|p| p.main_color()) {
+                crate::colorui::bound_set(&ctx, c);
+            }
+            return;
+        }
         let c = self.edit_color();
         let mut picked: Option<Rgba> = None;
         crate::theme::fold_section(ui, &pal, "color-sec-color", "Color", true, |ui| {

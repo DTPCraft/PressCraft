@@ -610,7 +610,21 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             let a = xf * s.xf.a();
             let t = skia_xf(a);
             if let Some(e) = n.vfx.extrude.as_ref().filter(|e| !e.front) {
-                crate::vfx::draw_extrusion_with(target, &local, Some(&s.stroke), s.fill.main_color(), e, a, clip);
+                crate::vfx::draw_extrusion_with(target, &local, Some(&s.stroke), s.fill.main_color(), crate::vfx::paint_opaque(&s.fill) && n.fill_opacity >= 0.999, e, a, clip);
+            }
+            // A contour's outside steps, behind the object.
+            if let Some(c) = &n.vfx.contour {
+                crate::contour::draw(target, &local, s, c, a, clip, true);
+            }
+            // A code's background (its quiet zone) under its bars or modules.
+            if let Geom::Code(c) = &s.geom {
+                if c.bg.a > 0.0 {
+                    if let Some(bgp) = to_skia_path(&kurbo::Shape::to_path(&lb, 0.1)) {
+                        let mut bgpaint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+                        bgpaint.set_color(skia_color(c.bg));
+                        target.fill_path(&bgp, &bgpaint, FillRule::Winding, t, clip);
+                    }
+                }
             }
             if let Geom::Table(tb) = &s.geom {
                 crate::tables::draw(ctx, target, &tb.shown(), a, clip);
@@ -658,9 +672,22 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
                 mixed(target, crate::model::Mix { opacity: n.stroke_opacity, blend: n.stroke_blend }, dev, clip, |pm, off, c| crate::strokes::draw(pm, &local, &s.stroke, bbox, off * a, c, closed));
             }
             draw_appearance_mixed(target, n, &local, bbox, a, clip);
-            // An extrusion in front of the object covers it; a bevel goes round its face.
+            // A contour's inside steps, over the object.
+            if let Some(c) = &n.vfx.contour {
+                crate::contour::draw(target, &local, s, c, a, clip, false);
+            }
+            // An extrusion in front of the object covers it, the object itself its near face; a
+            // bevel goes round its face.
             if let Some(e) = n.vfx.extrude.as_ref().filter(|e| e.front) {
-                crate::vfx::draw_extrusion_with(target, &local, Some(&s.stroke), s.fill.main_color(), e, a, clip);
+                crate::vfx::draw_extrusion_with(target, &local, Some(&s.stroke), s.fill.main_color(), crate::vfx::paint_opaque(&s.fill) && n.fill_opacity >= 0.999, e, a, clip);
+                let scale = a.determinant().abs().sqrt().max(1e-6);
+                if let Some(f) = crate::vfx::extrusion_far(&local, Some(&s.stroke), e, (0.4 / scale).max(0.01)) {
+                    crate::paints::fill_path(target, &path, &local, &s.fill, bbox, a * f, clip);
+                    if s.stroke.visible() {
+                        let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
+                        crate::strokes::draw(target, &local, &s.stroke, bbox, a * f, clip, closed);
+                    }
+                }
             }
             if let Some(e) = n.vfx.extrude.as_ref() {
                 crate::vfx::draw_bevel(target, &local, s.fill.main_color(), e, a, clip);

@@ -340,6 +340,31 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
             let fill = paint_attr(&s.fill, bbox, defs, next, "fill");
             let stroke = stroke_attrs(&s.stroke, bbox, defs, next);
             let d = bez_d(&s.geom.to_bez());
+            // A contour's steps (outside ones behind the object; inside ones are drawn after it).
+            let contour = n.vfx.contour.as_ref().map(|c| (c.dir == 0, crate::contour::page_steps(&s.geom.to_bez(), s, c, s.xf.a())));
+            let hex = |c: Rgba| {
+                let [r, g, b, _] = c.to_u8();
+                format!("#{r:02x}{g:02x}{b:02x}")
+            };
+            let contour_svg = |steps: &Vec<(kurbo::BezPath, Option<Rgba>, Option<Rgba>)>| -> String {
+                let mut o = String::new();
+                for (p, f, st) in steps {
+                    let fill = f.map(|c| format!("fill=\"{}\" fill-opacity=\"{}\"", hex(c), c.a)).unwrap_or_else(|| "fill=\"none\"".into());
+                    let stroke = st.map(|c| format!("stroke=\"{}\" stroke-width=\"{}\"", hex(c), s.stroke.width * s.xf.a().determinant().abs().sqrt())).unwrap_or_default();
+                    o.push_str(&format!("<path d=\"{}\" {fill} {stroke} fill-rule=\"evenodd\"/>", bez_d(p)));
+                }
+                o
+            };
+            if let Some((true, steps)) = &contour {
+                out.push_str(&contour_svg(steps));
+            }
+            // A code's background (its quiet zone) under it.
+            if let Geom::Code(c) = &s.geom {
+                if c.bg.a > 0.0 {
+                    let [r, g, b, _] = c.bg.to_u8();
+                    out.push_str(&format!("<path transform=\"{}\" d=\"{}\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" stroke=\"none\"/>", affine_attr(s.xf.a()), bez_d(&kurbo::Shape::to_path(&bbox, 0.1)), c.bg.a));
+                }
+            }
             if n.children.is_empty() {
                 out.push_str(&format!("<path transform=\"{}\" d=\"{d}\" {fill} {stroke} fill-rule=\"evenodd\"{style}/>", affine_attr(s.xf.a())));
             } else {
@@ -353,6 +378,9 @@ fn svg_node(tab: &DocTab, n: &Node, out: &mut String, defs: &mut String, next: &
                 out.push_str(&format!("</g><path transform=\"{}\" d=\"{d}\" fill=\"none\" {stroke}/></g>", affine_attr(s.xf.a())));
             }
             svg_appearance(n, &d, bbox, s.xf.a(), out, defs, next);
+            if let Some((false, steps)) = &contour {
+                out.push_str(&contour_svg(steps));
+            }
         }
         Kind::Text(t) => {
             let Some(fl) = tab.layouts.get(&t.story).and_then(|l| l.frame(n.id)) else { return };

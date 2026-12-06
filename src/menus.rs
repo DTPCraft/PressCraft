@@ -130,6 +130,8 @@ pub enum Action {
     ImageSize,
     CanvasSize,
     CropToSelection,
+    /// The Lienzo cut to the size of every object on it.
+    CropToObjects,
     ApplyCrop,
     RotateCanvas(i32),
     FlipCanvas(bool),
@@ -430,6 +432,7 @@ impl App {
                     a("Tamaño de imagen…", A::ImageSize, Some("Alt+Cmd+I")),
                     a("Tamaño del Lienzo…", A::CanvasSize, Some("Alt+Cmd+C")),
                     a("Recortar a la selección", A::CropToSelection, None),
+                    a("Recortar a los objetos", A::CropToObjects, None),
                     sub("Rotar Lienzo", vec![a("90° a la derecha", A::RotateCanvas(90), None), a("90° a la izquierda", A::RotateCanvas(-90), None), a("180°", A::RotateCanvas(180), None), S(), a("Voltear Lienzo horizontal", A::FlipCanvas(true), None), a("Voltear Lienzo vertical", A::FlipCanvas(false), None)]),
                     sub("Modo de color", {
                         let m = tab.map(|t| t.doc.color_mode);
@@ -708,6 +711,7 @@ impl App {
                     a("Tamaño de imagen…", A::ImageSize, None),
                     a("Tamaño del Lienzo…", A::CanvasSize, None),
                     a("Recortar a la selección", A::CropToSelection, None),
+                    a("Recortar a los objetos", A::CropToObjects, None),
                 ],
             ),
             (

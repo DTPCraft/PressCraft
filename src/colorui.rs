@@ -336,65 +336,119 @@ pub fn profile_combo(ui: &mut egui::Ui, pal: &Pal, id: &str, mode: crate::model:
     changed
 }
 
-/// A colour button with the colour model chosen last (what every colour field of the app uses).
-pub fn edit(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
-    let pal = Pal::new(ui.visuals().dark_mode);
-    let mut model = current_model(ui.ctx());
-    let changed = button(ui, &pal, c, &mut model);
-    set_model(ui.ctx(), model);
-    changed
+/// The colour field the Color palette edits: the last one clicked, while it stays on screen.
+#[derive(Clone, Debug)]
+pub struct Bound {
+    pub id: egui::Id,
+    /// Its colour as it was drawn last.
+    pub current: Rgba,
+    /// A colour the palette chose for it (the field takes it the next time it's drawn).
+    pub set: Option<Rgba>,
+    /// The field may have no colour (see-through).
+    pub none_ok: bool,
+    /// The pass it was last drawn in: a field no longer on screen lets the palette go.
+    pub pass: u64,
 }
 
-/// A colour button whose colour can also be none (no ink: see-through), as Pixelmator's colour
-/// wells for a gradient's colours and the two colours of pattern, texture, dot and procedural
-/// fills. None is a colour with no opacity; choosing a colour brings its opacity back.
-pub fn edit_or_none(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
+fn bound_id() -> egui::Id {
+    egui::Id::new("color-field-bound")
+}
+
+/// The colour field the Color palette is editing, if it's still on screen.
+pub fn bound(ctx: &egui::Context) -> Option<Bound> {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Bound>(bound_id())).filter(|b| now.saturating_sub(b.pass) <= 2)
+}
+
+/// The Color palette chose `c` for the field being edited.
+pub fn bound_set(ctx: &egui::Context, c: Rgba) {
+    ctx.data_mut(|d| {
+        if let Some(mut b) = d.get_temp::<Bound>(bound_id()) {
+            b.set = Some(c);
+            b.current = c;
+            d.insert_temp(bound_id(), b);
+        }
+    });
+}
+
+/// The Color palette lets the field go (it edits the selection's fill or stroke again).
+pub fn unbind(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Bound>(bound_id()));
+}
+
+/// Gives the Color palette a colour that isn't a field (a mesh node chosen on the Lienzo), named
+/// by `id`, and asks for the palette to open.
+pub fn bind_value(ctx: &egui::Context, id: egui::Id, c: Rgba, none_ok: bool) {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(bound_id(), Bound { id, current: c, set: None, none_ok, pass: now });
+        d.insert_temp(egui::Id::new("color-field-open"), true);
+    });
+}
+
+/// For a colour given with `bind_value`, called every pass while it's on screen: keeps it
+/// bound and returns the colour the palette chose for it, if any.
+pub fn take_bound_value(ctx: &egui::Context, id: egui::Id, current: Rgba) -> Option<Rgba> {
+    let mut b = bound(ctx).filter(|b| b.id == id)?;
+    let out = b.set.take();
+    b.current = out.unwrap_or(current);
+    b.pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(bound_id(), b));
+    out
+}
+
+/// Whether a colour field was clicked since the last call (the app opens the Color palette).
+pub fn take_open_request(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("color-field-open"))).unwrap_or(false)
+}
+
+/// A colour field: a click chooses it (ringed) and opens the Color palette, which edits it there;
+/// no pop-up mixer of its own.
+fn field(ui: &mut egui::Ui, c: &mut Rgba, none_ok: bool) -> bool {
     let pal = Pal::new(ui.visuals().dark_mode);
-    let mut model = current_model(ui.ctx());
-    let none = c.a <= 0.0;
     let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+    let ctx = ui.ctx().clone();
+    let now = ctx.cumulative_pass_nr();
+    let mut changed = false;
+    let mine = bound(&ctx).filter(|b| b.id == resp.id);
+    if let Some(mut b) = mine.clone() {
+        if let Some(n) = b.set.take() {
+            *c = if !none_ok && n.a <= 0.0 { Rgba { a: 1.0, ..n } } else { n };
+            changed = true;
+        }
+        b.current = *c;
+        b.pass = now;
+        ctx.data_mut(|d| d.insert_temp(bound_id(), b));
+    }
+    let none = none_ok && c.a <= 0.0;
     crate::theme::paint_chip(ui.painter(), r, &if none { crate::model::Paint::None } else { crate::model::Paint::Solid(*c) }, 4.0);
-    let resp = resp.on_hover_text(if none { "Ningún color" } else { "Color" });
-    let mut changed = false;
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(250.0);
-        ui.horizontal(|ui| {
-            let (nr, nresp) = ui.allocate_exact_size(Vec2::new(24.0, 18.0), Sense::click());
-            crate::theme::paint_chip(ui.painter(), nr, &crate::model::Paint::None, 4.0);
-            if none {
-                ui.painter().rect_stroke(nr.expand(2.0), 5.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Outside);
-            }
-            let lresp = ui.add(egui::Label::new(RichText::new("Ningún color").size(12.0)).sense(Sense::click()));
-            if (nresp.clicked() || lresp.clicked()) && !none {
-                c.a = 0.0;
-                changed = true;
-            }
+    if mine.is_some() {
+        ui.painter().rect_stroke(r.expand(2.0), 5.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Outside);
+    }
+    let resp = resp.on_hover_text(if mine.is_some() { "Este color se edita en la paleta Color" } else { "Clic: editar este color en la paleta Color" });
+    if resp.clicked() {
+        ctx.data_mut(|d| {
+            d.insert_temp(bound_id(), Bound { id: resp.id, current: *c, set: None, none_ok, pass: now });
+            d.insert_temp(egui::Id::new("color-field-open"), true);
         });
-        ui.add_space(4.0);
-        let shown = if none { Rgba { a: 1.0, ..*c } } else { *c };
-        if let Some(mut n) = editor(ui, &pal, shown, &mut model) {
-            if n.a <= 0.0 {
-                n.a = 1.0;
-            }
-            *c = n;
-            changed = true;
-        }
-    });
-    set_model(ui.ctx(), model);
+    }
     changed
 }
 
-/// A colour button that opens the editor in a pop-up (every colour window of the app).
-pub fn button(ui: &mut egui::Ui, pal: &Pal, c: &mut Rgba, model: &mut ColorModel) -> bool {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
-    crate::theme::paint_chip(ui.painter(), r, &crate::model::Paint::Solid(*c), 4.0);
-    let mut changed = false;
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(250.0);
-        if let Some(n) = editor(ui, pal, *c, model) {
-            *c = n;
-            changed = true;
-        }
-    });
-    changed
+/// A colour field (what every colour field of the app uses): chosen with a click, edited in the
+/// Color palette.
+pub fn edit(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
+    field(ui, c, false)
+}
+
+/// A colour field whose colour can also be none (no ink: see-through), as Pixelmator's colour
+/// wells for a gradient's colours and the two colours of pattern, texture, dot and procedural
+/// fills. None is a colour with no opacity; the Color palette offers «Ningún color» for it.
+pub fn edit_or_none(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
+    field(ui, c, true)
+}
+
+/// A colour field (as `edit`), for the windows that keep their own colour model.
+pub fn button(ui: &mut egui::Ui, _pal: &Pal, c: &mut Rgba, _model: &mut ColorModel) -> bool {
+    field(ui, c, false)
 }

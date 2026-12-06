@@ -109,6 +109,11 @@ pub fn about(t: Tool) -> &'static str {
         Tool::PageTool => "Cambia el tamaño de la página arrastrando",
         Tool::Heal => "Corrige imperfecciones con su entorno",
         Tool::Solarize => "Invierte los tonos claros donde pintas",
+        Tool::VEraser => "Borra partes de los objetos por donde pasas",
+        Tool::Contour => "Contornos concéntricos por dentro o por fuera",
+        Tool::Dimension => "Cotas que miden y siguen a los objetos",
+        Tool::Code => "Códigos de barras, QR y bidimensionales",
+        Tool::Formula => "Fórmulas y ecuaciones editables",
     }
 }
 

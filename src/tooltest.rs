@@ -333,7 +333,18 @@ impl App {
             }
             Tool::Zoom | Tool::Wand | Tool::Bucket | Tool::ArtText | Tool::Trace => click(&mut plan, &mut f, a, none),
             Tool::Eyedropper => click(&mut plan, &mut f, if pixel { a } else { r2 }, none),
+            // Trazado keeps the object in edit mode, as Selección: it's moved.
+            Tool::Outline if !pixel => drag(&mut plan, &mut f, r1, r1 + kurbo::Vec2::new(60.0, 90.0)),
             Tool::Fill | Tool::Mesh | Tool::Outline => click(&mut plan, &mut f, r1, none),
+            // The eraser across the first square; Silueta outward from its right edge.
+            Tool::VEraser => drag(&mut plan, &mut f, Point::new(R1.x0 - 10.0, r1.y), Point::new(R1.x1 + 10.0, r1.y)),
+            Tool::Contour => drag(&mut plan, &mut f, Point::new(R1.x1 - 1.0, r1.y), Point::new(R1.x1 + 40.0, r1.y)),
+            // Cotas: the square's top corners, then where the line goes.
+            Tool::Dimension => {
+                click(&mut plan, &mut f, Point::new(R1.x0, R1.y0), none);
+                click(&mut plan, &mut f, Point::new(R1.x1, R1.y0), none);
+                click(&mut plan, &mut f, Point::new(r1.x, R1.y0 - 30.0), none);
+            }
             Tool::Knife => click(&mut plan, &mut f, Point::new(150.0, 300.0), none),
             Tool::Gradient if !pixel => drag(&mut plan, &mut f, Point::new(R1.x0 + 10.0, r1.y), Point::new(R1.x1 - 10.0, r1.y)),
             Tool::Transparency | Tool::Shadow | Tool::Extrude => drag(&mut plan, &mut f, r1, r1 + kurbo::Vec2::new(70.0, 50.0)),

@@ -85,8 +85,7 @@ impl App {
                 }
             });
         }
-        ui.add_space(4.0);
-        crate::theme::pslider(ui, "Borde rugoso", &mut st.rough, 0.0..=1.0, "", 2, false).on_hover_text("Un borde de pincel seco, tiza o carboncillo");
+        // The rough edge is in «Dibujo», after «Línea».
         // Motifs along the line.
         ui.add_space(2.0);
         if crate::theme::fold_header(ui, &pal, "stroke-motif", "Motivo a lo largo del trazado", st.motif.is_some()) {

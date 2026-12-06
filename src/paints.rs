@@ -54,6 +54,15 @@ pub fn box_image(p: &Paint, local: &BezPath, bbox: Rect, k: f64) -> Pixmap {
     let w = ((bbox.width() * scale).ceil() as u32).clamp(2, 640);
     let h = ((bbox.height() * scale).ceil() as u32).clamp(2, 640);
     let mut pm = Pixmap::new(w, h).unwrap();
+    // A mesh whose nodes were dragged: its cells drawn as shaded triangles.
+    if let Paint::Mesh(m) = p {
+        if m.warped() {
+            for (px, c) in pm.pixels_mut().iter_mut().zip(m.raster(w as usize, h as usize)) {
+                *px = premul(c);
+            }
+            return pm;
+        }
+    }
     // Shaped gradients go by the distance to the outline.
     let dist = if let Paint::Shaped(_) = p { Some(distance_field(local, bbox, w, h)) } else { None };
     let pixels = pm.pixels_mut();

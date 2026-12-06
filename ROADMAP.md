@@ -1,5 +1,13 @@
 # Hoja de ruta
 
+## Regla de la persona (5 de diciembre de 2026)
+
+Meta: que PressCraft sea la aplicación de maquetación (DTP), ilustración y composición de
+imágenes más completa y potente. Desde ahora **no se agregan ni se cambian herramientas ni
+opciones hasta que la persona las pida expresamente**. Los «Pendiente» de esta hoja quedan como
+notas y solo se hacen cuando se pidan; un mensaje sin un pedido concreto no basta para empezar
+uno. Lo que ya existe se mantiene como está.
+
 Los modos llegan después de Pixel, con la misma ventana que el resto: la barra de herramientas y
 las opciones de la herramienta a la izquierda, y las capas a la derecha. Su orden (el de la barra
 y el de los atajos ⌃1…⌃9), como lo pidió la persona el 30 de noviembre de 2026: Draw, Form, Pixel,
@@ -306,6 +314,53 @@ página es el bastidor.
   otra vez si se repite; cada parte se elige y edita como en Board y lo editado vuelve a la tabla.
 - Pendiente en Stitch: más formatos de máquina (VP3, XXX, U01, TBF, PMV), que StitchConsole
   exporta; aquí siguen DST, PES, PEC, JEF y EXP.
+
+## Pedidos del 5 de diciembre de 2026 (hechos el 6 de diciembre)
+
+- Herramientas: fuera Transparencia (y las anidadas con ella), Línea caligráfica y los marcos de
+  imagen rectangular y elíptico; sus opciones siguen en las propiedades del objeto elegido
+  (efectos con tiradores en el Lienzo; «Caligrafía (Plumilla)» en la sección de trazo). Cuentagotas
+  directo en la barra; «Borde rugoso» en el desplegable «Dibujo» tras «Línea»; las líneas de un
+  trazo múltiple se reordenan.
+- Relleno y Trazado dejan el objeto en modo de edición con sus tiradores; sus opciones no llevan la
+  paleta Color: cualquier campo de color se elige con un clic y se edita en la paleta Color (sin
+  ventanas emergentes de mezcla). En Pixel siguen pintando como antes.
+- Malla: al elegir «Malla» el objeto muestra sus nodos (2 × 2 de partida); un clic en un nodo lo
+  da a la paleta Color (mezcla o muestra), se arrastran para curvar el paso de los colores, doble
+  clic añade una fila y una columna, Supr quita las del nodo (los bordes se quedan), como TraceDraw.
+- Extrusión: caras opacas, en el orden de un sólido visto de frente y sin rendijas (pantalla y PDF);
+  la cara delantera de las de «Adelante» es el propio objeto; nueva opción «Fondo sin relleno».
+- Cuchilla recta o libre (opciones); Borrador (grosor, punta redonda o cuadrada, dureza e
+  intensidad en imágenes; clic borra un punto, doble clic el objeto; entra en los grupos);
+  Silueta (efecto vivo hacia fuera, dentro o al centro, pasos, desplazamiento, esquinas y colores
+  del último paso); Cotas (paralela, horizontal, vertical, angular y segmento; puntos que se
+  ajustan a los objetos y los siguen; unidades, escala, decimales, prefijo y sufijo, texto, puntas,
+  grosor, separación y prolongación). Al mover objetos se ven las distancias a sus vecinos.
+- Modo Code: QR, Data Matrix, PDF417, Aztec, MaxiCode, EAN-13/8, UPC-A/E, ISBN, ITF-14, GS1-128,
+  Code 128/39/93, Codabar, ITF, 2 de 5, Code 11, MSI, POSTNET, PLANET y Pharmacode como objetos
+  vectoriales vivos y editables, con vista previa antes de insertarlos, contenido de QR (web,
+  correo, teléfono, SMS, Wi-Fi, vCard, ubicación), módulos y esquinas con estilo, fondo y margen;
+  comprobados leyéndolos con el lector de códigos de macOS.
+- Modo Math: fórmulas en sintaxis LaTeX compuestas como TeX (fracciones, raíces, índices,
+  sumatorios, integrales, matrices, casos, acentos...), plantillas y símbolos, vista previa al
+  escribir; son objetos vivos que cualquier modo usa.
+- Modo AI: un asistente junto al documento (como Claude en Office): ve la página y la cambia con
+  herramientas (formas, textos, códigos, fórmulas, cambiar, mover, borrar), cada cambio deshacible.
+  Claude (Opus, Sonnet o Haiku 5.5) es el principal; también cualquier modelo compatible con
+  OpenAI, incluso local. La clave va al llavero del sistema y nunca se muestra.
+- Combinar datos como TraceDraw: crear y editar la tabla, importar y guardar CSV, campos de texto,
+  numeración (inicio, paso, dígitos, letras, prefijo y sufijo), número aleatorio (rango, sin
+  repetir, sortear), imagen (en un marco, con encaje y carpeta) y código QR.
+- Lienzo: recortar a los objetos o a la selección. Texto usado como marco de imagen: ⌘-clic elige
+  la imagen. Motivos a lo largo del trazado: las copias se curvan con el trazado y se unen en las
+  esquinas. Ningún elemento de las paletas y diálogos se sale (comprobado también a 1180 × 720).
+- Android: el ratón informa de sus botones (winit 0.30 con un parche en vendor/winit), así el clic
+  derecho abre el menú contextual en lugar de ser un toque.
+- FontCraft: además de ver al momento las fuentes que activa, pegar sus glifos con su fuente y que
+  FontCraft lea los documentos, PressCraft pide al sistema (CoreText) las fuentes que le faltan a
+  un documento, como las apps compatibles con RightFont, y FontCraft las ofrece en su ventana de
+  fuentes que faltan.
+- Al abrir la app solo están encendidos Draw, Form y Pixel; los demás modos los enciende la persona.
 
 ## Plataformas
 

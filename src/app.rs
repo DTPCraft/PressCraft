@@ -42,11 +42,19 @@ pub enum Persona {
     /// Embroidery (Stitch Console, Ink/Stitch, Hatch): any object stitched, simulated and written
     /// for machines. Its new documents are Draw's.
     Stitch,
+    /// Codes: barcodes and 2D codes (QR, Data Matrix, PDF417, Aztec...) as editable vector
+    /// objects, previewed before they're made (TEC-IT, Labeljoy, QR Wizard). Draw's documents.
+    Code,
+    /// Formulas and equations, written LaTeX's way with buttons, as editable vector objects any
+    /// mode can use. Draw's documents.
+    Math,
+    /// An assistant (Claude, or any model) working on the document.
+    Ai,
 }
 
 impl Persona {
     /// In the order the person set: Draw, Form, Pixel, Trace, Board, Chart, Graph, Pack, Stitch.
-    pub const ALL: [Persona; 9] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Table, Persona::Chart, Persona::Graph, Persona::Pack, Persona::Stitch];
+    pub const ALL: [Persona; 12] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Table, Persona::Chart, Persona::Graph, Persona::Pack, Persona::Stitch, Persona::Code, Persona::Math, Persona::Ai];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -60,6 +68,9 @@ impl Persona {
             Persona::Table => "Board",
             Persona::Pack => "Pack",
             Persona::Stitch => "Stitch",
+            Persona::Code => "Code",
+            Persona::Math => "Math",
+            Persona::Ai => "AI",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -74,6 +85,9 @@ impl Persona {
             Persona::Table => "mode-table",
             Persona::Pack => "mode-pack",
             Persona::Stitch => "mode-stitch",
+            Persona::Code => "mode-code",
+            Persona::Math => "mode-math",
+            Persona::Ai => "mode-ai",
         }
     }
     pub fn idx(self) -> usize {
@@ -87,6 +101,9 @@ impl Persona {
             Persona::Table => 6,
             Persona::Pack => 7,
             Persona::Stitch => 8,
+            Persona::Code => 9,
+            Persona::Math => 10,
+            Persona::Ai => 11,
         }
     }
     pub fn description(self) -> &'static str {
@@ -100,6 +117,9 @@ impl Persona {
             Persona::Table => "Tablas que se crean con nombre, filas, columnas, cabecera y estilo: insertar y eliminar filas y columnas, combinar y dividir celdas, altura y ancho óptimos o iguales; cada celda guarda texto, fórmulas, imágenes o gráficos. Referencias: InDesign, Pages, Numbers, Affinity Publisher y CorelDRAW.",
             Persona::Pack => "Embalajes a medida: cajas de solapas, de envío, con tapa, bandejas, almohadas, sobres, bolsas, cajas de cerillas, pirámides, cajas poligonales, cilindros y poliedros, con líneas de corte, hendido, pegado y sangrado, la caja plegada en 3D con su diseño y el troquel en PDF, DXF o SVG. Referencias: templatemaker.nl y Pacdora.",
             Persona::Stitch => "Bordados con cualquier objeto del Lienzo (logotipos, textos con las fuentes instaladas o activas, dibujos e imágenes digitalizadas): relleno, satén y corrido con densidad, ángulo, refuerzo y compensación; vista de hilo real, simulación puntada a puntada y archivos DST, PES, PEC, JEF y EXP. Referencias: Stitch Console, Ink/Stitch, Hatch y Embrilliance.",
+            Persona::Code => "Códigos de barras y bidimensionales (QR, Data Matrix, PDF417, Aztec, EAN, UPC, Code 128 y más) como objetos vectoriales editables, con vista previa antes de crearlos. Referencias: TEC-IT, Labeljoy, ME-QR y QR Wizard.",
+            Persona::Math => "Fórmulas y ecuaciones editables (fracciones, raíces, sumatorios, integrales, matrices, letras griegas...) que cualquier modo puede usar, con botones y vista previa al momento.",
+            Persona::Ai => "Un asistente de inteligencia artificial junto al documento, como Claude en Word, Excel y PowerPoint: ve la página y la cambia por ti (formas, textos, colores, códigos, fórmulas), cada cambio deshacible. Claude es el modelo principal; también cualquier modelo compatible con OpenAI, incluso uno local.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -111,7 +131,7 @@ impl Persona {
     }
     pub fn doc_kind(self) -> DocKind {
         match self {
-            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch => DocKind::Vector,
+            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai => DocKind::Vector,
             Persona::Layout | Persona::Table | Persona::Pack => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
@@ -400,6 +420,8 @@ impl DocTab {
             crate::graph::relayout_doc(&mut self.doc, fonts);
             crate::chart::rebuild_doc(&mut self.doc, fonts);
             crate::pack::rebuild_doc(&mut self.doc, fonts);
+            crate::codes::rebuild_doc(&mut self.doc, fonts);
+            crate::dims::rebuild_doc(&mut self.doc, fonts);
         }
         if self.layout_rev == self.rev {
             return;
@@ -685,7 +707,7 @@ impl Default for Settings {
             right_open: true,
             persona: Persona::Vector,
             undo_levels: 100,
-            modes: Persona::ALL.to_vec(),
+            modes: Persona::DOCS.to_vec(),
             show_start: true,
             dock: vec![],
             tool_options: true,
@@ -720,14 +742,12 @@ impl Settings {
     }
     pub fn load() -> Settings {
         let mut s: Settings = Settings::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        // A mode new to these settings shows in the bar (once: hiding it later sticks).
-        for p in Persona::ALL {
-            if !s.known_modes.contains(&p) {
-                s.known_modes.push(p);
-                if !s.modes.contains(&p) {
-                    s.modes.push(p);
-                }
-            }
+        // PressCraft starts with the first three modes on (Draw, Form, Pixel); the person turns the
+        // others on from the modes bar when they want them.
+        s.known_modes = Persona::ALL.to_vec();
+        s.modes = Persona::DOCS.to_vec();
+        if !s.modes.contains(&s.persona) {
+            s.persona = Persona::Vector;
         }
         s
     }
@@ -785,7 +805,7 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 9],
+    pub tools: [Tool; 12],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
     /// Graph: the chosen node or line of a diagram, and the text typed into it.
@@ -864,6 +884,8 @@ pub struct App {
     pub zero_drag: Option<kurbo::Point>,
     /// The last value dragged in a panel (one undo step per burst).
     pub last_live: Option<(String, std::time::Instant)>,
+    /// The tool options are being drawn (they show no Color palette of their own).
+    pub options_pass: bool,
     /// Duplicación avanzada: the last copies made and the transform of what they were copied
     /// from (what was done to them since is the step the next copy repeats), and the palette's
     /// settings.
@@ -888,6 +910,32 @@ pub struct App {
     pub hide_ui: bool,
     /// The mesh node being edited: object, column, row.
     pub mesh_sel: Option<(u64, usize, usize)>,
+    /// The mesh node just chosen on the Lienzo goes to the Color palette on the next pass.
+    pub mesh_bind: bool,
+    /// Code and Math: the settings of the next code and formula to place, and their colours.
+    pub code_draft: crate::codes::Code,
+    /// Modo AI: the assistant's conversation and settings.
+    pub ai: crate::aimode::AiState,
+    /// The knife's way (freehand or a straight line) and the eraser's nib.
+    pub knife_free: bool,
+    /// Families already asked of the system (FontCraft) in this session, and the document state
+    /// last looked at for missing ones.
+    pub fonts_asked: std::collections::HashSet<String>,
+    pub fonts_checked: (usize, u64),
+    /// Cotas: the next dimension's settings and colour, and the points clicked so far.
+    pub dim_draft: crate::dims::Dimension,
+    pub dim_ink: crate::model::Rgba,
+    pub dim_pts: Vec<(kurbo::Point, crate::dims::Anchor)>,
+    pub dim_page: usize,
+    /// Silueta's settings for the next contour.
+    pub contour_draft: crate::model::Contour,
+    pub eraser_size: f64,
+    pub eraser_square: bool,
+    pub eraser_hardness: f32,
+    pub eraser_strength: f32,
+    pub code_ink: crate::model::Rgba,
+    pub formula_draft: crate::mathobj::Formula,
+    pub formula_ink: crate::model::Rgba,
     /// The extra fill or stroke (Appearance) the Fill and Outline cards edit: an object and its
     /// entry; none edits the object's own fill and stroke.
     pub look_sel: Option<(u64, crate::palettes::LookPick)>,
@@ -949,7 +997,7 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell, Tool::Pack, Tool::Move],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell, Tool::Pack, Tool::Move, Tool::Code, Tool::Formula, Tool::Move],
             trace: crate::traceui::TraceState::default(),
             graph: crate::graphui::GraphState::default(),
             chart: crate::chartui::ChartState::default(),
@@ -1014,6 +1062,7 @@ impl App {
             guide_drag: None,
             zero_drag: None,
             last_live: None,
+            options_pass: false,
             dup_track: None,
             dup: crate::duplicate::DupParams::default(),
             glyph_tex: None,
@@ -1026,6 +1075,24 @@ impl App {
             modes_open: false,
             hide_ui: false,
             mesh_sel: None,
+            mesh_bind: false,
+            code_draft: crate::codes::Code::default(),
+            ai: crate::aimode::AiState::default(),
+            knife_free: false,
+            fonts_asked: std::collections::HashSet::new(),
+            fonts_checked: (usize::MAX, u64::MAX),
+            dim_draft: crate::dims::Dimension::default(),
+            dim_ink: crate::model::Rgba::BLACK,
+            dim_pts: vec![],
+            dim_page: 0,
+            contour_draft: crate::model::Contour::default(),
+            eraser_size: 8.0,
+            eraser_square: false,
+            eraser_hardness: 1.0,
+            eraser_strength: 1.0,
+            code_ink: crate::model::Rgba::BLACK,
+            formula_draft: crate::mathobj::Formula::default(),
+            formula_ink: crate::model::Rgba::BLACK,
             look_sel: None,
             table_cell: None,
             table_cell_end: None,
@@ -1070,6 +1137,9 @@ impl App {
                     "tabla" | "table" | "tablas" | "tables" | "board" => Persona::Table,
                     "pack" | "envase" | "envases" | "caja" | "cajas" => Persona::Pack,
                     "stitch" | "bordado" | "bordados" => Persona::Stitch,
+                    "code" | "codigo" | "código" | "codigos" | "códigos" => Persona::Code,
+                    "math" | "formula" | "fórmula" | "formulas" | "fórmulas" => Persona::Math,
+                    "ai" | "ia" | "asistente" => Persona::Ai,
                     _ => Persona::Layout,
                 };
                 app.open_sample(which);
@@ -1138,6 +1208,32 @@ impl App {
                 self.docs.push(tab);
                 self.active = self.docs.len() - 1;
             }
+            // Code, Math and AI: a blank Draw page, with their tool.
+            Persona::Code | Persona::Math | Persona::Ai => {
+                let doc = crate::sample::new_document(&crate::sample::NewDoc {
+                    title: match which {
+                        Persona::Code => "Códigos".into(),
+                        Persona::Ai => "Con el asistente".into(),
+                        _ => "Fórmulas".into(),
+                    },
+                    kind: DocKind::Vector,
+                    w: 595.0,
+                    h: 842.0,
+                    pages: 1,
+                    facing: false,
+                    margins: 36.0,
+                    columns: 1,
+                    gutter: 12.0,
+                    bleed: 0.0,
+                    dpi: 300.0,
+                    unit: Unit::Mm,
+                    color: ColorMode::Cmyk,
+                    profile: None,
+                    transparent: false,
+                });
+                self.docs.push(DocTab::new(doc, None));
+                self.active = self.docs.len() - 1;
+            }
             Persona::Layout | Persona::Vector => {
                 self.docs.push(crate::app::DocTab::new(crate::sample::sample_document(), None));
                 self.active = self.docs.len() - 1;
@@ -1178,6 +1274,7 @@ impl App {
     pub fn set_tool(&mut self, t: Tool) {
         if self.tool() != t {
             self.finish_pen();
+            self.dim_pts.clear();
             if let Some(tab) = self.tab_mut() {
                 if !matches!(t, Tool::ArtText | Tool::FrameText) {
                     tab.text = None;
@@ -1362,6 +1459,11 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         self.frame_no += 1;
+        // A colour field clicked: the Color palette opens beside the options to edit it.
+        self.mesh_sync(&ctx);
+        if crate::colorui::take_open_request(&ctx) {
+            self.open_palette(crate::studio::P_COLOR);
+        }
         let now = ctx.input(|i| i.time);
         // How the document in front shows its colours (its mode and profile, an HDR view's
         // exposure): the colour chips, the editor and the CMYK conversions follow it.
@@ -1487,6 +1589,24 @@ impl eframe::App for App {
         }
         // PRESSCRAFT_TEST=widths: a path of the page with a variable width of four points, chosen
         // with the Outline tool (its points on the canvas and the width editor).
+        // PRESSCRAFT_TEST=merge: «Combinar datos» open with a field of each kind (a check of its card).
+        if self.frame_no == 20 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("merge") {
+            use crate::datamerge::{FieldKind, FieldSpec};
+            self.merge.open = true;
+            self.merge.fields = vec!["Nombre".into(), "Número".into(), "Sorteo".into(), "Foto".into(), "Enlace".into()];
+            self.merge.specs = vec![
+                FieldSpec::default(),
+                FieldSpec { kind: FieldKind::Number, digits: 3, prefix: "Nº ".into(), ..Default::default() },
+                FieldSpec { kind: FieldKind::Random, min: 1, max: 500, ..Default::default() },
+                FieldSpec { kind: FieldKind::Picture, ..Default::default() },
+                FieldSpec { kind: FieldKind::Qr, ..Default::default() },
+            ];
+            self.merge.rows = vec![
+                vec!["Ana".into(), String::new(), String::new(), "ana.jpg".into(), "https://example.com/a".into()],
+                vec!["Luis".into(), String::new(), String::new(), "luis.jpg".into(), "https://example.com/b".into()],
+                vec!["Marta".into(), String::new(), String::new(), "marta.jpg".into(), "https://example.com/c".into()],
+            ];
+        }
         if self.frame_no == 20 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("widths") {
             self.set_tool(Tool::Outline);
             if let Some(t) = self.tab_mut() {
@@ -1570,6 +1690,24 @@ impl eframe::App for App {
                 self.notify(format!("Fuentes nuevas disponibles: {list}{more}"), now);
             }
             ctx.request_repaint();
+        }
+        // Fonts the document uses that aren't here: asked of the system, where FontCraft (like
+        // RightFont) offers to turn them on; once on, the font watcher brings them in.
+        if self.font_rx.is_none() && self.fonts.ready {
+            if let Some(tab) = self.docs.get(self.active) {
+                let key = (self.active, tab.rev);
+                if key != self.fonts_checked {
+                    self.fonts_checked = key;
+                    let ask: Vec<String> = crate::fontreq::missing(&tab.doc, &self.fonts).into_iter().filter(|f| !self.fonts_asked.contains(f)).collect();
+                    if !ask.is_empty() {
+                        self.fonts_asked.extend(ask.iter().cloned());
+                        crate::fontreq::request(&ask);
+                        let list = ask.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                        let more = if ask.len() > 3 { format!(" y {} más", ask.len() - 3) } else { String::new() };
+                        self.notify(format!("Faltan fuentes: {list}{more}. Se han pedido al gestor de fuentes (FontCraft)."), now);
+                    }
+                }
+            }
         }
         #[cfg(target_os = "macos")]
         self.poll_native_menu(&ctx);
@@ -1789,6 +1927,9 @@ impl App {
                         Persona::Table => "Tablas con fórmulas e imágenes",
                         Persona::Pack => "Cajas y troqueles, en 3D",
                         Persona::Stitch => "Bordados para bordadora",
+                        Persona::Code => "Códigos de barras y QR",
+                        Persona::Math => "Fórmulas y ecuaciones",
+                        Persona::Ai => "Asistente con IA",
                     };
                     ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
                     if resp.on_hover_text(persona.description()).clicked() {

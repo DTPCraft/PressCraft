@@ -1374,8 +1374,28 @@ impl<'a> Em<'a> {
         let local = if n.vfx.warps() { n.vfx.warp_path(&raw, lb) } else { raw };
         let bbox = if n.vfx.warps() { n.vfx.warped_box(lb) } else { lb };
         let a = m * s.xf.a();
+        let contour_steps = n.vfx.contour.as_ref().map(|c| crate::contour::page_steps(&local, s, c, a));
+        let contour_out = n.vfx.contour.as_ref().is_some_and(|c| c.dir == 0);
+        let contour_w = s.stroke.width.max(0.1) * avg_scale(a);
+        if contour_out {
+            for (p, f, o) in contour_steps.iter().flatten() {
+                if let Some(f) = f {
+                    self.solid(out, p, *f, Rule::EvenOdd);
+                }
+                if let Some(o) = o {
+                    self.plain_line(out, p, *o, contour_w, Cap::Butt, Join::Round, &[], Affine::IDENTITY);
+                }
+            }
+        }
         if let Some(e) = n.vfx.extrude.as_ref().filter(|e| !e.front) {
-            self.extrusion(out, &local, Some(&s.stroke), e, a);
+            self.extrusion(out, &local, Some(&s.stroke), s.fill.main_color(), crate::vfx::paint_opaque(&s.fill) && n.fill_opacity >= 0.999, e, a);
+        }
+        if let Geom::Code(c) = &s.geom {
+            if c.bg.a > 0.0 {
+                let mut r = kurbo::Shape::to_path(&lb, 0.1);
+                r.apply_affine(a);
+                self.solid(out, &r, c.bg, Rule::NonZero);
+            }
         }
         match &s.geom {
             Geom::Table(t) => {
@@ -1442,79 +1462,62 @@ impl<'a> Em<'a> {
             self.blend = b0;
         }
         self.appearance(out, &n.appearance, &local, bbox, a);
-        // An extrusion in front of the object covers it.
+        // A contour's inside steps, over the object.
+        if !contour_out {
+            for (p, f, o) in contour_steps.iter().flatten() {
+                if let Some(f) = f {
+                    self.solid(out, p, *f, Rule::EvenOdd);
+                }
+                if let Some(o) = o {
+                    self.plain_line(out, p, *o, contour_w, Cap::Butt, Join::Round, &[], Affine::IDENTITY);
+                }
+            }
+        }
+        // An extrusion in front of the object covers it; its near face is the object itself.
         if let Some(e) = n.vfx.extrude.as_ref().filter(|e| e.front) {
-            self.extrusion(out, &local, Some(&s.stroke), e, a);
+            self.extrusion(out, &local, Some(&s.stroke), s.fill.main_color(), crate::vfx::paint_opaque(&s.fill) && n.fill_opacity >= 0.999, e, a);
+            if let Some(f) = crate::vfx::extrusion_far(&local, Some(&s.stroke), e, (0.1 / avg_scale(a)).max(0.01)) {
+                self.fill(out, &local, &s.fill, bbox, a * f, Rule::EvenOdd);
+                if s.stroke.visible() {
+                    self.stroke(out, &local, &s.stroke, bbox, a * f, is_closed(&local));
+                }
+            }
         }
     }
 
-    /// An extrusion's back face and sides (vfx.rs's `draw_extrusion`), shaded by a light from the
-    /// upper left, the farthest first.
-    fn extrusion(&mut self, out: &mut Ops, local: &BezPath, stroke: Option<&StrokeStyle>, e: &Extrude, a: Affine) {
-        if e.depth.abs() < 1e-6 {
-            return;
-        }
-        let (s, c) = e.angle.to_radians().sin_cos();
-        let d = Vec2::new(c * e.depth, s * e.depth);
-        let polys: Vec<Vec<Point>> = crate::vfx::extrusion_profile(local, stroke, (0.1 / avg_scale(a)).max(0.01)).into_iter().filter(|p| p.len() >= 2).collect();
-        if polys.is_empty() {
-            return;
-        }
-        let shade = |c: Rgba, k: f32| Rgba { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a };
-        let bb = polys.iter().flatten().fold(None::<Rect>, |r, p| Some(r.map(|r| r.union_pt(*p)).unwrap_or(Rect::from_points(*p, *p)))).unwrap_or_default();
-        let centre = bb.center();
-        let kb = (e.base / 100.0).clamp(0.0, 4.0);
-        let far = |p: Point| centre + (p - centre) * kb + d;
-        let mut back = BezPath::new();
-        for poly in &polys {
-            for (i, p) in poly.iter().enumerate() {
-                if i == 0 {
-                    back.move_to(far(*p));
-                } else {
-                    back.line_to(far(*p));
-                }
-            }
-            back.close_path();
-        }
-        back.apply_affine(a);
-        if !e.front {
-            self.solid(out, &back, shade(e.color, 1.0 - e.shade * 0.6), Rule::EvenOdd);
-        }
-        let light = Vec2::new(-0.6, -0.8);
-        let mut quads: Vec<(f64, [Point; 4], f32)> = vec![];
-        for poly in &polys {
-            let area: f64 = poly.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>() + {
-                let (l, f) = (poly[poly.len() - 1], poly[0]);
-                l.x * f.y - f.x * l.y
-            };
-            let sign = if area >= 0.0 { 1.0 } else { -1.0 };
-            let n = poly.len();
-            for i in 0..n {
-                let (p, q) = (poly[i], poly[(i + 1) % n]);
-                if p.distance(q) < 1e-9 {
-                    continue;
-                }
-                let edge = (q - p).normalize();
-                let normal = Vec2::new(edge.y, -edge.x) * sign;
-                let lit = (0.5 + 0.5 * normal.dot(light)) as f32;
-                let k = 1.0 - e.shade * (1.0 - lit);
-                let key = p.midpoint(q).to_vec2().dot(d);
-                quads.push((if e.front { -key } else { key }, [p, q, far(q), far(p)], k));
-            }
-        }
-        quads.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-        for (_, q, k) in quads {
-            let mut b = BezPath::new();
-            b.move_to(q[0]);
-            b.line_to(q[1]);
-            b.line_to(q[2]);
-            b.line_to(q[3]);
-            b.close_path();
+    /// An extrusion's faces as the screen draws them (vfx.rs's `extrusion_faces`): each side
+    /// sealed with a hairline of its own colour so no seam shows between faces, the shaded ones
+    /// as gradients.
+    fn extrusion(&mut self, out: &mut Ops, local: &BezPath, stroke: Option<&StrokeStyle>, fill: Option<Rgba>, opaque: bool, e: &Extrude, a: Affine) {
+        let faces = crate::vfx::extrusion_faces(local, stroke, fill, opaque, e, (0.1 / avg_scale(a)).max(0.01));
+        for f in faces {
+            let mut b = f.path.clone();
             b.apply_affine(a);
-            self.sealed(out, &b, shade(e.color, k));
-        }
-        if e.front {
-            self.solid(out, &back, e.color, Rule::EvenOdd);
+            if f.cap {
+                self.solid(out, &b, f.color, Rule::EvenOdd);
+                continue;
+            }
+            let Some((p0, p1, c1)) = f.shaded else {
+                self.sealed(out, &b, f.color);
+                continue;
+            };
+            // Shaded from the object's end to the far one: the same gradient fills and seals it.
+            let Some(bx) = bbox_of(&f.path) else { continue };
+            let (w, h) = (bx.width().max(1e-9), bx.height().max(1e-9));
+            let uv = |q: Point| [(q.x - bx.x0) / w, (q.y - bx.y0) / h];
+            let g = Gradient { stops: vec![(0.0, f.color), (1.0, c1)], start: uv(p0), end: uv(p1), ..Gradient::linear(f.color, c1) };
+            let area = a.transform_rect_bbox(bx);
+            let (Some((fill_pick, fill_gs)), Some((stroke_pick, stroke_gs))) = (self.gradient(&g, false, bx, a, area, false), self.gradient(&g, false, bx, a, area, true)) else {
+                self.sealed(out, &b, f.color.lerp(c1, 0.5));
+                continue;
+            };
+            out.op("q ");
+            for gs in [fill_gs, stroke_gs].into_iter().flatten() {
+                out.op(&format!("/{gs} gs "));
+            }
+            out.op(&format!("{fill_pick} {stroke_pick} 0.25 w 1 j\n"));
+            out.path(&b, 0.25);
+            out.op("B\nQ\n");
         }
     }
 

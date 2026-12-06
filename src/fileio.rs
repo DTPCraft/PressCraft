@@ -557,6 +557,12 @@ pub fn pick_folder() -> Option<PathBuf> {
     rfd::FileDialog::new().set_title("Empaquetar en…").pick_folder()
 }
 
+/// A folder chosen in the system's window, with its title (the pictures of «Combinar datos»).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_dir(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn clipboard_image() -> Option<tiny_skia::Pixmap> {
     let mut cb = arboard::Clipboard::new().ok()?;
@@ -597,6 +603,9 @@ mod mobile {
         Some(documents().join(format!("{name}.{ext}")))
     }
     pub fn pick_folder() -> Option<PathBuf> {
+        Some(documents())
+    }
+    pub fn pick_dir(_title: &str) -> Option<PathBuf> {
         Some(documents())
     }
     pub fn clipboard_image() -> Option<tiny_skia::Pixmap> {

@@ -577,7 +577,7 @@ impl App {
             }
         }
         if pick_folder {
-            if let Some(p) = rfd::FileDialog::new().set_title("Carpeta de imágenes").pick_folder() {
+            if let Some(p) = crate::fileio::pick_dir("Carpeta de imágenes") {
                 self.merge.folder = Some(p);
             }
         }

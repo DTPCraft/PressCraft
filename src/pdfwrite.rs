@@ -2172,7 +2172,7 @@ pub(crate) fn vector_pdf(tab: &DocTab, fonts: &FontDb, pages: &[usize], data: Op
         let (page_id, ocgs) = write_page(&mut w, tab, fonts, i, pages_id);
         kids.push(page_id);
         let name = doc.pages[i].name.trim();
-        let label = if name.is_empty() || name.parse::<f64>().is_ok() { format!("Página {}", doc.page_number(i)) } else { name.to_string() };
+        let label = if name.is_empty() || name.parse::<f64>().is_ok() { format!("Lienzo {}", doc.page_number(i)) } else { name.to_string() };
         layers.push((label, ocgs));
     }
     // A PDF needs a page: an empty one when there's nothing to write.

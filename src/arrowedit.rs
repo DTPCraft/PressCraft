@@ -8,6 +8,7 @@ use crate::app::App;
 use crate::model::*;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use kurbo::{Affine, BezPath, Point};
+use crate::theme::Tip;
 
 /// The editor's state (a dialog).
 #[derive(Clone, Debug)]
@@ -249,6 +250,7 @@ impl App {
                 ui.add_space(((col_h - 230.0) / 2.0).max(0.0));
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(300.0, 230.0), Sense::click_and_drag());
                 self.arrow_canvas(ui, r, &resp, ed);
+                resp.tip("Arrastra los nodos (cuadrados) y sus manejadores (círculos); la punta de la línea es el punto naranja.");
             });
             ui.add_space(10.0);
             ui.vertical(|ui| {
@@ -294,7 +296,7 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let sub_len = ed.sel.and_then(|(s, _)| ed.marker.path.subs.get(s)).map(|s| s.nodes.len()).unwrap_or(0);
-            if ui.add_enabled(ed.sel.is_some(), egui::Button::new("Añadir nodo")).on_hover_text("Un nodo nuevo entre el elegido y el siguiente").clicked() {
+            if ui.add_enabled(ed.sel.is_some(), egui::Button::new("Añadir nodo")).tip("Un nodo nuevo entre el elegido y el siguiente").clicked() {
                 if let Some((s, i)) = ed.sel {
                     if let Some(sub) = ed.marker.path.subs.get_mut(s) {
                         let n = sub.nodes.len();
@@ -314,7 +316,7 @@ impl App {
                     ed.sel = None;
                 }
             }
-            if ui.add_enabled(ed.sel.is_some(), egui::Button::new("Esquina / curva")).on_hover_text("El nodo elegido pasa de esquina a curva suave y al revés").clicked() {
+            if ui.add_enabled(ed.sel.is_some(), egui::Button::new("Esquina / curva")).tip("El nodo elegido pasa de esquina a curva suave y al revés").clicked() {
                 if let Some((s, i)) = ed.sel {
                     if let Some(sub) = ed.marker.path.subs.get_mut(s) {
                         let n = sub.nodes.len();
@@ -335,7 +337,7 @@ impl App {
                     }
                 }
             }
-            if ui.button("Restablecer").on_hover_text("Tamaño, posición, giro y forma como al empezar").clicked() {
+            if ui.button("Restablecer").tip("Tamaño, posición, giro y forma como al empezar").clicked() {
                 ed.marker.size = 1.0;
                 ed.marker.stretch = 1.0;
                 ed.marker.thick = 1.0;
@@ -350,12 +352,11 @@ impl App {
                 }
             }
         });
-        ui.label(RichText::new("Arrastra los nodos (cuadrados) y sus manejadores (círculos) en la vista; la punta de la línea es el punto naranja.").size(11.0).color(pal.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label("Nombre");
             ui.add(egui::TextEdit::singleline(&mut ed.name).desired_width(150.0));
-            if ui.button("Guardar en el documento").on_hover_text("La flecha queda en las listas de puntas de este documento").clicked() {
+            if ui.button("Guardar en el documento").tip("La flecha queda en las listas de puntas de este documento").clicked() {
                 let mut m = ed.marker.clone();
                 m.name = if ed.name.trim().is_empty() { "Mi flecha".into() } else { ed.name.trim().to_string() };
                 ed.marker.name = m.name.clone();

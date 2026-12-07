@@ -7,6 +7,7 @@
 use crate::model::{width_at, WidthPoint};
 use crate::theme::Pal;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 /// The widest a point can make the line (times its width).
 pub const MAX_W: f64 = 3.0;
@@ -126,7 +127,7 @@ pub fn width_editor(ui: &mut egui::Ui, pal: &Pal, id: egui::Id, pts: &mut Vec<Wi
     }
     if let Some(pos) = resp.hover_pos() {
         let tip = if near(pts, pos).is_some() { "Arrástralo: a lo largo lo mueve por la línea; arriba o abajo cambia el grosor. Doble clic lo quita." } else { "Clic para añadir un punto de grosor aquí" };
-        resp.on_hover_text(tip);
+        resp.tip(tip);
     }
     changed
 }

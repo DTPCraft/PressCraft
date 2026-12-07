@@ -5,6 +5,7 @@ use crate::dialogs::{adj_editor, filter_editor, Dialog};
 use crate::dialogs_ui::{primary, secondary};
 use crate::model::*;
 use eframe::egui::{self, RichText, Vec2};
+use crate::theme::Tip;
 
 impl App {
     /// The other windows; true when the window should close.
@@ -64,7 +65,7 @@ impl App {
                         let shown = s.visible_modes();
                         for p in Persona::ALL {
                             let mut on = shown.contains(&p);
-                            if ui.checkbox(&mut on, p.name()).on_hover_text(p.description()).changed() {
+                            if ui.checkbox(&mut on, p.name()).tip(p.description()).changed() {
                                 if on {
                                     s.modes.push(p);
                                 } else if shown.len() > 1 {
@@ -89,14 +90,14 @@ impl App {
                 close = escape;
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (h, t) in [
-                        ("Modos", "Arriba, en la barra del título, eliges el modo, siempre en este orden: Draw (ilustración: pluma, formas, operaciones booleanas, rellenos y efectos), Form (publicaciones: páginas, marcos de texto, tablas, páginas maestras y estilos) y Pixel (fotografía: capas de píxeles, pinceles, selecciones, ajustes y filtros). Todos trabajan sobre el mismo documento. Los tres puntos a su izquierda abren Modos, donde muestras u ocultas cada uno y ves los que vienen: Trace, Graph y Chart. ⌃1, ⌃2 y ⌃3 cambian de modo."),
-                        ("Ventana de inicio", "Al abrir PressCraft (y con Archivo › Nuevo) eliges el modo y, de cada tipo de documento, el formato: impresión, libros, revistas, pantalla, redes sociales, dispositivos, fotografía… A la derecha ajustas tamaño, orientación, resolución, color, páginas, márgenes y columnas. También abre los documentos recientes y las muestras."),
-                        ("Herramientas y opciones", "Como en Pixelmator Pro: a la derecha está la barra Herramientas, con los iconos de las herramientas por secciones (selección; marcos, texto y tablas; formas y líneas; relleno y contorno; efectos; página; vista) y, debajo, las opciones de la que usas y de lo que tienes elegido. Un icono con un triángulo en la esquina tiene más herramientas: mantenlo pulsado o haz clic derecho. A la izquierda están las Capas (y las Páginas en Form). Los iconos del pie de Herramientas abren más paneles al pasar el puntero; el alfiler los deja fijos."),
+                        ("Modos", "Arriba, en la barra del título, eliges el modo, siempre en este orden: Draw (ilustración: pluma, formas, operaciones booleanas, rellenos y efectos), Form (publicaciones: Lienzos, marcos de texto, tablas, Lienzos maestros y estilos) y Pixel (fotografía: capas de píxeles, pinceles, selecciones, ajustes y filtros). Todos trabajan sobre el mismo documento. Los tres puntos a su izquierda abren Modos, donde muestras u ocultas cada uno y ves los que vienen: Trace, Graph y Chart. ⌃1, ⌃2 y ⌃3 cambian de modo."),
+                        ("Ventana de inicio", "Al abrir PressCraft (y con Archivo › Nuevo) eliges el modo y, de cada tipo de documento, el formato: impresión, libros, revistas, pantalla, redes sociales, dispositivos, fotografía… A la derecha ajustas tamaño, orientación, resolución, color, Lienzos, márgenes y columnas. También abre los documentos recientes y las muestras."),
+                        ("Herramientas y opciones", "A la izquierda está la barra Herramientas, con los iconos de las herramientas por secciones (selección; marcos, texto y tablas; formas y líneas; relleno y contorno; efectos; Lienzo; vista) y, debajo, las opciones de la que usas y de lo que tienes elegido. Un icono con un triángulo en la esquina tiene más herramientas: mantenlo pulsado o haz clic derecho. A la derecha están las Capas (y los Lienzos en Form). Los iconos del pie de Herramientas abren más paneles al pasar el puntero; el alfiler los deja fijos."),
                         ("Vistas", "En la barra de arriba, los botones de vista: Vector dibuja a la resolución de la pantalla y Píxeles muestra los píxeles que tendrá la imagen exportada (⌥⌘Y; con ⌥⇧⌘Y, el doble para pantallas Retina). Ver › Modo de vista › Contorno (⌘Y) muestra solo los trazados."),
                         ("Barras laterales", "Los botones de los extremos de la barra de arriba muestran u ocultan Capas y Herramientas; la tecla Tab oculta las dos para dejar todo el Lienzo."),
                         ("Texto", "Con Marco de texto arrastra un marco y escribe. Para encadenar marcos, selecciona uno y haz clic en su puerto de salida (abajo a la derecha); luego haz clic en otro marco o en un espacio vacío. Un + rojo indica texto que no cabe."),
                         ("Imágenes", "Archivo › Colocar… pone una imagen o un SVG; si hay un marco seleccionado, lo llena. Objeto › Encaje ajusta la imagen al marco."),
-                        ("Guardar y exportar", "PressCraft guarda en PDF: cualquier visor muestra sus páginas y el mismo archivo lleva dentro el documento editable, así que al abrirlo en PressCraft sigues trabajando con capas, textos y estilos. Si otra app vuelve a guardar ese PDF (Vista Previa, por ejemplo), puede quitarle esos datos: anota sobre una copia. Exporta además a PDF, PNG, JPEG y SVG, y Archivo › Empaquetar reúne el documento, sus imágenes y la lista de fuentes en una carpeta."),
+                        ("Guardar y exportar", "PressCraft guarda en PDF: cualquier visor muestra sus Lienzos y el mismo archivo lleva dentro el documento editable, así que al abrirlo en PressCraft sigues trabajando con capas, textos y estilos. Si otra app vuelve a guardar ese PDF, puede quitarle esos datos: anota sobre una copia. Exporta además a PDF, PNG, JPEG y SVG, y Archivo › Empaquetar reúne el documento, sus imágenes y la lista de fuentes en una carpeta."),
                     ] {
                         ui.label(RichText::new(h).font(crate::theme::semibold(13.5)));
                         ui.label(crate::keys::os(t));
@@ -249,7 +250,7 @@ impl App {
             Dialog::InsertPages { count } => {
                 close = escape;
                 ui.horizontal(|ui| {
-                    ui.label("Páginas");
+                    ui.label("Lienzos");
                     crate::theme::num_field!(ui, count, 1..=500, ui.add(egui::DragValue::new(count).range(1..=500)));
                     ui.label("después de la actual");
                 });
@@ -269,7 +270,7 @@ impl App {
                 close = escape;
                 let n = self.tab().map(|t| t.pages().len()).unwrap_or(1);
                 ui.horizontal(|ui| {
-                    ui.label("Página");
+                    ui.label("Lienzo");
                     crate::theme::num_field!(ui, page, 1..=n, ui.add(egui::DragValue::new(page).range(1..=n)));
                     ui.label(format!("de {n}"));
                 });

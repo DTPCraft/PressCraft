@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::sample::NewDoc;
 use crate::theme::Pal;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 pub struct Preset {
     pub name: &'static str,
@@ -188,7 +189,7 @@ impl App {
             crate::theme::capsule_track(&p, sw, &pal);
             for (i, m) in modes.iter().enumerate() {
                 let r = Rect::from_min_size(egui::pos2(sw.left() + seg * i as f32, sw.top()), Vec2::new(seg, sw.height())).shrink(2.0);
-                let resp = ui.interact(r, ui.id().with(("start-mode", i)), Sense::click()).on_hover_text(m.description());
+                let resp = ui.interact(r, ui.id().with(("start-mode", i)), Sense::click()).tip(m.description());
                 let on = mode == *m;
                 if on {
                     crate::theme::capsule_knob(&p, r, &pal, true);
@@ -226,7 +227,7 @@ impl App {
             }
             let foot = Rect::from_min_max(egui::pos2(side.left() + 10.0, side.bottom() - 74.0), egui::pos2(side.right() - 10.0, side.bottom() - 10.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Abrir…")).min_size(Vec2::new(foot.width(), 26.0))).on_hover_text(crate::keys::os("Abre un PDF de PressCraft, una imagen o un SVG (⌘O)")).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Abrir…")).min_size(Vec2::new(foot.width(), 26.0))).tip(crate::keys::os("Abre un PDF de PressCraft, una imagen o un SVG (⌘O)")).clicked() {
                     open_dialog = true;
                 }
                 ui.add_space(6.0);
@@ -270,13 +271,12 @@ impl App {
                 2 => {
                     let area = main.shrink2(Vec2::new(22.0, 18.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                        ui.label(RichText::new("Muestras").font(crate::theme::semibold(14.0)).color(pal.ink));
-                        ui.label(RichText::new("Documentos hechos con PressCraft para explorar cada estudio.").color(pal.muted));
+                        ui.label(RichText::new("Muestras").font(crate::theme::semibold(14.0)).color(pal.ink)).tip("Documentos hechos con PressCraft para explorar cada modo");
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
                             for (which, title, sub) in [
                                 (Persona::Vector, "Logotipo", "Formas, curvas y un grupo vectorial"),
-                                (Persona::Layout, "Revista", "Dos páginas con maestra, estilos y texto enlazado"),
+                                (Persona::Layout, "Revista", "Dos Lienzos con maestra, estilos y texto enlazado"),
                                 (Persona::Pixel, "Atardecer", "Una foto pintada con pinceles y filtros"),
                             ] {
                                 if !modes.contains(&which) {
@@ -457,11 +457,11 @@ impl App {
             ui.end_row();
             match mode {
                 Persona::Layout | Persona::Table | Persona::Pack => {
-                    ui.label("Páginas");
+                    ui.label("Lienzos");
                     crate::theme::num_field!(ui, &mut st.pages, 1..=999, ui.add(egui::DragValue::new(&mut st.pages).range(1..=999)));
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut st.facing, "Páginas enfrentadas");
+                    ui.checkbox(&mut st.facing, "Lienzos enfrentados");
                     ui.end_row();
                     ui.label("Márgenes");
                     crate::dialogs_ui::unit_field(ui, &mut st.margins, st.unit, st.dpi);
@@ -508,7 +508,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Crear").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(96.0, 26.0))).on_hover_text("Crea el documento (doble clic en un formato también)").clicked() {
+                if ui.add(egui::Button::new(RichText::new("Crear").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(96.0, 26.0))).tip("Crea el documento (doble clic en un formato también)").clicked() {
                     create = true;
                 }
                 if ui.add(egui::Button::new("Cancelar").min_size(Vec2::new(86.0, 26.0))).clicked() {

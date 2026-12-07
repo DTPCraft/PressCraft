@@ -8,6 +8,7 @@
 use crate::app::{App, Persona};
 use crate::studio::*;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 /// The gap left everywhere between the window's edges, the top bar, the tools bar and the cards
 /// (Pixelmator Pro's): the canvas shows through it, so the cards seem to float on it, and the
@@ -87,7 +88,7 @@ impl App {
         {
             let r = Rect::from_min_size(full.min + Vec2::new(10.0, 8.0), Vec2::new(full.width() - 20.0, 24.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Páginas")], r.width());
+            crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Lienzos")], r.width());
             self.left_tab = tab;
         }
         let body = Rect::from_min_max(full.min + Vec2::new(8.0, 40.0), full.max - Vec2::new(8.0, 8.0));
@@ -143,7 +144,7 @@ impl App {
                         // The chevron at the far right folds it; the pin just before it.
                         crate::theme::chevron(ui.painter(), egui::pos2(r.right() - 6.0, r.center().y), 8.0, if open { crate::theme::Dir::Down } else { crate::theme::Dir::Right }, if row.hovered() { pal.ink } else { pal.muted });
                         let pin = Rect::from_center_size(egui::pos2(r.right() - 28.0, r.center().y), Vec2::splat(18.0));
-                        let pr = ui.interact(pin, ui.id().with(("unpin", *id)), Sense::click()).on_hover_text("Quitar de la barra lateral");
+                        let pr = ui.interact(pin, ui.id().with(("unpin", *id)), Sense::click()).tip("Quitar de la barra lateral");
                         crate::icons::paint(ui, "pin-off", pin.shrink(3.0), if pr.hovered() { pal.ink } else { pal.accent });
                         if pr.clicked() {
                             self.toggle_dock(*id);
@@ -157,6 +158,9 @@ impl App {
                         if open {
                             ui.add_space(5.0);
                             self.panel(ui, *id);
+                        }
+                        if let Some(t) = crate::theme::notes_of(ui, crate::studio::palette_notes_id(*id)) {
+                            row.tip(t);
                         }
                     });
                 }
@@ -181,7 +185,7 @@ impl App {
             if pinned {
                 ui.painter().circle_filled(egui::pos2(r.center().x, r.bottom() - 1.0), 2.0, pal.accent);
             }
-            let resp = resp.on_hover_text(if pinned { format!("{name} (en la barra lateral)") } else { format!("{name}: clic o pausa el puntero para abrirla; el alfiler la deja en la barra lateral") });
+            let resp = resp.tip(if pinned { format!("{name} (en la barra lateral)") } else { format!("{name}: clic o pausa el puntero para abrirla; el alfiler la deja en la barra lateral") });
             if resp.hovered() {
                 hovered = Some(*id);
             }
@@ -244,7 +248,7 @@ impl App {
             crate::icons::paint(ui, icon, Rect::from_center_size(egui::pos2(card.left() + 18.0, card.top() + 17.0), Vec2::splat(14.0)), pal.muted);
             ui.painter().text(egui::pos2(card.left() + 32.0, card.top() + 17.0), Align2::LEFT_CENTER, name, crate::theme::semibold(12.5), pal.ink);
             let pr = Rect::from_center_size(egui::pos2(card.right() - 18.0, card.top() + 17.0), Vec2::splat(22.0));
-            let presp = ui.interact(pr, ui.id().with(("pin", id)), Sense::click()).on_hover_text("Dejarla en la barra lateral");
+            let presp = ui.interact(pr, ui.id().with(("pin", id)), Sense::click()).tip("Dejarla en la barra lateral");
             if presp.hovered() {
                 ui.painter().rect_filled(pr, CornerRadius::same(5), pal.hover);
             }
@@ -252,16 +256,22 @@ impl App {
             pin = presp.clicked();
             // Pixelmator's close button: a small circle with ×, left of the pin.
             let xr = Rect::from_center_size(egui::pos2(card.right() - 44.0, card.top() + 17.0), Vec2::splat(20.0));
-            let xresp = ui.interact(xr, ui.id().with(("spring-close", id)), Sense::click()).on_hover_text("Cerrar");
+            let xresp = ui.interact(xr, ui.id().with(("spring-close", id)), Sense::click()).tip("Cerrar");
             ui.painter().circle_filled(xr.center(), 8.0, if xresp.hovered() { pal.hover } else { if pal.dark { Color32::from_white_alpha(18) } else { Color32::from_black_alpha(14) } });
             crate::icons::paint(ui, "x", Rect::from_center_size(xr.center(), Vec2::splat(10.0)), if xresp.hovered() { pal.ink } else { pal.muted });
             close = xresp.clicked();
             let body = Rect::from_min_max(egui::pos2(card.left() + 10.0, card.top() + 34.0), egui::pos2(card.right() - 10.0, card.bottom() - 8.0));
+            // The title shows what the palette describes outside its sections.
+            let title = Rect::from_min_max(egui::pos2(card.left() + 8.0, card.top() + 6.0), egui::pos2(card.right() - 58.0, card.top() + 28.0));
+            let title = ui.interact(title, ui.id().with(("spring-title", id)), Sense::hover());
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 let out = egui::ScrollArea::vertical().id_salt(("spring", id)).auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                     self.panel(ui, id);
                 });
+                if let Some(t) = crate::theme::notes_of(ui, crate::studio::palette_notes_id(id)) {
+                    title.tip(t);
+                }
                 let h = out.content_size.y;
                 if (h - content_h).abs() > 1.0 {
                     ui.data_mut(|d| d.insert_temp(fit_key, h));

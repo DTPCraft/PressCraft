@@ -9,6 +9,7 @@ use crate::model::*;
 use crate::studio::small_label;
 use crate::theme::{fold_section, icon_button};
 use eframe::egui::{self, RichText, Vec2};
+use crate::theme::Tip;
 
 /// Languages for hyphenation and the fonts' local forms: (ISO code, name).
 pub const LANGS: [(&str, &str); 9] = [("es", "Español"), ("en", "English"), ("pt", "Português"), ("fr", "Français"), ("de", "Deutsch"), ("it", "Italiano"), ("ca", "Català"), ("gl", "Galego"), ("nl", "Nederlands")];
@@ -88,13 +89,13 @@ impl App {
                 Kerning::None => "Ninguno",
                 _ => "Métrico",
             }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut v.kerning, Kerning::Metrics, "Métrico").on_hover_text("Los pares de la fuente");
+                ui.selectable_value(&mut v.kerning, Kerning::Metrics, "Métrico").tip("Los pares de la fuente");
                 ui.selectable_value(&mut v.kerning, Kerning::None, "Ninguno");
             });
-            crate::theme::num_field!(ui, &mut v.kern, -500.0..=1000.0, ui.add(egui::DragValue::new(&mut v.kern).range(-500.0..=1000.0).speed(1.0).max_decimals(0))).on_hover_text("Interletraje manual tras la letra (milésimas de eme): con el cursor entre dos letras, solo ese par");
+            crate::theme::num_field!(ui, &mut v.kern, -500.0..=1000.0, ui.add(egui::DragValue::new(&mut v.kern).range(-500.0..=1000.0).speed(1.0).max_decimals(0))).tip("Interletraje manual tras la letra (milésimas de eme): con el cursor entre dos letras, solo ese par");
         });
         row(ui, "Espaciado", |ui| {
-            crate::theme::num_field!(ui, &mut v.tracking, -500.0..=2000.0, ui.add(egui::DragValue::new(&mut v.tracking).range(-500.0..=2000.0).speed(1.0).max_decimals(0))).on_hover_text("Milésimas de eme entre todas las letras");
+            crate::theme::num_field!(ui, &mut v.tracking, -500.0..=2000.0, ui.add(egui::DragValue::new(&mut v.tracking).range(-500.0..=2000.0).speed(1.0).max_decimals(0))).tip("Milésimas de eme entre todas las letras");
         });
         row(ui, "Escala H / V", |ui| {
             crate::theme::num_field!(ui, &mut v.hscale, 1.0..=1000.0, ui.add(egui::DragValue::new(&mut v.hscale).range(1.0..=1000.0).speed(0.5).max_decimals(1).suffix("%")));
@@ -104,7 +105,7 @@ impl App {
             num(ui, &mut v.baseline, -200.0..=200.0, " pt");
         });
         row(ui, "Inclinación", |ui| {
-            crate::theme::num_field!(ui, &mut v.skew, -60.0..=60.0, ui.add(egui::DragValue::new(&mut v.skew).range(-60.0..=60.0).speed(0.2).max_decimals(1).suffix("°"))).on_hover_text("Cursiva falsa: inclina las letras");
+            crate::theme::num_field!(ui, &mut v.skew, -60.0..=60.0, ui.add(egui::DragValue::new(&mut v.skew).range(-60.0..=60.0).speed(0.2).max_decimals(1).suffix("°"))).tip("Cursiva falsa: inclina las letras");
         });
         row(ui, "Color", |ui| {
             crate::colorui::edit(ui, &mut v.color);
@@ -126,7 +127,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut v.underline, "Subrayado");
             ui.checkbox(&mut v.strike, "Tachado");
-            ui.checkbox(&mut v.nobreak, "No separar").on_hover_text("Nunca se parte al final de una línea");
+            ui.checkbox(&mut v.nobreak, "No separar").tip("Nunca se parte al final de una línea");
         });
         // OpenType (Affinity's Typography, InDesign's OpenType menu): what the font offers is
         // listed with its stylistic sets.
@@ -135,7 +136,7 @@ impl App {
             let has = |t: &[u8; 4]| font.as_ref().map(|f| f.has_feature(t)).unwrap_or(true);
             let tick = |ui: &mut egui::Ui, on: &mut bool, label: &str, tag: &[u8; 4]| {
                 let offered = has(tag);
-                ui.add_enabled_ui(offered || *on, |ui| ui.checkbox(on, label)).response.on_hover_text(if offered { "La fuente lo ofrece" } else { "Esta fuente no lo tiene" });
+                ui.add_enabled_ui(offered || *on, |ui| ui.checkbox(on, label)).response.tip(if offered { "La fuente lo ofrece" } else { "Esta fuente no lo tiene" });
             };
             tick(ui, &mut v.ot.liga, "Ligaduras estándar", b"liga");
             tick(ui, &mut v.ot.dlig, "Ligaduras discrecionales", b"dlig");
@@ -186,7 +187,7 @@ impl App {
     pub(crate) fn panel_paragraph(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let Some((pf, _)) = self.current_para() else {
-            small_label(ui, &pal, "Haz clic en un texto o selecciona un marco de texto.");
+            crate::theme::empty_state(ui, &pal, "Sin texto elegido", "Haz clic en un texto o selecciona un marco de texto.");
             return;
         };
         let mut v = pf.clone();
@@ -201,7 +202,7 @@ impl App {
             }
             ui.separator();
             for (label, a, tip) in [("⇥", Align::ToSpine, "Hacia el lomo"), ("⇤", Align::AwayFromSpine, "Lejos del lomo")] {
-                if ui.selectable_label(v.align == a, label).on_hover_text(tip).clicked() {
+                if ui.selectable_label(v.align == a, label).tip(tip).clicked() {
                     v.align = a;
                 }
             }
@@ -221,7 +222,7 @@ impl App {
             num(ui, &mut v.first_indent, -200.0..=500.0, " pt");
         });
         row(ui, "Última línea", |ui| {
-            num(ui, &mut v.last_indent, 0.0..=500.0, " pt").on_hover_text("Sangría derecha de la última línea");
+            num(ui, &mut v.last_indent, 0.0..=500.0, " pt").tip("Sangría derecha de la última línea");
         });
         let mut auto = matches!(v.leading, Leading::Auto(_));
         let mut val = match v.leading {
@@ -266,7 +267,7 @@ impl App {
                             ui.selectable_value(&mut v.list_style.numbers, s, n);
                         }
                     });
-                    ui.add(egui::TextEdit::singleline(&mut v.list_style.sep).desired_width(22.0)).on_hover_text("Tras el número");
+                    ui.add(egui::TextEdit::singleline(&mut v.list_style.sep).desired_width(22.0)).tip("Tras el número");
                 });
                 row(ui, "Empieza en", |ui| {
                     crate::theme::num_field!(ui, &mut v.list_style.start, 1..=9999, ui.add(egui::DragValue::new(&mut v.list_style.start).range(1..=9999)));
@@ -276,12 +277,12 @@ impl App {
         }
         if v.list != ListKind::None {
             row(ui, "Sangría de la marca", |ui| {
-                num(ui, &mut v.list_style.indent, 0.0..=200.0, " pt").on_hover_text("0: según el tamaño del texto");
+                num(ui, &mut v.list_style.indent, 0.0..=200.0, " pt").tip("0: según el tamaño del texto");
             });
         }
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut v.hyphenate, "Separación de sílabas");
-            ui.checkbox(&mut v.hang, "Puntuación colgante").on_hover_text("Comillas, guiones y puntos quedan fuera del margen (alineación óptica)");
+            ui.checkbox(&mut v.hang, "Puntuación colgante").tip("Comillas, guiones y puntos quedan fuera del margen (alineación óptica)");
         });
         fold_section(ui, &pal, "para-hyph", "Separación de sílabas", false, |ui| {
             row(ui, "Palabras de", |ui| {
@@ -328,7 +329,7 @@ impl App {
                             ui.selectable_value(&mut t.align, a, n);
                         }
                     });
-                    ui.add(egui::TextEdit::singleline(&mut t.leader).desired_width(26.0).hint_text("…")).on_hover_text("Relleno: «.» para puntos");
+                    ui.add(egui::TextEdit::singleline(&mut t.leader).desired_width(26.0).hint_text("…")).tip("Relleno: «.» para puntos");
                     if icon_button(ui, &pal, "minus", 20.0, false, "Quitar la tabulación").clicked() {
                         del = Some(i);
                     }

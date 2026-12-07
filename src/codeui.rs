@@ -10,6 +10,7 @@ use crate::theme::{fold_section, num_field, pslider, section, segmented};
 use crate::tools::Tool;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use kurbo::{Affine, BezPath, Point};
+use crate::theme::Tip;
 
 /// Symbols the formula editor offers as buttons: (shown, inserted).
 const SYMBOLS: [(&str, &str); 40] = [
@@ -142,7 +143,6 @@ impl App {
         code.built = None;
         let (before, ink_before) = (code.clone(), ink);
         let built = code.outline(&self.fonts);
-        let w = ui.available_width();
         section(ui, &pal, "Código", None, |ui| {
             crate::theme::combo("code-kind").width(ui.available_width()).height(440.0).selected_text(code.kind.name()).show_ui(ui, |ui| {
                 for (g, kinds) in GROUPS {
@@ -154,7 +154,7 @@ impl App {
                     }
                 }
             });
-            ui.add(egui::Label::new(RichText::new(code.kind.about()).size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, code.kind.about());
             // The preview: the code as it will be placed (or as it is on the Lienzo).
             let ph = if code.kind.is_2d() { 150.0 } else { 110.0 };
             let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ph), egui::Sense::hover());
@@ -192,7 +192,7 @@ impl App {
                     code.data = content_data(code.content, &code.fields);
                 }
             } else {
-                ui.label(RichText::new(if code.kind == CodeKind::MaxiCode { "Datos (modos 2 y 3: código postal|país|servicio|mensaje)" } else { "Datos" }).size(11.5).color(pal.muted));
+                { let r = ui.label(RichText::new("Datos").size(11.5).color(pal.muted)); if code.kind == CodeKind::MaxiCode { r.tip("Modos 2 y 3: código postal|país|servicio|mensaje"); } }
                 if ui.add(egui::TextEdit::singleline(&mut code.data).desired_width(f32::INFINITY)).changed() {
                     code.fields = vec![code.data.clone()];
                 }
@@ -280,7 +280,6 @@ impl App {
                 curves = crate::dialogs_ui::secondary(ui, "Convertir en curvas");
             }
         });
-        ui.add(egui::Label::new(RichText::new(if target.is_none() { "O haz clic en el Lienzo con la herramienta Código. El código queda vectorial y editable: elígelo para cambiar sus datos." } else { "Editas el código elegido: cambia sus datos y su aspecto aquí; escálalo y gíralo con sus tiradores." }).size(11.0).color(pal.muted)).wrap());
         // What changed goes to the code chosen, or to the next one.
         if code != before || ink != ink_before {
             match target {
@@ -404,14 +403,14 @@ impl App {
             if let Some(e) = &built.error {
                 ui.add(egui::Label::new(RichText::new(e).size(11.5).color(pal.warn)).wrap());
             } else {
-                ui.label(RichText::new("Escribe como en LaTeX: ^ y _ para índices, \\frac, \\sqrt, \\sum, \\int, \\begin{pmatrix}…").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "^ y _ para índices; \\frac, \\sqrt, \\sum, \\int y \\begin{pmatrix}… para fracciones, raíces, sumas, integrales y matrices.");
             }
         });
         section(ui, &pal, "Plantillas", None, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                 for (label, snippet, caret) in crate::mathlayout::templates() {
-                    if ui.small_button(label).on_hover_text(snippet).clicked() {
+                    if ui.small_button(label).tip(snippet).clicked() {
                         insert = Some((snippet.to_string(), caret));
                     }
                 }
@@ -421,7 +420,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
                 for (shown, src) in SYMBOLS {
-                    if ui.add(egui::Button::new(RichText::new(shown).size(14.0)).min_size(Vec2::new(26.0, 24.0))).on_hover_text(src.trim()).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(shown).size(14.0)).min_size(Vec2::new(26.0, 24.0))).tip(src.trim()).clicked() {
                         insert = Some((src.to_string(), src.chars().count()));
                     }
                 }
@@ -474,7 +473,6 @@ impl App {
                 curves = crate::dialogs_ui::secondary(ui, "Convertir en curvas");
             }
         });
-        ui.add(egui::Label::new(RichText::new(if target.is_none() { "O haz clic en el Lienzo con la herramienta Fórmula. La fórmula queda editable en cualquier modo: elígela para cambiarla." } else { "Editas la fórmula elegida: los cambios se ven en el Lienzo al escribir." }).size(11.0).color(pal.muted)).wrap());
         if f != before || ink != ink_before {
             match target {
                 Some(id) => {

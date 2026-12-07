@@ -362,6 +362,30 @@ página es el bastidor.
   fuentes que faltan.
 - Al abrir la app solo están encendidos Draw, Form y Pixel; los demás modos los enciende la persona.
 
+## Pedidos del 6 de diciembre de 2026 (hechos el 7 de diciembre)
+
+- Barra de herramientas en este orden: Selección, Texto, Formas y figuras (con la pluma al lado),
+  Relleno, Trazado, Recortar, Cotas (con Medir), Cuentagotas, Mano (con Zoom) y Lienzo.
+- Rellenos y trazados con nombre («Relleno 1», «Trazado 1» los propios; doble clic los renombra),
+  que se mueven en la lista también el propio; cada trazado tiene Desenfoque (entre Opacidad y
+  Fusión). En Varias líneas, los guiones de cada línea se editan por separado.
+- «Caligrafía (Plumilla)» va en Pinceles, debajo de «Uniforme»; fuera Costura y Punteado.
+- Doble clic en un texto que lleva una imagen edita el texto; ⌘-clic, la imagen.
+- Ajuste avanzado de la impresión (Tintas y tramas) y la ventana sin documentos (Recientes con
+  barra de desplazamiento) sin elementos que se salgan.
+- Motivos a lo largo del trazado: copias rígidas, sin deformarse en esquinas, vértices ni curvas.
+- Con objetos elegidos y la herramienta Lienzo, los objetos siguen con sus tiradores.
+- Malla con manejadores en sus nodos (bordes curvos); con un nodo de malla o de degradado elegido,
+  ⌥ muestra un cuentagotas y un clic toma el color de debajo.
+- Medir (anidada con Cotas): distancia y ángulo al momento, cruces con los objetos y «Convertir en
+  cota». Cotas: los puntos se anclan al centro o al contorno de los objetos.
+- «Página» pasa a «Lienzo» en toda la interfaz; barra de Lienzos entre los modos y el zoom (crear,
+  borrar, ir a uno escribiéndolo o eligiéndolo, primero, anterior, siguiente y último).
+- Descripciones convertidas en información emergente: las de herramientas, opciones, modos y
+  paletas ya no se ven como texto; aparecen al dejar quieto el puntero, se quedan mientras no se
+  mueve y se van al moverlo o al elegir. Breves (cuatro líneas como mucho) y sin nombrar programas.
+- El modo Font no se hace (lo pidió la persona).
+
 ## Plataformas
 
 - macOS (Apple Silicon e Intel), Windows (x64 y ARM64) y Linux (amd64 y arm64): compilan en

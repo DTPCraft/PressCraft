@@ -840,7 +840,7 @@ impl App {
     }
 
     pub fn add_pages(&mut self, n: usize) {
-        self.edit("Añadir página", |t| {
+        self.edit("Añadir Lienzo", |t| {
             for _ in 0..n {
                 let i = t.page;
                 let Some(base) = t.pages().get(i).cloned() else { return };
@@ -863,7 +863,7 @@ impl App {
     }
 
     pub fn duplicate_page(&mut self) {
-        self.edit("Duplicar página", |t| {
+        self.edit("Duplicar Lienzo", |t| {
             let i = t.page;
             let Some(mut p) = t.pages().get(i).cloned() else { return };
             let mut next = t.doc.next_id + 1;

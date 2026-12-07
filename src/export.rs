@@ -60,7 +60,7 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
     match st.kind {
         ExportKind::Png | ExportKind::Jpeg => {
             for (k, &i) in pages.iter().enumerate() {
-                let pm = page_image(tab, fonts, i, st.dpi, st.transparent && st.kind == ExportKind::Png).ok_or("página vacía")?;
+                let pm = page_image(tab, fonts, i, st.dpi, st.transparent && st.kind == ExportKind::Png).ok_or("Lienzo vacío")?;
                 let out = numbered(path, k, many);
                 if st.kind == ExportKind::Png {
                     let png = pm.encode_png().map_err(|e| e.to_string())?;
@@ -619,7 +619,7 @@ pub fn package(tab: &DocTab, fonts: &FontDb, dir: &Path) -> Result<PathBuf, Stri
     st.kind = ExportKind::Pdf;
     st.keep_editing = false;
     export(tab, fonts, &st, &folder.join(format!("{name} — impresión.pdf")))?;
-    let mut report = format!("Paquete de «{name}» preparado por PressCraft\n\nPáginas: {}\n\nImágenes:\n", tab.doc.pages.len());
+    let mut report = format!("Paquete de «{name}» preparado por PressCraft\n\nLienzos: {}\n\nImágenes:\n", tab.doc.pages.len());
     let mut k = 0;
     tab.doc.all_nodes(&mut |n| {
         if let Kind::Pixel(p) = &n.kind {

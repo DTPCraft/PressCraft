@@ -217,7 +217,7 @@ pub fn sample_document() -> Document {
         let (head_node, _) = text_node(&mut doc, "Cabecera", m, m - 30.0, inner_w * 0.6, 14.0, vec![head], 1);
         let mut num_p = para_of(&doc, "Pie de foto", "#");
         num_p.fmt.align = Align::Right;
-        let (num_node, _) = text_node(&mut doc, "Número de página", m + inner_w - 60.0, h - m + 10.0, 60.0, 14.0, vec![num_p], 1);
+        let (num_node, _) = text_node(&mut doc, "Número de Lienzo", m + inner_w - 60.0, h - m + 10.0, 60.0, 14.0, vec![num_p], 1);
         let layer = &mut doc.masters[0].layers[0];
         layer.children.push(rule);
         layer.children.push(head_node);
@@ -252,8 +252,8 @@ pub fn sample_document() -> Document {
     let lead = para_of(&doc, "Entradilla", "PressCraft une la ilustración, la maquetación y el retoque fotográfico en una app modular que sigue las pautas de Apple.");
     let (title_node, _) = text_node(&mut doc, "Titular", m, m + 326.0, inner_w, 128.0, vec![title, lead], 1);
     let body_texts = [
-        ("Primer párrafo", "PressCraft reúne en una sola aplicación la ilustración vectorial, la maquetación de páginas y el retoque fotográfico. Cambia de estudio con un clic y sigue trabajando en el mismo documento: las curvas, los marcos de texto y las capas de píxeles conviven sin exportar ni importar nada."),
-        ("Cuerpo", "En el modo Form compones revistas, libros y folletos con páginas maestras, márgenes, columnas, estilos de párrafo y de carácter, y texto que fluye de un marco a otro, incluso entre páginas. El texto rodea las imágenes que tienen activado el ajuste de texto."),
+        ("Primer párrafo", "PressCraft reúne en una sola aplicación la ilustración vectorial, la maquetación de Lienzos y el retoque fotográfico. Cambia de estudio con un clic y sigue trabajando en el mismo documento: las curvas, los marcos de texto y las capas de píxeles conviven sin exportar ni importar nada."),
+        ("Cuerpo", "En el modo Form compones revistas, libros y folletos con Lienzos maestros, márgenes, columnas, estilos de párrafo y de carácter, y texto que fluye de un marco a otro, incluso entre Lienzos. El texto rodea las imágenes que tienen activado el ajuste de texto."),
         ("Cuerpo", "En Pixel pintas con pinceles de dureza, flujo y opacidad ajustables, seleccionas con marcos, lazos y varita mágica, corriges niveles, curvas y tono con capas de ajuste no destructivas y aplicas filtros como desenfoque gaussiano, máscara de enfoque o ruido."),
         ("Lista", "Pluma, lápiz y la herramienta Forma: rectángulos, elipses, polígonos, estrellas, flechas y espirales."),
         ("Lista", "Operaciones booleanas: añadir, sustraer, intersecar y excluir."),

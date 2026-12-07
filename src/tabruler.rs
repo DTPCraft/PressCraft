@@ -12,6 +12,7 @@
 use crate::app::App;
 use crate::model::*;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Grab {
@@ -237,7 +238,7 @@ impl App {
                                 ui.painter().rect_filled(r, 5.0, pal.hover);
                             }
                             tab_mark(ui.painter(), r.center() + Vec2::new(-1.0, 2.0), kind, if on { pal.accent } else { pal.ink });
-                            if resp.on_hover_text(format!("{tip} · arrástrala a la regla")).clicked() {
+                            if resp.tip(format!("{tip} · arrástrala a la regla")).clicked() {
                                 st.kind = kind;
                                 if let Some(i) = st.sel {
                                     if let Some(tb) = tabs.get_mut(i) {
@@ -251,7 +252,7 @@ impl App {
                         match st.sel.and_then(|i| tabs.get(i).cloned().map(|tb| (i, tb))) {
                             Some((i, tb)) => {
                                 let mut v = tb.pos as f32 / k;
-                                let r = crate::theme::num_field!(ui, &mut v, 0.0..=(colw / k), ui.add(egui::DragValue::new(&mut v).speed(0.1).range(0.0..=(colw / k)).max_decimals(2).suffix(format!(" {}", unit.short())))).on_hover_text("Dónde está la tabulación, desde el borde de la columna");
+                                let r = crate::theme::num_field!(ui, &mut v, 0.0..=(colw / k), ui.add(egui::DragValue::new(&mut v).speed(0.1).range(0.0..=(colw / k)).max_decimals(2).suffix(format!(" {}", unit.short())))).tip("Dónde está la tabulación, desde el borde de la columna");
                                 if r.changed() {
                                     tabs[i].pos = (v * k) as f64;
                                     if r.drag_started() || !r.dragged() {
@@ -279,7 +280,7 @@ impl App {
                             None => {
                                 let (r, resp) = ui.allocate_exact_size(Vec2::new(18.0, 20.0), Sense::hover());
                                 crate::icons::paint(ui, "info", r.shrink(2.0), pal.muted);
-                                resp.on_hover_text("Arrastra una tabulación a la regla (o haz clic en ella) · fuera de la regla, se quita");
+                                resp.tip("Arrastra una tabulación a la regla (o haz clic en ella) · fuera de la regla, se quita");
                             }
                         }
                     });

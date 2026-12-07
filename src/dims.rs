@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, RichText};
 use kurbo::{Affine, BezPath, ParamCurve, ParamCurveNearest, Point, Rect, Shape as _, Vec2};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use crate::theme::Tip;
 
 /// What a dimension measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -397,11 +398,13 @@ impl App {
         matches!(&tab.doc.get(*id)?.kind, Kind::Shape(s) if matches!(s.geom, Geom::Dim(_))).then_some(*id)
     }
 
-    /// The point a click takes: a corner, side middle, centre or node of an object near it (which
-    /// it then follows), or the click itself.
-    fn dim_snap(&self, page: usize, p: Point) -> (Point, Anchor) {
+    /// The point a click takes on an object near it (which it then follows): its centre, or its
+    /// contour (a node of it, or the nearest point of its outline), as Cotas' options allow; or
+    /// the click itself.
+    pub(crate) fn dim_snap(&self, page: usize, p: Point) -> (Point, Anchor) {
         let Some(tab) = self.tab() else { return (p, None) };
         let tol = 9.0 / tab.zoom;
+        let (centre, contour) = (self.dim_snap_center, self.dim_snap_contour);
         let mut best: Option<(f64, Point, u64)> = None;
         let Some(pg) = tab.pages().get(page) else { return (p, None) };
         let mut consider = |n: &Node| {
@@ -412,30 +415,35 @@ impl App {
             if !b.inflate(tol, tol).contains(p) {
                 return;
             }
-            let mut cands = vec![
-                Point::new(b.x0, b.y0),
-                Point::new(b.x1, b.y0),
-                Point::new(b.x1, b.y1),
-                Point::new(b.x0, b.y1),
-                Point::new(b.center().x, b.y0),
-                Point::new(b.x1, b.center().y),
-                Point::new(b.center().x, b.y1),
-                Point::new(b.x0, b.center().y),
-                b.center(),
-            ];
-            if let Kind::Shape(s) = &n.kind {
-                let mut bez = s.geom.to_bez();
-                bez.apply_affine(s.xf.a());
-                for el in bez.elements() {
+            // Its outline on the page (a text or a picture: its box).
+            let outline = match &n.kind {
+                Kind::Shape(s) => {
+                    let mut bez = s.geom.to_bez();
+                    bez.apply_affine(s.xf.a());
+                    bez
+                }
+                _ => crate::render::node_frame(n).map(|(bx, own)| own * bx.to_path(0.1)).unwrap_or_else(|| b.to_path(0.1)),
+            };
+            // Exact places (the centre, the outline's nodes) win over a point slid along it.
+            let mut offer = |c: Point, bonus: f64| {
+                let d = c.distance(p);
+                if d <= tol && best.is_none_or(|x| d - bonus < x.0) {
+                    best = Some((d - bonus, c, n.id));
+                }
+            };
+            if centre {
+                let c = crate::render::node_frame(n).map(|(bx, own)| own * bx.center()).unwrap_or(b.center());
+                offer(c, tol * 0.3);
+            }
+            if contour {
+                for el in outline.elements() {
                     if let Some(e) = el.end_point() {
-                        cands.push(e);
+                        offer(e, tol * 0.3);
                     }
                 }
-            }
-            for c in cands {
-                let d = c.distance(p);
-                if d <= tol && best.is_none_or(|x| d < x.0) {
-                    best = Some((d, c, n.id));
+                for seg in outline.segments() {
+                    let near = seg.nearest(p, 0.01);
+                    offer(seg.eval(near.t), 0.0);
                 }
             }
         };
@@ -652,6 +660,14 @@ impl App {
                     });
                 });
             }
+            // Where the points anchor on the objects (and follow them).
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Anclar al").size(12.0)).tip("Los puntos de la cota se ajustan a los objetos por su centro o por su contorno, y los siguen cuando se mueven");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.toggle_value(&mut self.dim_snap_contour, "Contorno");
+                    ui.toggle_value(&mut self.dim_snap_center, "Centro");
+                });
+            });
         });
         section(ui, &pal, "Texto y líneas", None, |ui| {
             ui.label(RichText::new("Texto").size(11.5).color(pal.muted));
@@ -672,10 +688,10 @@ impl App {
                 num_field!(ui, &mut d.line_w, 0.05..=20.0, ui.add(egui::DragValue::new(&mut d.line_w).range(0.05..=20.0).speed(0.05).max_decimals(2).suffix(" pt")));
                 ui.end_row();
                 ui.label("Separación");
-                num_field!(ui, &mut d.gap, 0.0..=100.0, ui.add(egui::DragValue::new(&mut d.gap).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).on_hover_text("Entre el objeto y las líneas de extensión");
+                num_field!(ui, &mut d.gap, 0.0..=100.0, ui.add(egui::DragValue::new(&mut d.gap).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).tip("Entre el objeto y las líneas de extensión");
                 ui.end_row();
                 ui.label("Prolongación");
-                num_field!(ui, &mut d.over, 0.0..=100.0, ui.add(egui::DragValue::new(&mut d.over).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).on_hover_text("Cuánto pasan las líneas de extensión de la línea de cota");
+                num_field!(ui, &mut d.over, 0.0..=100.0, ui.add(egui::DragValue::new(&mut d.over).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).tip("Cuánto pasan las líneas de extensión de la línea de cota");
                 ui.end_row();
                 ui.label("Color");
                 crate::colorui::edit(ui, &mut ink);
@@ -804,5 +820,208 @@ mod tests {
         let ang = Dimension { kind: DimKind::Angular, v: [0.0, 0.0], a: [50.0, 0.0], b: [0.0, 50.0], place: [30.0, 30.0], precision: 0, ..Default::default() };
         assert_eq!(ang.label(), "90°");
         assert!(!ang.build(&fonts).path.elements().is_empty());
+    }
+}
+
+impl App {
+    /// The measure being shown: being dragged, or the last one.
+    fn measure_now(&self) -> Option<(usize, Point, Point)> {
+        match &self.drag {
+            crate::tools::Drag::Measure { page, a, b } => Some((*page, *a, *b)),
+            _ => self.measure_last,
+        }
+    }
+
+    /// A length in Medir's unit.
+    fn measure_text(&self, v: f64) -> String {
+        format!("{} {}", number(v / self.measure_unit.pts(72.0), self.measure_precision), self.measure_unit.short())
+    }
+
+    /// Where the line from `a` to `b` crosses the outlines of the page's objects (0..1 along it).
+    fn measure_hits(&self, page: usize, a: Point, b: Point) -> Vec<f64> {
+        let Some(tab) = self.tab() else { return vec![] };
+        let Some(pg) = tab.pages().get(page) else { return vec![] };
+        let d = b - a;
+        let len2 = d.hypot2();
+        if len2 < 1e-9 {
+            return vec![];
+        }
+        let lb = kurbo::Rect::from_points(a, b);
+        let mut ts: Vec<f64> = vec![];
+        for l in pg.layers.iter().filter(|l| l.visible) {
+            for c in &l.children {
+                c.walk(&mut |n| {
+                    let Kind::Shape(s) = &n.kind else { return };
+                    if matches!(s.geom, Geom::Dim(_)) || !n.visible {
+                        return;
+                    }
+                    if !n.page_bounds().is_some_and(|bb| bb.inflate(1.0, 1.0).intersect(lb.inflate(1.0, 1.0)).area() > 0.0) {
+                        return;
+                    }
+                    let mut bez = s.geom.to_bez();
+                    bez.apply_affine(s.xf.a());
+                    let mut prev: Option<Point> = None;
+                    let mut first: Option<Point> = None;
+                    let mut cross = |p0: Point, p1: Point, ts: &mut Vec<f64>| {
+                        let e = p1 - p0;
+                        let den = d.cross(e);
+                        if den.abs() < 1e-12 {
+                            return;
+                        }
+                        let t = (p0 - a).cross(e) / den;
+                        let u = (p0 - a).cross(d) / den;
+                        if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                            ts.push(t);
+                        }
+                    };
+                    kurbo::flatten(bez.elements().iter().copied(), 0.1, |el| match el {
+                        kurbo::PathEl::MoveTo(q) => {
+                            prev = Some(q);
+                            first = Some(q);
+                        }
+                        kurbo::PathEl::LineTo(q) => {
+                            if let Some(p0) = prev {
+                                cross(p0, q, &mut ts);
+                            }
+                            prev = Some(q);
+                        }
+                        kurbo::PathEl::ClosePath => {
+                            if let (Some(p0), Some(f)) = (prev, first) {
+                                cross(p0, f, &mut ts);
+                            }
+                            prev = first;
+                        }
+                        _ => {}
+                    });
+                });
+            }
+        }
+        ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+        ts.truncate(80);
+        ts
+    }
+
+    /// Medir on the Lienzo: the line, its length and angle as it moves, and (when asked) where it
+    /// crosses the objects with the length of each stretch.
+    pub(crate) fn paint_measure(&self, painter: &egui::Painter) {
+        if self.tool() != crate::tools::Tool::Measure {
+            return;
+        }
+        let Some((page, a, b)) = self.measure_now() else { return };
+        let Some(tab) = self.tab() else { return };
+        let to = |p: Point| crate::canvas::page_to_screen(tab, self.canvas_rect, page, p);
+        let (sa, sb) = (to(a), to(b));
+        let col = Color32::from_rgb(0xFF, 0x37, 0x5F);
+        painter.line_segment([sa, sb], egui::Stroke::new(3.0, Color32::from_black_alpha(60)));
+        painter.line_segment([sa, sb], egui::Stroke::new(1.5, col));
+        for s in [sa, sb] {
+            painter.circle_filled(s, 4.0, Color32::WHITE);
+            painter.circle_stroke(s, 4.0, egui::Stroke::new(1.5, col));
+        }
+        let pill = |at: egui::Pos2, text: String| {
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.0), Color32::WHITE);
+            let r = egui::Rect::from_center_size(at, galley.size() + egui::vec2(10.0, 5.0));
+            painter.rect_filled(r, 5.0, col);
+            painter.galley(r.min + egui::vec2(5.0, 2.5), galley, Color32::WHITE);
+        };
+        let d = b - a;
+        let len = d.hypot();
+        // The angle from the horizontal, counted upwards as on paper.
+        let ang = (-d.y).atan2(d.x).to_degrees();
+        // Its arc beside the start.
+        if len * tab.zoom > 30.0 {
+            let r = 22.0f32;
+            let a1 = -(ang.to_radians()) as f32;
+            let steps = 24;
+            let pts: Vec<egui::Pos2> = (0..=steps).map(|i| sa + egui::vec2((a1 * i as f32 / steps as f32).cos(), (a1 * i as f32 / steps as f32).sin()) * r).collect();
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, col)));
+            painter.line_segment([sa, sa + egui::vec2(r + 8.0, 0.0)], egui::Stroke::new(1.0, col.gamma_multiply(0.6)));
+        }
+        pill(sa + (sb - sa) / 2.0 + egui::vec2(0.0, -16.0), format!("{} · {}°", self.measure_text(len), number(ang, 1)));
+        // Where it crosses the objects, and each stretch's length.
+        if self.measure_hits {
+            let ts = self.measure_hits(page, a, b);
+            let mut prev = 0.0;
+            for t in ts.iter().copied().chain(std::iter::once(1.0)) {
+                let q = a + d * t;
+                if t < 1.0 {
+                    painter.circle_filled(to(q), 3.5, Color32::from_rgb(0xFF, 0xCC, 0x00));
+                    painter.circle_stroke(to(q), 3.5, egui::Stroke::new(1.0, Color32::BLACK));
+                }
+                let seg = (t - prev) * len;
+                if !ts.is_empty() && seg * tab.zoom > 34.0 {
+                    let m = a + d * ((t + prev) / 2.0);
+                    let galley = painter.layout_no_wrap(self.measure_text(seg), egui::FontId::proportional(10.0), Color32::BLACK);
+                    let r = egui::Rect::from_center_size(to(m) + egui::vec2(0.0, 12.0), galley.size() + egui::vec2(8.0, 4.0));
+                    painter.rect_filled(r, 4.0, Color32::from_rgb(0xFF, 0xCC, 0x00));
+                    painter.galley(r.min + egui::vec2(4.0, 2.0), galley, Color32::BLACK);
+                }
+                prev = t;
+            }
+        }
+    }
+
+    /// Medir's options: its unit and decimals, the crossings, the values now and making a
+    /// dimension of it.
+    pub(crate) fn measure_options(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let now = self.measure_now();
+        let mut make = false;
+        section(ui, &pal, "Medir", None, |ui| {
+            egui::Grid::new("measure-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Unidades");
+                let w = (ui.available_width() - 10.0).max(100.0);
+                crate::theme::combo("measure-unit").width(w).selected_text(self.measure_unit.name()).show_ui(ui, |ui| {
+                    for u in Unit::ALL {
+                        ui.selectable_value(&mut self.measure_unit, u, u.name());
+                    }
+                });
+                ui.end_row();
+                ui.label("Decimales");
+                num_field!(ui, &mut self.measure_precision, 0..=4, ui.add(egui::DragValue::new(&mut self.measure_precision).range(0..=4)));
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Cruces con los objetos").size(12.0)).tip("Marca dónde la línea cruza los contornos y mide cada tramo");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::theme::toggle(ui, &pal, &mut self.measure_hits);
+                });
+            });
+            if let Some((_, a, b)) = now {
+                let d = b - a;
+                egui::Grid::new("measure-values").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
+                    for (k, v) in [("Distancia", self.measure_text(d.hypot())), ("Ángulo", format!("{}°", number((-d.y).atan2(d.x).to_degrees(), self.measure_precision.max(1)))), ("Horizontal", self.measure_text(d.x.abs())), ("Vertical", self.measure_text(d.y.abs()))] {
+                        ui.label(RichText::new(k).size(12.0).color(pal.muted));
+                        ui.label(RichText::new(v).size(12.0));
+                        ui.end_row();
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            ui.add_enabled_ui(now.is_some(), |ui| {
+                if ui.button("Convertir en cota").tip("Deja esta medida en el Lienzo como una cota que sigue a los objetos").clicked() {
+                    make = true;
+                }
+            });
+        });
+        if let (true, Some((page, a, b))) = (make, now) {
+            let mut d = self.dim_draft.clone();
+            d.kind = DimKind::Aligned;
+            d.built = None;
+            d.a = [a.x, a.y];
+            d.b = [b.x, b.y];
+            let dir = (b - a).normalize();
+            let n = kurbo::Vec2::new(dir.y, -dir.x) * 20.0;
+            let m = a.midpoint(b) + n;
+            d.place = [m.x, m.y];
+            d.attach = [self.dim_snap(page, a).1, self.dim_snap(page, b).1, None];
+            let ink = self.dim_ink;
+            self.edit("Cota", |t| {
+                let id = t.doc.new_id();
+                t.insert(page, Node::new(id, "Cota", Kind::Shape(ShapeData { geom: Geom::Dim(Box::new(d)), fill: Paint::Solid(ink), stroke: StrokeStyle::default(), xf: Xf::default(), frame: false })));
+                t.sel = vec![id];
+            });
+        }
     }
 }

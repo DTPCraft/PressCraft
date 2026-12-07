@@ -12,6 +12,7 @@ use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use kurbo::{Affine, Point};
 use std::collections::HashMap;
 use std::sync::Arc;
+use crate::theme::Tip;
 
 pub struct StitchState {
     /// The stitches drawn as thread (else the objects as they are).
@@ -286,7 +287,7 @@ impl App {
         let now = self.stitch.now;
         let d = self.stitch_design();
         if d.stitches.len() < 2 {
-            self.notify("La página no tiene nada bordado: convierte objetos en bordado primero.", now);
+            self.notify("El Lienzo no tiene nada bordado: convierte objetos en bordado primero.", now);
             return;
         }
         let ext = stitch::FORMATS[self.stitch.format.min(stitch::FORMATS.len() - 1)].0;
@@ -507,8 +508,8 @@ impl App {
         let pictures: Vec<u64> = self.tab().map(|t| t.sel.iter().copied().filter(|id| matches!(t.doc.get(*id).map(|n| &n.kind), Some(Kind::Pixel(_)))).collect()).unwrap_or_default();
         section(ui, &pal, "Bordado", None, |ui| {
             if leaves.is_empty() && pictures.is_empty() {
-                ui.add(egui::Label::new(RichText::new("Cualquier objeto del Lienzo se puede bordar: formas, textos (con cualquier fuente instalada o activa en FontCraft), un logotipo agrupado o una imagen. Elígelo y conviértelo, o haz clic en él con la herramienta Puntadas.").size(11.0).color(pal.muted)).wrap());
-                if ui.button("Convertir toda la página").on_hover_text("Todos los objetos de la página pasan a bordarse").clicked() {
+                crate::theme::note(ui, "Cualquier objeto del Lienzo se puede bordar: formas, textos con cualquier fuente, un logotipo agrupado o una imagen. Elígelo y conviértelo, o haz clic en él con la herramienta Puntadas.");
+                if ui.button("Convertir todo el Lienzo").tip("Todos los objetos del Lienzo pasan a bordarse").clicked() {
                     let ids: Vec<u64> = self.tab().and_then(|t| t.pages().get(t.page).map(|p| p.layers.iter().flat_map(|l| l.children.iter().map(|c| c.id)).collect())).unwrap_or_default();
                     self.stitch_convert(&ids);
                 }
@@ -521,7 +522,7 @@ impl App {
                 }
             }
             if !pictures.is_empty() {
-                ui.add(egui::Label::new(RichText::new("Una imagen se borda digitalizándola: sus colores pasan a rellenos de puntadas (abajo, «Autodigitalizar»).").size(11.0).color(pal.muted)).wrap());
+                crate::theme::note(ui, "Una imagen se borda digitalizándola: sus colores pasan a rellenos de puntadas (abajo, «Autodigitalizar»).");
             }
             if let Some(first) = embroidered.first().copied() {
                 self.stitch_spec_ui(ui, first, &embroidered);
@@ -586,8 +587,8 @@ impl App {
                     t.canvas.key = None;
                 }
             }
-            ui.checkbox(&mut self.stitch.optimize, "Orden optimizado").on_hover_text("Menos cambios de hilo y saltos más cortos: cada objeto se adelanta cuando nada de lo que pisa se borda antes, sin cambiar el dibujo");
-            ui.checkbox(&mut self.stitch.show_jumps, "Ver el paso del hilo (saltos)").on_hover_text("Una línea discontinua de donde termina cada tramo de puntadas a donde empieza el siguiente: los saltos y cortes que hará la máquina");
+            ui.checkbox(&mut self.stitch.optimize, "Orden optimizado").tip("Menos cambios de hilo y saltos más cortos: cada objeto se adelanta cuando nada de lo que pisa se borda antes, sin cambiar el dibujo");
+            ui.checkbox(&mut self.stitch.show_jumps, "Ver el paso del hilo (saltos)").tip("Una línea discontinua de donde termina cada tramo de puntadas a donde empieza el siguiente: los saltos y cortes que hará la máquina");
         });
         fold_section(ui, &pal, "stitch-threads", "Hilos", true, |ui| {
             let blocks = self.stitch_blocks();
@@ -625,7 +626,7 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 let playing = self.stitch.playing;
-                if ui.button(if playing { "Pausa" } else { "Bordar" }).on_hover_text("Recorre el diseño puntada a puntada").clicked() {
+                if ui.button(if playing { "Pausa" } else { "Bordar" }).tip("Recorre el diseño puntada a puntada").clicked() {
                     if playing {
                         self.stitch.playing = false;
                     } else {
@@ -659,7 +660,7 @@ impl App {
                 if crate::dialogs_ui::primary(ui, &pal, "Exportar bordado…") {
                     self.stitch_export();
                 }
-                if ui.button("Importar bordado…").on_hover_text("DST, PES, PEC, JEF o EXP: sus puntadas en la página").clicked() {
+                if ui.button("Importar bordado…").tip("DST, PES, PEC, JEF o EXP: sus puntadas en el Lienzo").clicked() {
                     self.stitch_import();
                 }
             });
@@ -681,7 +682,7 @@ impl App {
             ui.label(RichText::new(what).font(crate::theme::semibold(12.0)).color(pal.ink));
         });
         if s.kind == StitchKind::Manual {
-            ui.label(RichText::new("Puntadas manuales: la aguja pasa por cada nodo del trazado.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Puntadas manuales: la aguja pasa por cada nodo del trazado.");
         } else {
             let mut k = s.kind;
             ui.horizontal(|ui| {
@@ -707,7 +708,7 @@ impl App {
             });
             ui.end_row();
             let mm = |ui: &mut egui::Ui, name: &str, v: &mut f64, lo: f64, hi: f64, tip: &str| {
-                ui.label(name).on_hover_text(tip);
+                ui.label(name).tip(tip);
                 crate::theme::num_field!(ui, v, lo..=hi, ui.add(egui::DragValue::new(v).range(lo..=hi).speed(0.02).max_decimals(2).suffix(" mm")));
                 ui.end_row();
             };
@@ -796,7 +797,7 @@ impl App {
             }
             // Text: round an arc, by the angle it sweeps.
             if is_text {
-                ui.label("Arco").on_hover_text("El ángulo que recorre el texto: 180 es medio círculo sea cual sea la palabra; negativo, hacia abajo (para la parte de abajo de un aro)");
+                ui.label("Arco").tip("El ángulo que recorre el texto: 180 es medio círculo sea cual sea la palabra; negativo, hacia abajo (para la parte de abajo de un aro)");
                 crate::theme::num_field!(ui, &mut s.arc, -360.0..=360.0, ui.add(egui::DragValue::new(&mut s.arc).range(-360.0..=360.0).speed(1.0).suffix("°")));
                 ui.end_row();
             }
@@ -805,7 +806,7 @@ impl App {
             ui.checkbox(&mut s.solid, "Motivos rellenos (satén)");
         }
         if s.kind == StitchKind::Applique {
-            ui.label(RichText::new("La máquina para dos veces: tras la línea de colocación (pon la tela) y tras la de sujeción (recorta lo que sobra).").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "La máquina para dos veces: tras la línea de colocación (pon la tela) y tras la de sujeción (recorta lo que sobra).");
         }
         if s.kind == StitchKind::Run {
             let mut r = if s.repeats >= 3 { 3 } else { 1 };
@@ -872,7 +873,7 @@ impl App {
             crate::theme::segmented(ui, &pal, &mut satin, &[(true, "Marco en satén"), (false, "Línea fina")], ui.available_width());
             self.stitch.mono_satin = satin;
         }
-        ui.add(egui::Label::new(RichText::new("Tradicional: el apellido, más grande, en el centro; el nombre a la izquierda y el segundo nombre a la derecha. Con dos iniciales, las dos iguales.").size(11.0).color(pal.muted)).wrap());
+        crate::theme::note(ui, "Tradicional: el apellido, más grande, en el centro; el nombre a la izquierda y el segundo nombre a la derecha. Con dos iniciales, las dos iguales.");
         if crate::dialogs_ui::primary(ui, &pal, "Crear monograma") {
             self.monogram_create();
         }

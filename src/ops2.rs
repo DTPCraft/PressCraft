@@ -531,7 +531,7 @@ impl App {
             items.push(sub("Ajuste de texto", vec![a("Sin ajuste", A::Wrap(WrapMode::None)), a("Cuadro delimitador", A::Wrap(WrapMode::Box)), a("Saltar objeto", A::Wrap(WrapMode::Jump))]));
             items.push(sub("Efectos", vec![a("Sombra paralela", A::DropShadow), a("Resplandor exterior", A::OuterGlow), a("Borrar efectos", A::ClearEffects)]));
         } else {
-            items.extend([a("Pegar", A::Paste), a("Colocar…", A::Place), a("Seleccionar todo", A::SelectAll), MItem::Sep, a("Encajar página en la ventana", A::FitPage), a("Añadir página", A::AddPage)]);
+            items.extend([a("Pegar", A::Paste), a("Colocar…", A::Place), a("Seleccionar todo", A::SelectAll), MItem::Sep, a("Encajar Lienzo en la ventana", A::FitPage), a("Añadir Lienzo", A::AddPage)]);
         }
         // What was right-clicked: a locked object can be unlocked; hidden objects shown again.
         if let Some((page, pt)) = self.menu_at {

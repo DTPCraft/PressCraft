@@ -23,6 +23,18 @@ pub struct Mesh {
     /// a grid line added; empty: an even grid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pts: Vec<[f64; 2]>,
+    /// Each node's four handles (towards the left, right, up and down neighbours, as offsets in
+    /// the box from the node), row by row, once one has been dragged: the grid lines between the
+    /// nodes are curves through them. Empty: straight lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handles: Vec<[[f64; 2]; 4]>,
+}
+
+/// A point on a cubic curve.
+fn cubic(p0: [f64; 2], c1: [f64; 2], c2: [f64; 2], p3: [f64; 2], u: f64) -> [f64; 2] {
+    let v = 1.0 - u;
+    let f = |k: usize| v * v * v * p0[k] + 3.0 * v * v * u * c1[k] + 3.0 * v * u * u * c2[k] + u * u * u * p3[k];
+    [f(0), f(1)]
 }
 
 /// The most grid lines a mesh has each way.
@@ -38,7 +50,7 @@ impl Mesh {
                 colors.push(a.lerp(b, t));
             }
         }
-        Mesh { cols, rows, colors, pts: vec![] }
+        Mesh { cols, rows, colors, pts: vec![], handles: vec![] }
     }
     pub fn node(&self, c: usize, r: usize) -> Rgba {
         self.colors.get(r * self.cols + c).copied().unwrap_or(Rgba::WHITE)
@@ -54,9 +66,115 @@ impl Mesh {
             self.even(c, r)
         }
     }
-    /// Whether a node has left the even grid.
+    /// Whether the grid lines are curves (a handle was dragged).
+    pub fn curved(&self) -> bool {
+        self.handles.len() == self.cols * self.rows
+    }
+    /// The straight handle of node (c, r) towards a neighbour (0 left, 1 right, 2 up, 3 down): a
+    /// third of the way there; none at an edge.
+    fn straight_handle(&self, c: usize, r: usize, dir: usize) -> [f64; 2] {
+        let p = self.pos(c, r);
+        let q = match dir {
+            0 if c > 0 => self.pos(c - 1, r),
+            1 if c + 1 < self.cols => self.pos(c + 1, r),
+            2 if r > 0 => self.pos(c, r - 1),
+            3 if r + 1 < self.rows => self.pos(c, r + 1),
+            _ => return [0.0, 0.0],
+        };
+        [(q[0] - p[0]) / 3.0, (q[1] - p[1]) / 3.0]
+    }
+    /// Node (c, r)'s handle towards a neighbour (0 left, 1 right, 2 up, 3 down), as an offset.
+    pub fn handle(&self, c: usize, r: usize, dir: usize) -> [f64; 2] {
+        if self.curved() {
+            self.handles[r * self.cols + c][dir.min(3)]
+        } else {
+            self.straight_handle(c, r, dir)
+        }
+    }
+    /// Whether node (c, r) has a handle that way (a neighbour there).
+    pub fn has_handle(&self, c: usize, r: usize, dir: usize) -> bool {
+        match dir {
+            0 => c > 0,
+            1 => c + 1 < self.cols,
+            2 => r > 0,
+            _ => r + 1 < self.rows,
+        }
+    }
+    /// Sets a node's handle (an offset in the box).
+    pub fn set_handle(&mut self, c: usize, r: usize, dir: usize, v: [f64; 2]) {
+        if !self.curved() {
+            self.handles = (0..self.cols * self.rows).map(|i| std::array::from_fn(|d| self.straight_handle(i % self.cols, i / self.cols, d))).collect();
+        }
+        if let Some(h) = self.handles.get_mut(r * self.cols + c) {
+            h[dir.min(3)] = v;
+        }
+    }
+    /// The point at (s, t) of cell (c0, r0) (both may run a little outside 0..1): its four
+    /// sides are the curves through the nodes' handles, blended as a Coons patch.
+    pub fn patch(&self, c0: usize, r0: usize, s: f64, t: f64) -> [f64; 2] {
+        let (p00, p10, p01, p11) = (self.pos(c0, r0), self.pos(c0 + 1, r0), self.pos(c0, r0 + 1), self.pos(c0 + 1, r0 + 1));
+        if !self.curved() {
+            let mix = |k: usize| (1.0 - s) * (1.0 - t) * p00[k] + s * (1.0 - t) * p10[k] + (1.0 - s) * t * p01[k] + s * t * p11[k];
+            return [mix(0), mix(1)];
+        }
+        let add = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
+        let top = cubic(p00, add(p00, self.handle(c0, r0, 1)), add(p10, self.handle(c0 + 1, r0, 0)), p10, s);
+        let bottom = cubic(p01, add(p01, self.handle(c0, r0 + 1, 1)), add(p11, self.handle(c0 + 1, r0 + 1, 0)), p11, s);
+        let left = cubic(p00, add(p00, self.handle(c0, r0, 3)), add(p01, self.handle(c0, r0 + 1, 2)), p01, t);
+        let right = cubic(p10, add(p10, self.handle(c0 + 1, r0, 3)), add(p11, self.handle(c0 + 1, r0 + 1, 2)), p11, t);
+        let f = |k: usize| (1.0 - t) * top[k] + t * bottom[k] + (1.0 - s) * left[k] + s * right[k] - ((1.0 - s) * (1.0 - t) * p00[k] + s * (1.0 - t) * p10[k] + (1.0 - s) * t * p01[k] + s * t * p11[k]);
+        [f(0), f(1)]
+    }
+    /// The point at grid coordinates (column and row with fractions), taken in the cell to the
+    /// right of and below them (`right`, `down`) or to the left of and above them.
+    fn grid_point(&self, cg: f64, rg: f64, right: bool, down: bool) -> [f64; 2] {
+        let cell = |g: f64, n: usize, fwd: bool| -> usize {
+            let i = if fwd { g.floor() } else { g.ceil() - 1.0 };
+            (i.max(0.0) as usize).min(n - 2)
+        };
+        let (c0, r0) = (cell(cg, self.cols, right), cell(rg, self.rows, down));
+        self.patch(c0, r0, cg - c0 as f64, rg - r0 as f64)
+    }
+    /// The mesh again with its grid lines at these grid coordinates (from this one's columns and
+    /// rows): places and colours as they were there, and, on a curved mesh, each node's handles
+    /// from the curves' directions (so the curves keep their shape).
+    fn regrid(&self, cgs: &[f64], rgs: &[f64]) -> Mesh {
+        let (mut pts, mut colors, mut handles) = (vec![], vec![], vec![]);
+        let d = 1e-4;
+        for (j, rg) in rgs.iter().enumerate() {
+            for (i, cg) in cgs.iter().enumerate() {
+                let (p, col) = self.at_grid(*cg, *rg);
+                pts.push(p);
+                colors.push(col);
+                if self.curved() {
+                    let mut h = [[0.0; 2]; 4];
+                    let tangent = |q: [f64; 2], span: f64| [(q[0] - p[0]) / d * span / 3.0, (q[1] - p[1]) / d * span / 3.0];
+                    if i > 0 {
+                        h[0] = tangent(self.grid_point(cg - d, *rg, false, true), cg - cgs[i - 1]);
+                    }
+                    if i + 1 < cgs.len() {
+                        h[1] = tangent(self.grid_point(cg + d, *rg, true, true), cgs[i + 1] - cg);
+                    }
+                    if j > 0 {
+                        h[2] = tangent(self.grid_point(*cg, rg - d, true, false), rg - rgs[j - 1]);
+                    }
+                    if j + 1 < rgs.len() {
+                        h[3] = tangent(self.grid_point(*cg, rg + d, true, true), rgs[j + 1] - rg);
+                    }
+                    handles.push(h);
+                }
+            }
+        }
+        let mut m = Mesh { cols: cgs.len(), rows: rgs.len(), colors, pts, handles };
+        if !m.warped() && !m.curved() {
+            m.pts.clear();
+        }
+        m
+    }
+    /// Whether a node has left the even grid (or a grid line is curved).
     pub fn warped(&self) -> bool {
-        self.pts.len() == self.cols * self.rows
+        self.curved()
+            || self.pts.len() == self.cols * self.rows
             && self.pts.iter().enumerate().any(|(i, p)| {
                 let e = self.even(i % self.cols, i / self.cols);
                 (p[0] - e[0]).abs() > 1e-9 || (p[1] - e[1]).abs() > 1e-9
@@ -110,7 +228,7 @@ impl Mesh {
                 colors.push(self.color_at(c as f64 / (cols - 1) as f64, r as f64 / (rows - 1) as f64));
             }
         }
-        Mesh { cols, rows, colors, pts: vec![] }
+        Mesh { cols, rows, colors, pts: vec![], handles: vec![] }
     }
     /// Moves node (c, r) to `p` (0..1 in the box): the corners stay, a node on an edge slides
     /// along it, and no node passes its neighbours (so the grid never folds over).
@@ -142,9 +260,7 @@ impl Mesh {
         let c0 = (cg.floor().max(0.0) as usize).min(self.cols - 2);
         let r0 = (rg.floor().max(0.0) as usize).min(self.rows - 2);
         let (s, t) = ((cg - c0 as f64).clamp(0.0, 1.0), (rg - r0 as f64).clamp(0.0, 1.0));
-        let (a, b, c, d) = (self.pos(c0, r0), self.pos(c0 + 1, r0), self.pos(c0, r0 + 1), self.pos(c0 + 1, r0 + 1));
-        let mix = |k: usize| (1.0 - s) * (1.0 - t) * a[k] + s * (1.0 - t) * b[k] + (1.0 - s) * t * c[k] + s * t * d[k];
-        ([mix(0), mix(1)], self.cell_color(c0, r0, s, t))
+        (self.patch(c0, r0, s, t), self.cell_color(c0, r0, s, t))
     }
     /// Adds a column and a row through (u, v) (a double click in the mesh), each only where
     /// there's room for it; returns the node where they cross (or the nearest one).
@@ -163,17 +279,13 @@ impl Mesh {
         if add_r {
             rgs.insert(r0 + 1, r0 as f64 + t);
         }
-        let (mut pts, mut colors) = (vec![], vec![]);
-        for rg in &rgs {
-            for cg in &cgs {
-                let (p, col) = self.at_grid(*cg, *rg);
-                pts.push(p);
-                colors.push(col);
-            }
-        }
         let nc = if add_c { c0 + 1 } else { c0 + (s >= 0.5) as usize };
         let nr = if add_r { r0 + 1 } else { r0 + (t >= 0.5) as usize };
-        *self = Mesh { cols: cgs.len(), rows: rgs.len(), colors, pts };
+        let mut m = self.regrid(&cgs, &rgs);
+        if m.pts.is_empty() {
+            m.pts = (0..m.cols * m.rows).map(|i| m.even(i % m.cols, i / m.cols)).collect();
+        }
+        *self = m;
         Some((nc, nr))
     }
     /// Takes away the column and the row through node (c, r); the grid lines on the mesh's
@@ -184,26 +296,13 @@ impl Mesh {
         if !rm_c && !rm_r {
             return false;
         }
-        let (mut pts, mut colors) = (vec![], vec![]);
-        for rr in 0..self.rows {
-            if rm_r && rr == r {
-                continue;
-            }
-            for cc in 0..self.cols {
-                if rm_c && cc == c {
-                    continue;
-                }
-                pts.push(self.pos(cc, rr));
-                colors.push(self.node(cc, rr));
-            }
+        let cgs: Vec<f64> = (0..self.cols).filter(|cc| !(rm_c && *cc == c)).map(|cc| cc as f64).collect();
+        let rgs: Vec<f64> = (0..self.rows).filter(|rr| !(rm_r && *rr == r)).map(|rr| rr as f64).collect();
+        let mut m = self.regrid(&cgs, &rgs);
+        if !m.warped() {
+            m.pts.clear();
         }
-        self.cols -= rm_c as usize;
-        self.rows -= rm_r as usize;
-        self.colors = colors;
-        self.pts = pts;
-        if !self.warped() {
-            self.pts.clear();
-        }
+        *self = m;
         true
     }
     /// The fill as `w` × `h` colours over the box, the cells drawn as small shaded triangles (a
@@ -219,10 +318,9 @@ impl Mesh {
         let (wf, hf) = (w as f64, h as f64);
         for r0 in 0..self.rows - 1 {
             for c0 in 0..self.cols - 1 {
-                let corner = [self.pos(c0, r0), self.pos(c0 + 1, r0), self.pos(c0, r0 + 1), self.pos(c0 + 1, r0 + 1)];
                 let at = |s: f64, t: f64| -> ([f64; 2], Rgba) {
-                    let mix = |k: usize| (1.0 - s) * (1.0 - t) * corner[0][k] + s * (1.0 - t) * corner[1][k] + (1.0 - s) * t * corner[2][k] + s * t * corner[3][k];
-                    ([mix(0) * wf, mix(1) * hf], self.cell_color(c0, r0, s, t))
+                    let q = self.patch(c0, r0, s, t);
+                    ([q[0] * wf, q[1] * hf], self.cell_color(c0, r0, s, t))
                 };
                 for j in 0..S {
                     for i in 0..S {
@@ -2251,5 +2349,21 @@ mod mesh_tests {
         assert!(m.remove_lines(1, 1));
         assert_eq!((m.cols, m.rows), (2, 2));
         assert!(!m.remove_lines(0, 0));
+        // Handles: straight ones are a third of the way; a dragged one curves the line.
+        let mut m = Mesh::new(2, 2, a, b);
+        let h = m.handle(0, 0, 1);
+        assert!((h[0] - 1.0 / 3.0).abs() < 1e-9 && h[1].abs() < 1e-9);
+        m.set_handle(0, 0, 1, [0.33, 0.3]);
+        assert!(m.curved() && m.warped());
+        let mid = m.patch(0, 0, 0.5, 0.0);
+        assert!(mid[1] > 0.05, "the top edge bends down: {mid:?}");
+        // A row added keeps the curve: the new node sits on it.
+        let (c, r) = m.insert_at(0.5, 0.5).unwrap();
+        assert_eq!((m.cols, m.rows), (3, 3));
+        assert!(m.curved());
+        let top_mid = m.pos(c, 0);
+        assert!((top_mid[1] - mid[1]).abs() < 0.02, "{top_mid:?} {mid:?}");
+        let _ = r;
+        assert_eq!(m.raster(16, 16).len(), 256);
     }
 }

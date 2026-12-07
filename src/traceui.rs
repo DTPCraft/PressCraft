@@ -13,6 +13,7 @@ use kurbo::{Affine, Point};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
+use crate::theme::Tip;
 
 /// How the preview shows the trace.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -670,7 +671,7 @@ impl App {
         let w = ui.available_width();
         section(ui, &pal, "Imagen", None, |ui| match &source {
             None => {
-                ui.label(RichText::new("Haz clic en una imagen del documento, o coloca una para vectorizarla.").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Clic en una imagen del documento, o coloca una para vectorizarla.");
                 if ui.button("Colocar imagen…").clicked() {
                     place = true;
                 }
@@ -690,14 +691,14 @@ impl App {
                 let mut preset = o.preset;
                 crate::theme::combo("trace-preset").width((ui.available_width() - 4.0).max(100.0)).selected_text(preset.name()).show_ui(ui, |ui| {
                     for p in Preset::ALL {
-                        ui.selectable_value(&mut preset, p, p.name()).on_hover_text(p.hint());
+                        ui.selectable_value(&mut preset, p, p.name()).tip(p.hint());
                     }
                 });
                 if preset != o.preset {
                     o.apply_preset(preset);
                 }
             });
-            ui.label(RichText::new(o.preset.hint()).size(11.0).color(pal.muted));
+            crate::theme::note(ui, o.preset.hint());
             ui.add_space(2.0);
             segmented(ui, &pal, &mut o.kind, &[(TraceKind::Outline, "Contorno"), (TraceKind::Centerline, "Línea central")], w);
             if o.kind == TraceKind::Outline {
@@ -714,7 +715,7 @@ impl App {
             } else {
                 let mut k = o.colors as f32;
                 if pslider(ui, if o.mode == TraceColors::Gray { "Niveles de gris" } else { "Colores" }, &mut k, 2.0..=256.0, "", 0, false)
-                    .on_hover_text("Hasta 256 colores (o niveles de gris); los degradados encontrados van aparte")
+                    .tip("Hasta 256 colores (o niveles de gris); los degradados encontrados van aparte")
                     .changed()
                 {
                     o.colors = k.round() as u32;
@@ -726,10 +727,10 @@ impl App {
             }
         });
         section(ui, &pal, "Ajustes", None, |ui| {
-            pslider(ui, "Detalles", &mut o.detail, 0.0..=100.0, "", 0, false).on_hover_text("Menos trazados (más fáciles de editar) ↔ más detalles");
-            pslider(ui, "Suavizado de curva", &mut o.smooth, 0.0..=100.0, "", 0, false).on_hover_text("Sin suavizado ↔ curvas suaves");
-            pslider(ui, "Esquinas", &mut o.corners, 0.0..=100.0, "", 0, false).on_hover_text("Redondeadas ↔ nítidas: cuánto tiene que girar el borde para ser una esquina");
-            pslider(ui, "Ignorar manchas", &mut o.specks, 0.0..=100.0, "", 0, false).on_hover_text("Las manchas más pequeñas que esto se funden con lo que las rodea");
+            pslider(ui, "Detalles", &mut o.detail, 0.0..=100.0, "", 0, false).tip("Menos trazados (más fáciles de editar) ↔ más detalles");
+            pslider(ui, "Suavizado de curva", &mut o.smooth, 0.0..=100.0, "", 0, false).tip("Sin suavizado ↔ curvas suaves");
+            pslider(ui, "Esquinas", &mut o.corners, 0.0..=100.0, "", 0, false).tip("Redondeadas ↔ nítidas: cuánto tiene que girar el borde para ser una esquina");
+            pslider(ui, "Ignorar manchas", &mut o.specks, 0.0..=100.0, "", 0, false).tip("Las manchas más pequeñas que esto se funden con lo que las rodea");
         });
         if o.kind == TraceKind::Outline {
             section(ui, &pal, "Fondo y objetos", None, |ui| {
@@ -742,7 +743,7 @@ impl App {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
                                 ui.painter().rect_filled(r, CornerRadius::same(4), Color32::from_rgb(c[0], c[1], c[2]));
                                 ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
-                                if ui.small_button("Automático").on_hover_text("El color más común en el borde de la imagen").clicked() {
+                                if ui.small_button("Automático").tip("El color más común en el borde de la imagen").clicked() {
                                     o.bg_color = None;
                                 }
                             }
@@ -751,7 +752,7 @@ impl App {
                             }
                         }
                         let label = if self.trace.picking { "Haz clic en la imagen…" } else { "Tomar en la imagen" };
-                        if ui.selectable_label(self.trace.picking, label).on_hover_text("El próximo clic en la imagen elige el color del fondo").clicked() {
+                        if ui.selectable_label(self.trace.picking, label).tip("El próximo clic en la imagen elige el color del fondo").clicked() {
                             self.trace.picking = !self.trace.picking;
                             if self.tool() != crate::tools::Tool::Trace {
                                 self.set_tool(crate::tools::Tool::Trace);
@@ -759,13 +760,13 @@ impl App {
                         }
                     });
                 }
-                ui.checkbox(&mut o.stacked, "Superponer trazados").on_hover_text("Cada zona tapa los huecos que cubren las de encima: no quedan rendijas entre colores. Sin esto, cada zona es exacta, con sus huecos.");
+                ui.checkbox(&mut o.stacked, "Superponer trazados").tip("Cada zona tapa los huecos que cubren las de encima: no quedan rendijas entre colores. Sin esto, cada zona es exacta, con sus huecos.");
                 if o.mode != TraceColors::Mono {
-                    ui.checkbox(&mut o.subpixel, "Bordes a la décima de píxel").on_hover_text("Lee los píxeles suaves de cada borde de la imagen para colocar la curva donde de verdad pasa el borde: una copia más fiel, sin escalones.");
+                    ui.checkbox(&mut o.subpixel, "Bordes a la décima de píxel").tip("Lee los píxeles suaves de cada borde de la imagen para colocar la curva donde de verdad pasa el borde: una copia más fiel, sin escalones.");
                 }
-                ui.checkbox(&mut o.merge, "Fusionar zonas del mismo color").on_hover_text("Todas las zonas de un color forman un solo trazado.");
-                ui.checkbox(&mut o.by_color, "Agrupar por color").on_hover_text("Un grupo por color en Capas.");
-                ui.checkbox(&mut o.contours, "Contornos de cómic").on_hover_text("Cada trazado con un borde oscuro, como un dibujo entintado.");
+                ui.checkbox(&mut o.merge, "Fusionar zonas del mismo color").tip("Todas las zonas de un color forman un solo trazado.");
+                ui.checkbox(&mut o.by_color, "Agrupar por color").tip("Un grupo por color en Capas.");
+                ui.checkbox(&mut o.contours, "Contornos de cómic").tip("Cada trazado con un borde oscuro, como un dibujo entintado.");
                 if o.contours {
                     pslider(ui, "Grosor del contorno", &mut o.contour_width, 0.25..=8.0, " pt", 2, false);
                 }
@@ -774,17 +775,17 @@ impl App {
             // several colours instead of bands), and the soft shading of each zone.
             if o.mode != TraceColors::Mono {
                 section(ui, &pal, "Degradados", Some(&mut o.detect_gradients), |ui| {
-                    ui.label(RichText::new("Donde el color pasa poco a poco de un tono a otro, un solo trazado con su degradado en vez de franjas de color.").size(11.0).color(pal.muted));
+                    crate::theme::note(ui, "Donde el color pasa poco a poco de un tono a otro, un solo trazado con su degradado en vez de franjas de color.");
                     let mut kinds = o.gradient_radial;
                     segmented(ui, &pal, &mut kinds, &[(true, "Lineales y radiales"), (false, "Solo lineales")], w);
                     o.gradient_radial = kinds;
-                    pslider(ui, "Sensibilidad", &mut o.gradient_soft, 0.0..=100.0, "", 0, false).on_hover_text("Cuánto puede cambiar el color de un píxel al siguiente dentro de un degradado: más, encuentra degradados más marcados");
+                    pslider(ui, "Sensibilidad", &mut o.gradient_soft, 0.0..=100.0, "", 0, false).tip("Cuánto puede cambiar el color de un píxel al siguiente dentro de un degradado: más, encuentra degradados más marcados");
                     let mut stops = o.gradient_stops as f32;
-                    if pslider(ui, "Colores por degradado", &mut stops, 2.0..=8.0, "", 0, false).on_hover_text("Las paradas de color que puede tener cada degradado").changed() {
+                    if pslider(ui, "Colores por degradado", &mut stops, 2.0..=8.0, "", 0, false).tip("Las paradas de color que puede tener cada degradado").changed() {
                         o.gradient_stops = stops.round() as u32;
                     }
                 });
-                ui.checkbox(&mut o.gradients, "Sombrear cada zona").on_hover_text("Cada zona de color plano lleva además un degradado lineal suave que sigue a la imagen.");
+                ui.checkbox(&mut o.gradients, "Sombrear cada zona").tip("Cada zona de color plano lleva además un degradado lineal suave que sigue a la imagen.");
             }
         } else {
             section(ui, &pal, "Líneas", None, |ui| {
@@ -861,7 +862,7 @@ impl App {
                     });
                     let ticked = self.trace.ticked.iter().filter(|t| **t).count();
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(ticked >= 2, egui::Button::new("Fusionar los marcados")).on_hover_text("Los colores marcados se unen en el primero").clicked() {
+                        if ui.add_enabled(ticked >= 2, egui::Button::new("Fusionar los marcados")).tip("Los colores marcados se unen en el primero").clicked() {
                             merge = true;
                         }
                         if ui.add_enabled(self.trace.fix.is_some(), egui::Button::new("Restablecer")).clicked() {

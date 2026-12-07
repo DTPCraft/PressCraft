@@ -11,6 +11,7 @@ use crate::model::*;
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke};
 use kurbo::{Affine, Point, Vec2};
+use crate::theme::Tip;
 
 /// The handles of a repeat on the Lienzo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,7 +456,7 @@ impl App {
             return;
         }
         let Some(mut r) = had.clone() else {
-            ui.label(RichText::new("Repite el objeto en copias vivas: alrededor de un centro, en filas y columnas, reflejado o en línea. Sus controles aparecen en el Lienzo.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Repite el objeto en copias vivas: alrededor de un centro, en filas y columnas, reflejado o en línea. Sus controles aparecen en el Lienzo.");
             return;
         };
         let u = " pt";
@@ -575,14 +576,14 @@ impl App {
             ui.label(RichText::new(format!("Bordado: {} puntadas en total ({} por copia, {copies} copias)", each * copies.max(1), each)).size(11.0).color(pal.muted));
         }
         ui.horizontal(|ui| {
-            if ui.button("Expandir").on_hover_text(format!("Convierte las {copies} copias en objetos, en un grupo")).clicked() {
+            if ui.button("Expandir").tip(format!("Convierte las {copies} copias en objetos, en un grupo")).clicked() {
                 self.expand_repeat();
             }
-            if ui.button("Quitar").on_hover_text("Deja solo el objeto").clicked() {
+            if ui.button("Quitar").tip("Deja solo el objeto").clicked() {
                 self.set_repeat(None);
             }
         });
-        ui.label(RichText::new(crate::keys::os("En el Lienzo: arrastra los controles de la repetición (⇧ ajusta a 15° o a la vertical); un clic en cualquier copia elige el objeto.")).size(11.0).color(pal.muted));
+        crate::theme::note(ui, "En el Lienzo, arrastra los controles de la repetición (⇧ ajusta a 15° o a la vertical); un clic en cualquier copia elige el objeto.");
     }
 
     /// PRESSCRAFT_TEST=repeat: an empty page with a radial flower, a grid of tiles, a mirrored

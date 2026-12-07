@@ -8,6 +8,7 @@ use crate::app::App;
 use crate::print::*;
 use crate::theme::{chevron, section, Dir, Pal};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Vec2};
+use crate::theme::Tip;
 
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id).num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| add(ui));
@@ -18,8 +19,8 @@ fn swatch(ui: &mut egui::Ui, rgb: [u8; 3]) {
     ui.painter().rect_filled(r, CornerRadius::same(3), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
 }
 
-fn note(ui: &mut egui::Ui, pal: &Pal, text: &str) {
-    ui.label(RichText::new(text).size(11.0).color(pal.muted));
+fn note(ui: &mut egui::Ui, _pal: &Pal, text: &str) {
+    crate::theme::note(ui, text);
 }
 
 /// A small button with the system's chevron (the sheets of the preview).
@@ -29,7 +30,7 @@ pub(crate) fn nav_button(ui: &mut egui::Ui, pal: &Pal, dir: Dir, enabled: bool, 
         ui.painter().rect_filled(r, CornerRadius::same(11), pal.hover);
     }
     chevron(ui.painter(), r.center(), 8.0, dir, if enabled { pal.ink } else { pal.faint });
-    enabled && resp.on_hover_text(tip).clicked()
+    enabled && resp.tip(tip).clicked()
 }
 
 pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
@@ -54,11 +55,11 @@ pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             ui.end_row();
         });
     });
-    section(ui, pal, "Páginas", None, |ui| {
+    section(ui, pal, "Lienzos", None, |ui| {
         ui.radio_value(&mut st.range, 0, "Todo el documento");
-        ui.radio_value(&mut st.range, 1, "Página actual");
+        ui.radio_value(&mut st.range, 1, "Lienzo actual");
         ui.horizontal(|ui| {
-            ui.radio_value(&mut st.range, 2, "Páginas:");
+            ui.radio_value(&mut st.range, 2, "Lienzos:");
             ui.add_enabled(st.range == 2, egui::TextEdit::singleline(&mut st.pages).desired_width(150.0));
         });
         ui.radio_value(&mut st.range, 3, "Selección");
@@ -88,8 +89,8 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             ui,
             pal,
             match st.color {
-                0 => "Una hoja por página, en color, como se ve en el Lienzo.",
-                1 => "Una hoja por página, en grises.",
+                0 => "Una hoja por Lienzo, en color, como se ve en el Lienzo.",
+                1 => "Una hoja por Lienzo, en grises.",
                 2 => "Una plancha por tinta de proceso (cian, magenta, amarillo y negro); las tintas planas se convierten a CMYK.",
                 _ => "Las planchas de proceso y una plancha para cada tinta plana del documento; lo que lleva una tinta plana se reserva en las demás.",
             },
@@ -103,7 +104,7 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             ui.label(RichText::new("Simular la trama de semitonos").size(12.0));
         });
         // Every ink at once: a lineature and a dot shape for all of them.
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Para todas").size(11.0).color(pal.muted));
             crate::theme::combo("print-lpi-all").width(96.0).selected_text("Lineatura…").show_ui(ui, |ui| {
                 for l in LPIS {
@@ -132,26 +133,61 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         // One row per ink: plate, colour, name, lineature, angle, dot.
         let spots_shown = st.color == 3;
         let rows = 4 + if spots_shown { st.spots.len() } else { 0 };
+        if ui.available_width() < 430.0 {
+            for i in 0..rows {
+                let (name, rgb) = if i < 4 { (INKS[i].0.to_string(), INKS[i].1) } else { (st.spots[i - 4].name.clone(), st.spots[i - 4].rgb()) };
+                egui::Frame::NONE.fill(pal.field).corner_radius(6.0).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        {
+                            let print = if i < 4 { &mut st.plates[i] } else { &mut st.spots[i - 4].print };
+                            ui.add_enabled(separated, egui::Checkbox::without_text(print)).tip("Imprimir su plancha");
+                        }
+                        swatch(ui, rgb);
+                        let dot_w = 92.0;
+                        let name_w = (ui.available_width() - dot_w - 8.0).max(30.0);
+                        ui.allocate_ui_with_layout(Vec2::new(name_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).tip(&name);
+                        });
+                        let dot = if i < 4 { &mut st.dots[i] } else { &mut st.spots[i - 4].dot };
+                        crate::theme::combo(("print-dot", i)).width(dot_w - 6.0).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
+                            for (k, d) in DOTS.iter().enumerate() {
+                                ui.selectable_value(dot, k as u8, *d);
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        let (lpi, angle) = if i < 4 { (&mut st.lpis[i], &mut st.angles[i]) } else {
+                            let s = &mut st.spots[i - 4];
+                            (&mut s.lpi, &mut s.angle)
+                        };
+                        crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp"))).tip("Lineatura de esta tinta (desde 1 lpp)");
+                        crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).tip("Ángulo de su trama");
+                    });
+                });
+                ui.add_space(3.0);
+            }
+        } else {
         egui::Grid::new("print-inks").num_columns(6).spacing([6.0, 5.0]).show(ui, |ui| {
             for i in 0..rows {
                 let (name, rgb) = if i < 4 { (INKS[i].0.to_string(), INKS[i].1) } else { (st.spots[i - 4].name.clone(), st.spots[i - 4].rgb()) };
                 {
                     let print = if i < 4 { &mut st.plates[i] } else { &mut st.spots[i - 4].print };
-                    ui.add_enabled(separated, egui::Checkbox::without_text(print)).on_hover_text("Imprimir su plancha");
+                    ui.add_enabled(separated, egui::Checkbox::without_text(print)).tip("Imprimir su plancha");
                 }
                 ui.horizontal(|ui| {
                     swatch(ui, rgb);
                     ui.allocate_ui_with_layout(Vec2::new(96.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(96.0);
-                        ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).on_hover_text(&name);
+                        ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).tip(&name);
                     });
                 });
                 let (lpi, angle, dot) = if i < 4 { (&mut st.lpis[i], &mut st.angles[i], &mut st.dots[i]) } else {
                     let s = &mut st.spots[i - 4];
                     (&mut s.lpi, &mut s.angle, &mut s.dot)
                 };
-                crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp"))).on_hover_text("Lineatura de esta tinta (desde 1 lpp)");
-                crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).on_hover_text("Ángulo de su trama");
+                crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp"))).tip("Lineatura de esta tinta (desde 1 lpp)");
+                crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).tip("Ángulo de su trama");
                 crate::theme::combo(("print-dot", i)).width(84.0).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
                     for (k, d) in DOTS.iter().enumerate() {
                         ui.selectable_value(dot, k as u8, *d);
@@ -160,6 +196,7 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
                 ui.end_row();
             }
         });
+        }
         if st.color != 3 && !st.spots.is_empty() {
             note(ui, pal, &format!("El documento tiene {} tinta(s) plana(s): elige «Tintas planas» para darles su plancha y su trama.", st.spots.len()));
         }
@@ -185,7 +222,7 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
 pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Posición y tamaño", None, |ui| {
         ui.radio_value(&mut st.position, 0, "Como en el documento");
-        ui.radio_value(&mut st.position, 1, "Ajustar a la página");
+        ui.radio_value(&mut st.position, 1, "Ajustar al Lienzo");
         ui.radio_value(&mut st.position, 2, "Cambiar la posición:");
         ui.add_enabled_ui(st.position == 2, |ui| {
             crate::theme::segmented(ui, pal, &mut st.anchor, &[(0, "Centro"), (1, "Arriba a la izquierda")], 260.0);
@@ -243,11 +280,11 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         });
         let (c, r) = st.grid();
         let what = match st.imposition {
-            3 => "Cada hoja lleva dos páginas, en el orden de un folleto grapado por el centro; las hojas interiores acercan sus páginas al lomo según el deslizamiento.".to_string(),
-            4 if st.order == 2 => format!("{} páginas por hoja: corta la pila y coloca un montón sobre otro para que salgan en orden.", c * r),
-            5 => format!("Cada página se repite {} veces en su hoja.", c * r),
-            0 => "Una página por hoja.".to_string(),
-            _ => format!("{} páginas por hoja.", c * r),
+            3 => "Cada hoja lleva dos Lienzos, en el orden de un folleto grapado por el centro; las hojas interiores acercan sus Lienzos al lomo según el deslizamiento.".to_string(),
+            4 if st.order == 2 => format!("{} Lienzos por hoja: corta la pila y coloca un montón sobre otro para que salgan en orden.", c * r),
+            5 => format!("Cada Lienzo se repite {} veces en su hoja.", c * r),
+            0 => "Un Lienzo por hoja.".to_string(),
+            _ => format!("{} Lienzos por hoja.", c * r),
         };
         note(ui, pal, &what);
     });
@@ -290,8 +327,8 @@ pub(crate) fn marks(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         ui.checkbox(&mut st.densitometer, "Escala de densitómetro");
     });
     section(ui, pal, "Información", None, |ui| {
-        ui.checkbox(&mut st.file_info, "Nombre del archivo y página");
-        ui.checkbox(&mut st.page_numbers, "Números de página");
+        ui.checkbox(&mut st.file_info, "Nombre del archivo y Lienzo");
+        ui.checkbox(&mut st.page_numbers, "Números de Lienzo");
         ui.checkbox(&mut st.plate_info, "Plancha, lineatura y ángulo");
     });
 }
@@ -404,7 +441,7 @@ impl App {
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Ajuste avanzado").on_hover_text("Las hojas en grande en la ventana, con todas las opciones de impresión y preimpresión, y la imposición página a página (girar cada página y elegir qué página va en cada casilla)").clicked() {
+                if ui.button("Ajuste avanzado").tip("Las hojas en grande en la ventana, con todas las opciones de impresión y preimpresión, y la imposición Lienzo a Lienzo (girar cada Lienzo y elegir qué Lienzo va en cada casilla)").clicked() {
                     preview_app = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

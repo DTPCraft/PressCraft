@@ -183,7 +183,7 @@ fn parse_unguarded(bytes: &[u8]) -> Result<PdfDoc, String> {
     let doc = Doc::open(bytes)?;
     let pages = doc.pages();
     if pages.is_empty() {
-        return Err("PDF dañado: no tiene páginas".into());
+        return Err("PDF dañado: no tiene Lienzos".into());
     }
     let off = Rc::new(doc.off_ocgs());
     Ok(PdfDoc { pages: pages.iter().map(|p| render_page(&doc, p, &off)).collect() })

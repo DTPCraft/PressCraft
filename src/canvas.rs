@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use kurbo::{Affine, Point};
+use crate::theme::Tip;
 
 pub const RULER: f32 = 18.0;
 
@@ -511,6 +512,7 @@ impl App {
             self.paint_knife(&painter);
             self.paint_cut_trails(&painter);
             self.paint_dim_draft(&painter);
+            self.paint_measure(&painter);
             self.paint_move_distances(&painter);
             // A gradient colour chosen on the Lienzo: its colour card beside it.
             self.grad_stop_popover(ui.ctx());
@@ -1303,17 +1305,17 @@ impl App {
             }
         }
         let here = self.docs[self.active].pages().get(page).and_then(|p| p.origin).map(|(x, y)| Point::new(x, y));
-        let rc = rc.on_hover_text(crate::keys::os("Punto cero de las reglas: arrástralo a cualquier sitio de la página o del Lienzo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todas las páginas."));
+        let rc = rc.tip(crate::keys::os("Punto cero de las reglas: arrástralo a cualquier sitio del Lienzo (se ajusta a objetos, guías, márgenes y sangrado). Doble clic lo devuelve a la esquina. Con ⌥, en todos los Lienzos."));
         rc.context_menu(|ui| {
             if ui.button("Devolver el punto cero a la esquina").clicked() {
                 zero_act = Some((None, false));
                 ui.close();
             }
-            if ui.button("Devolverlo en todas las páginas").clicked() {
+            if ui.button("Devolverlo en todos los Lienzos").clicked() {
                 zero_act = Some((None, true));
                 ui.close();
             }
-            if ui.add_enabled(here.is_some(), egui::Button::new("Usar este punto cero en todas las páginas")).clicked() {
+            if ui.add_enabled(here.is_some(), egui::Button::new("Usar este punto cero en todos los Lienzos")).clicked() {
                 zero_act = Some((here, true));
                 ui.close();
             }
@@ -1321,9 +1323,9 @@ impl App {
         if let Some((p, all)) = zero_act {
             let label = match (p.is_some(), all) {
                 (true, false) => "Punto cero",
-                (true, true) => "Punto cero en todas las páginas",
+                (true, true) => "Punto cero en todos los Lienzos",
                 (false, false) => "Restablecer el punto cero",
-                (false, true) => "Restablecer el punto cero en todas las páginas",
+                (false, true) => "Restablecer el punto cero en todos los Lienzos",
             };
             self.edit(label, |t| {
                 let cur = t.page;
@@ -1367,7 +1369,7 @@ impl App {
                     if inside {
                         // On every page with ⌥, or when the page options say so.
                         let all = ui.input(|i| i.modifiers.alt) || self.docs[self.active].doc.look.guides_all;
-                        self.edit(if all { "Nueva guía en todas las páginas" } else { "Nueva guía" }, |tab| {
+                        self.edit(if all { "Nueva guía en todos los Lienzos" } else { "Nueva guía" }, |tab| {
                             let cur = tab.page;
                             for (i, p) in tab.pages_mut().iter_mut().enumerate() {
                                 if all || i == cur {

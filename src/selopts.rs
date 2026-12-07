@@ -10,6 +10,7 @@ use crate::menus::{Action, AlignTo};
 use crate::model::*;
 use eframe::egui::{self, RichText, Vec2};
 use kurbo::{Affine, Point};
+use crate::theme::Tip;
 
 /// What alignment measures against.
 pub const ALIGN_TO: [(u8, &str); 3] = [(0, "Lienzo"), (1, "Objetos"), (2, "Primer elegido")];
@@ -36,7 +37,7 @@ impl App {
         let sel: Vec<Node> = tab.selected().into_iter().cloned().collect();
         let nodes_chosen = self.node_sel.is_some() && (self.node_more.len() + 1) >= 2;
         if sel.is_empty() && !nodes_chosen {
-            ui.label(RichText::new("Elige un objeto en el Lienzo para ver su posición, tamaño, duplicación, organización, alineación, extrusión y efectos.").size(11.0).color(pal.muted));
+            ui.label(RichText::new("Sin selección").size(11.0).color(pal.muted)).tip("Elige un objeto en el Lienzo para ver su posición, tamaño, duplicación, organización, alineación, extrusión y efectos.");
             return;
         }
         section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
@@ -178,7 +179,7 @@ impl App {
             });
         });
         if !nodes {
-            ui.label(RichText::new("Doble clic en una forma y elige dos nodos o más (⇧ clic o un recuadro) para alinearlos o distribuirlos.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Doble clic en una forma y elige dos nodos o más (⇧ clic o un recuadro) para alinearlos o distribuirlos.");
         }
         if let Some(a) = node_act {
             self.align_nodes(a);

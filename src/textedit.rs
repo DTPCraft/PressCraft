@@ -744,7 +744,7 @@ impl App {
 
     /// Fills the selected frames' stories with placeholder text (Texto › Rellenar con texto falso).
     pub fn fill_placeholder(&mut self) {
-        const LOREM: &str = "Las palabras llegan en orden y ocupan su lugar en la columna, línea a línea, hasta que el marco se llena y el texto sigue en el siguiente. Este párrafo de relleno sirve para ver la tipografía, el interlineado y el color de la página antes de tener el texto definitivo.";
+        const LOREM: &str = "Las palabras llegan en orden y ocupan su lugar en la columna, línea a línea, hasta que el marco se llena y el texto sigue en el siguiente. Este párrafo de relleno sirve para ver la tipografía, el interlineado y el color del Lienzo antes de tener el texto definitivo.";
         let Some(tab) = self.tab() else { return };
         let ids: Vec<u64> = tab.sel.clone();
         if let Some(te) = tab.text.clone() {

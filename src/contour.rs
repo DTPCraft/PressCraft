@@ -210,7 +210,7 @@ impl App {
                     clear = crate::dialogs_ui::secondary(ui, "Quitar silueta");
                 }
             });
-            ui.add(egui::Label::new(RichText::new("Arrastra desde el borde de un objeto hacia fuera para una silueta exterior, o hacia su centro para una interior. Los pasos van del color del objeto al del último paso.").size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, "Arrastra desde el borde de un objeto hacia fuera para una silueta exterior, o hacia su centro para una interior. Los pasos van del color del objeto al del último paso.");
         });
         if c != before {
             self.contour_draft = c.clone();

@@ -397,37 +397,37 @@ impl App {
                 "Documento".to_string(),
                 vec![
                     sub(
-                        "Páginas",
+                        "Lienzos",
                         vec![
-                            a("Añadir página", A::AddPage, Some("Alt+Cmd+N")),
-                            a("Insertar páginas…", A::InsertPages, None),
-                            a("Duplicar página", A::DuplicatePage, None),
-                            a("Eliminar página", A::DeletePage, None),
+                            a("Añadir Lienzo", A::AddPage, Some("Alt+Cmd+N")),
+                            a("Insertar Lienzos…", A::InsertPages, None),
+                            a("Duplicar Lienzo", A::DuplicatePage, None),
+                            a("Eliminar Lienzo", A::DeletePage, None),
                             S(),
-                            a("Primera página", A::FirstPage, None),
-                            a("Página anterior", A::PrevPage, None),
-                            a("Página siguiente", A::NextPage, None),
-                            a("Última página", A::LastPage, None),
-                            a("Ir a página…", A::GoToPage, None),
+                            a("Primer Lienzo", A::FirstPage, None),
+                            a("Lienzo anterior", A::PrevPage, None),
+                            a("Lienzo siguiente", A::NextPage, None),
+                            a("Último Lienzo", A::LastPage, None),
+                            a("Ir a Lienzo…", A::GoToPage, None),
                         ],
                     ),
-                    sub("Páginas maestras", {
-                        let mut v = vec![ck("Editar páginas maestras", A::MasterView, None, tab.map(|t| t.masters_view).unwrap_or(false)), a("Nueva página maestra", A::NewMaster, None), a("Nueva maestra desde esta página", A::MasterFromPage, None), a("Editar la maestra de esta página", A::EditMaster, None), S(), a("Aplicar [Ninguna]", A::ApplyMaster(None), None)];
+                    sub("Lienzos maestros", {
+                        let mut v = vec![ck("Editar Lienzos maestros", A::MasterView, None, tab.map(|t| t.masters_view).unwrap_or(false)), a("Nuevo Lienzo maestro", A::NewMaster, None), a("Nueva maestra desde este Lienzo", A::MasterFromPage, None), a("Editar la maestra de este Lienzo", A::EditMaster, None), S(), a("Aplicar [Ninguna]", A::ApplyMaster(None), None)];
                         for (i, m) in masters.iter().enumerate() {
                             v.push(a(&format!("Aplicar «{m}»"), A::ApplyMaster(Some(i)), None));
                         }
                         if !masters.is_empty() {
                             v.push(S());
                             for (i, m) in masters.iter().enumerate() {
-                                v.push(a(&format!("Aplicar «{m}» a todas las páginas"), A::ApplyMasterAll(Some(i)), None));
+                                v.push(a(&format!("Aplicar «{m}» a todos los Lienzos"), A::ApplyMasterAll(Some(i)), None));
                             }
                         }
                         v
                     }),
                     a("Márgenes y columnas…", A::MarginsColumns, None),
                     a("Crear guías…", A::CreateGuides, None),
-                    a("Borrar guías de la página", A::ClearGuides, None),
-                    a("Numeración de páginas…", A::Numbering, None),
+                    a("Borrar guías del Lienzo", A::ClearGuides, None),
+                    a("Numeración de Lienzos…", A::Numbering, None),
                     S(),
                     a("Tamaño de imagen…", A::ImageSize, Some("Alt+Cmd+I")),
                     a("Tamaño del Lienzo…", A::CanvasSize, Some("Alt+Cmd+C")),
@@ -504,7 +504,7 @@ impl App {
                         "Insertar",
                         vec![
                             a("Texto de relleno", A::FillPlaceholder, None),
-                            sub("Campos", vec![a("Número de página", A::InsertChar("#"), None)]),
+                            sub("Campos", vec![a("Número de Lienzo", A::InsertChar("#"), None)]),
                             sub(
                                 "Símbolos",
                                 vec![
@@ -734,7 +734,7 @@ impl App {
                 vec![
                     a("Acercar", A::ZoomIn, Some("Cmd+=")),
                     a("Alejar", A::ZoomOut, Some("Cmd+-")),
-                    a("Encajar página en la ventana", A::FitPage, Some("Cmd+0")),
+                    a("Encajar Lienzo en la ventana", A::FitPage, Some("Cmd+0")),
                     a("Encajar pliego en la ventana", A::FitSpread, Some("Alt+Cmd+0")),
                     a("Tamaño real (100 %)", A::ActualSize, Some("Cmd+1")),
                     a("200 %", A::ZoomTo(200), Some("Cmd+2")),

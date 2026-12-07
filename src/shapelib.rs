@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::model::*;
 use eframe::egui;
 use kurbo::{Affine, BezPath, PathEl, Shape as _};
+use crate::theme::Tip;
 
 /// One shape of a library.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, Default)]
@@ -160,8 +161,6 @@ impl App {
     /// The libraries' card in «Formas y figuras»: keep the selection as a shape, make, rename
     /// and delete libraries and shapes.
     pub(crate) fn libraries_card(&mut self, ui: &mut egui::Ui) {
-        use egui::RichText;
-        let pal = self.pal;
         let now = ui.input(|i| i.time);
         let has_shapes = self.tab().map(|t| t.selected().iter().any(|n| matches!(n.kind, Kind::Shape(_) | Kind::Group))).unwrap_or(false);
         let key = egui::Id::new("shape-lib-current");
@@ -169,7 +168,7 @@ impl App {
         let n = self.settings.shape_libs.len();
         cur = cur.min(n.saturating_sub(1));
         if n == 0 {
-            ui.label(RichText::new("Dibuja una forma, elígela y guárdala aquí: aparecerá en la lista de formas, en todos tus documentos.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Dibuja una forma, elígela y guárdala aquí: aparecerá en la lista de formas, en todos tus documentos.");
         } else {
             ui.horizontal(|ui| {
                 ui.label("Biblioteca");
@@ -191,7 +190,7 @@ impl App {
         }
         ui.data_mut(|d| d.insert_temp(key, cur));
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(has_shapes, egui::Button::new(if n == 0 { "Guardar la selección" } else { "Añadir la selección" })).on_hover_text("La forma elegida (o varias, como una sola) pasa a la biblioteca").clicked() {
+            if ui.add_enabled(has_shapes, egui::Button::new(if n == 0 { "Guardar la selección" } else { "Añadir la selección" })).tip("La forma elegida (o varias, como una sola) pasa a la biblioteca").clicked() {
                 self.add_selection_to_library((n > 0).then_some(cur), now);
             }
             if ui.button("Nueva biblioteca").clicked() {
@@ -200,7 +199,7 @@ impl App {
                 self.settings.save();
                 ui.data_mut(|d| d.insert_temp(key, k - 1));
             }
-            if n > 0 && ui.button("Borrar la biblioteca").on_hover_text("Borra la biblioteca y sus formas").clicked() {
+            if n > 0 && ui.button("Borrar la biblioteca").tip("Borra la biblioteca y sus formas").clicked() {
                 self.settings.shape_libs.remove(cur);
                 if self.shape_opts.user.map(|(l, _)| l as usize == cur).unwrap_or(false) {
                     self.shape_opts.user = None;

@@ -6,6 +6,7 @@ use crate::app::{App, ColorTarget, Persona};
 use crate::model::*;
 use crate::theme::{section_title, Pal};
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 pub const P_COLOR: u8 = 0;
 pub const P_SWATCHES: u8 = 1;
@@ -36,6 +37,11 @@ pub const P_SYMBOLS: u8 = 35;
 /// Style: what the selection looks like (its text, fills, strokes, effects) and the styles saved.
 pub const P_STYLE: u8 = 36;
 
+/// Where a palette's descriptions are kept for its title's pop-up help.
+pub fn palette_notes_id(id: u8) -> egui::Id {
+    egui::Id::new(("palette-notes", id))
+}
+
 pub fn panel_name(id: u8) -> (&'static str, &'static str) {
     match id {
         P_COLOR => ("Color", "palette"),
@@ -60,7 +66,7 @@ pub fn panel_name(id: u8) -> (&'static str, &'static str) {
         P_PROPERTIES => ("Propiedades", "properties"),
         P_FILL => ("Relleno", "paint-bucket"),
         P_OUTLINE => ("Trazado", "outline-pen"),
-        P_PAGES => ("Páginas", "file-stack"),
+        P_PAGES => ("Lienzos", "file-stack"),
         P_SYMBOLS => ("Símbolos", "component"),
         P_STYLE => ("Estilo", "shapes"),
         _ => ("Alinear", "align-center-horizontal"),
@@ -94,7 +100,10 @@ impl App {
 
     pub(crate) fn panel(&mut self, ui: &mut egui::Ui, id: u8) {
         let right = ui.max_rect().right();
+        // What the palette describes outside its sections is its title's pop-up help.
+        let before = crate::theme::notes_begin(ui, palette_notes_id(id));
         let r = ui.scope(|ui| self.panel_body(ui, id)).response.rect;
+        crate::theme::notes_end(ui, before);
         crate::theme::note_overflow(panel_name(id).0, r.right() - right);
     }
 
@@ -372,7 +381,7 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.selectable_label(harmony, "Armonías").on_hover_text("La rueda de colores con sus armonías").clicked() {
+            if ui.selectable_label(harmony, "Armonías").tip("La rueda de colores con sus armonías").clicked() {
                 harmony = true;
             }
         });
@@ -404,7 +413,7 @@ impl App {
             let (cr, cresp) = ui.allocate_exact_size(Vec2::new(30.0, 18.0), Sense::drag());
             crate::theme::paint_chip(ui.painter(), cr, &Paint::Solid(c), 4.0);
             crate::dropstyle::source(&cresp, crate::dropstyle::StyleDrop::Color(c));
-            cresp.on_hover_text(crate::keys::os("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo"));
+            cresp.tip(crate::keys::os("Arrastra el color a un objeto: relleno; a su borde o con ⌥, trazo"));
             ui.label(RichText::new("Hex").size(11.0).color(pal.muted));
             let hex_key = egui::Id::new(("color-hex", key));
             let mut s = ui.data(|d| d.get_temp::<String>(hex_key)).unwrap_or_else(|| c.to_hex());
@@ -650,7 +659,7 @@ impl App {
                         _ if in_sel => format!("{tip} · en la selección"),
                         _ => tip,
                     };
-                    let resp = resp.on_hover_text(tip);
+                    let resp = resp.tip(tip);
                     if resp.double_clicked() {
                         draft = SwatchDraft::of(idx, s);
                     } else if resp.clicked() {
@@ -676,10 +685,10 @@ impl App {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("+ Color actual").on_hover_text("Guarda el color actual como muestra del documento").clicked() {
+            if ui.button("+ Color actual").tip("Guarda el color actual como muestra del documento").clicked() {
                 self.add_swatch(current);
             }
-            if ui.button("+ Tinta plana").on_hover_text("Una tinta con nombre que se imprime en su propia plancha, con su lineatura (Imprimir ▸ Salida ▸ Tintas planas)").clicked() {
+            if ui.button("+ Tinta plana").tip("Una tinta con nombre que se imprime en su propia plancha, con su lineatura (Imprimir ▸ Salida ▸ Tintas planas)").clicked() {
                 let n = swatches.iter().filter(|s| s.spot).count() + 1;
                 let c = current;
                 draft = SwatchDraft { open: true, edit: None, name: format!("Tinta plana {n}"), color: [c.r, c.g, c.b, 1.0], spot: true };
@@ -781,11 +790,11 @@ impl App {
         // A spot ink (or a tint of one) as the colour: how much of the ink, its tint.
         if let Some((name, ink, k)) = swatches.iter().filter(|s| s.spot).find_map(|s| crate::spot::tint_of(current, s.color).map(|k| (s.name.clone(), s.color, k))) {
             let mut pct = k * 100.0;
-            if crate::theme::pslider(ui, &format!("Matiz de «{name}»"), &mut pct, 0.0..=100.0, " %", 0, false).on_hover_text("El porcentaje de la tinta plana: se imprime en su plancha con esa trama").changed() {
+            if crate::theme::pslider(ui, &format!("Matiz de «{name}»"), &mut pct, 0.0..=100.0, " %", 0, false).tip("El porcentaje de la tinta plana: se imprime en su plancha con esa trama").changed() {
                 pick = Some(Paint::Solid(crate::spot::tint(ink, pct / 100.0)));
             }
         }
-        ui.label(RichText::new(crate::keys::os("Clic aplica la muestra; arrástrala a cualquier objeto (al borde o con ⌥, a su trazo). Doble clic la edita; clic derecho, más opciones. Las tintas planas llevan la marca ◉ y su matiz se elige debajo.")).size(11.0).color(pal.muted));
+        crate::theme::note(ui, "Clic aplica la muestra; arrástrala a un objeto (a su borde o con ⌥, a su trazado). Doble clic la edita y clic derecho da más opciones. Las tintas planas llevan ◉.");
         if let Some(i) = toggle_spot {
             self.edit("Tinta plana", |t| {
                 if let Some(s) = t.doc.swatches.get_mut(i) {
@@ -808,7 +817,7 @@ impl App {
         let Some(tab) = self.tab() else { return };
         let sel = tab.first_selected().and_then(|n| if let Kind::Shape(s) = &n.kind { Some((n.id, s.fill.clone())) } else { None });
         let Some((id, fill)) = sel else {
-            ui.label(RichText::new("Selecciona una forma para editar su degradado. La herramienta Degradado (G) lo dibuja arrastrando.").size(12.0).color(pal.muted));
+            ui.label(RichText::new("Sin forma elegida").size(12.0).color(pal.muted)).tip("Selecciona una forma para editar su degradado. La herramienta Degradado (G) lo dibuja arrastrando.");
             return;
         };
         let mut kind = match &fill {
@@ -945,7 +954,7 @@ impl App {
                 ui.painter().line_segment([egui::pos2(x, r.bottom()), egui::pos2(x, r.bottom() - v * (r.height() - 4.0))], Stroke::new(r.width() / 256.0 + 0.4, *col));
             }
         }
-        ui.label(RichText::new("Rojo, verde, azul y luminosidad de la página actual.").size(11.0).color(pal.muted));
+        crate::theme::note(ui, "Rojo, verde, azul y luminosidad del Lienzo actual.");
     }
 
     fn panel_navigator(&mut self, ui: &mut egui::Ui) {
@@ -1039,7 +1048,7 @@ impl App {
                 item(ui, "Píxeles seleccionados", format!("{:.0} × {:.0} px", (x1 - x0) as f64 * f, (y1 - y0) as f64 * f));
             }
         }
-        item(ui, "Documento", format!("{} página{} · {:.0} ppp", tab.doc.pages.len(), if tab.doc.pages.len() == 1 { "" } else { "s" }, tab.doc.dpi));
+        item(ui, "Documento", format!("{} Lienzo{} · {:.0} ppp", tab.doc.pages.len(), if tab.doc.pages.len() == 1 { "" } else { "s" }, tab.doc.dpi));
         let mut counts = (0, 0, 0, 0);
         tab.doc.all_nodes(&mut |n| match n.kind {
             Kind::Shape(_) => counts.0 += 1,

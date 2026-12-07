@@ -8,9 +8,10 @@ use crate::app::{App, DocTab};
 use crate::model::*;
 use crate::pack::{self, Material, PackKind, Package, Solid, MM};
 use crate::tools::Tool;
-use eframe::egui::{self, Color32, RichText, Vec2};
+use eframe::egui::{self, Color32, Vec2};
 use kurbo::{Affine, Point};
 use std::sync::Arc;
+use crate::theme::Tip;
 
 pub struct PackState {
     /// The kind new packages get.
@@ -292,7 +293,7 @@ impl App {
                     }
                 });
             }
-            ui.add(egui::Label::new(RichText::new(kind_now.hint()).size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, kind_now.hint());
             if let Some(k) = chosen {
                 self.pack.kind = k;
                 if let Some(id) = target {
@@ -305,8 +306,8 @@ impl App {
                 }
             }
             if target.is_none() {
-                ui.add(egui::Label::new(RichText::new("Haz clic en el Lienzo con la herramienta Envase para crearlo; queda elegido con la herramienta Selección.").size(11.0).color(pal.muted)).wrap());
-                if crate::dialogs_ui::primary(ui, &pal, "Crear en la página") {
+                crate::theme::note(ui, "Clic en el Lienzo con la herramienta Envase para crearlo; queda elegido con la herramienta Selección.");
+                if crate::dialogs_ui::primary(ui, &pal, "Crear en el Lienzo") {
                     let k = self.pack.kind;
                     self.pack_insert(k);
                 }
@@ -440,19 +441,19 @@ impl App {
             if p != p0 {
                 self.pack_live(id, "Troquel", |q| *q = p);
             }
-            ui.add(egui::Label::new(RichText::new("Corte y Hendido son tintas planas: se imprimen en sus propias planchas y el troquel se exporta solo.").size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, "Corte y Hendido son tintas planas: se imprimen en sus propias planchas y el troquel se exporta solo.");
         });
         // The package folded.
         section(ui, &pal, "Vista 3D", None, |ui| self.pack_view(ui, id, &p0));
         section(ui, &pal, "Exportar troquel", None, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (label, ext, tip) in [("PDF", "pdf", "PDF vectorial con las tintas planas Corte y Hendido"), ("DXF", "dxf", "Para mesas de corte y plotters (capas CORTE, HENDIDO y SANGRADO)"), ("SVG", "svg", "Para cortadoras y editores vectoriales")] {
-                    if ui.button(label).on_hover_text(tip).clicked() {
+                    if ui.button(label).tip(tip).clicked() {
                         self.pack_export(id, ext);
                     }
                 }
             });
-            if ui.button("Convertir en objetos").on_hover_text("El troquel como trazados editables en Draw y Form").clicked() {
+            if ui.button("Convertir en objetos").tip("El troquel como trazados editables en Draw y Form").clicked() {
                 self.pack_expand(id);
             }
         });
@@ -514,7 +515,7 @@ impl App {
             self.pack.yaw = (self.pack.yaw + d.x as f64 * 0.6) % 360.0;
             self.pack.pitch = (self.pack.pitch + d.y as f64 * 0.4).clamp(-85.0, 85.0);
         }
-        ui.add(egui::Label::new(RichText::new("Arrastra para girarlo. El diseño de la página se ve en sus caras.").size(11.0).color(pal.muted)).wrap());
+        crate::theme::note(ui, "Arrastra para girarlo. El diseño del Lienzo se ve en sus caras.");
         let mut fold = self.pack.fold * 100.0;
         if crate::theme::pslider(ui, "Plegado", &mut fold, 0.0..=100.0, " %", 0, false).changed() {
             self.pack.fold = fold / 100.0;
@@ -522,7 +523,7 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             let folded = self.pack.fold > 0.5;
-            if ui.button(if folded { "Desplegar" } else { "Plegar" }).on_hover_text("Lo pliega o despliega paso a paso").clicked() {
+            if ui.button(if folded { "Desplegar" } else { "Plegar" }).tip("Lo pliega o despliega paso a paso").clicked() {
                 self.pack.anim = Some((now, self.pack.fold, if folded { 0.0 } else { 1.0 }));
                 ui.ctx().request_repaint();
             }

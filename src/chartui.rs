@@ -10,6 +10,7 @@ use crate::model::*;
 use crate::tools::Tool;
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use kurbo::{Affine, Point};
+use crate::theme::Tip;
 
 #[derive(Default)]
 pub struct ChartState {
@@ -282,14 +283,14 @@ impl App {
                 }
             });
             if part.movable() {
-                ui.label(RichText::new("Arrástralo en el Lienzo para llevarlo a otro sitio.").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Arrástralo en el Lienzo para llevarlo a otro sitio.");
                 if (l.dx != 0.0 || l.dy != 0.0) && ui.button("Volver a su sitio").clicked() {
                     l.dx = 0.0;
                     l.dy = 0.0;
                     ch = true;
                 }
             }
-            if !lk.is_plain() && ui.button("Como el resto del gráfico").on_hover_text("Quita su tamaño, color, peso y sitio propios").clicked() {
+            if !lk.is_plain() && ui.button("Como el resto del gráfico").tip("Quita su tamaño, color, peso y sitio propios").clicked() {
                 l = chart::PartLook::default();
                 ch = true;
             }
@@ -476,7 +477,7 @@ impl App {
                     }
                 });
             }
-            ui.label(RichText::new(kind_now.hint()).size(11.0).color(pal.muted));
+            crate::theme::note(ui, kind_now.hint());
             if let Some(k) = chosen {
                 self.shape_opts.chart = k;
                 if let Some(id) = target {
@@ -502,17 +503,17 @@ impl App {
                             self.chart.data = Some(id);
                             self.chart.cell = None;
                         }
-                        if ui.button("Filas ⇄ columnas").on_hover_text("Las filas pasan a ser las series y las series las filas (Numbers: «Trazar filas como series»)").clicked() {
+                        if ui.button("Filas ⇄ columnas").tip("Las filas pasan a ser las series y las series, las filas").clicked() {
                             self.chart_edit(id, "Intercambiar filas y columnas", |c| c.transpose());
                         }
-                        if ui.button("Datos de ejemplo").on_hover_text("Cambia sus datos por un ejemplo de este tipo de gráfico").clicked() {
+                        if ui.button("Datos de ejemplo").tip("Cambia sus datos por un ejemplo de este tipo de gráfico").clicked() {
                             let k = c.kind;
                             self.chart_edit(id, "Datos de ejemplo", |c| c.set_example(k));
                         }
                     });
                 }
                 _ => {
-                    ui.label(RichText::new("Haz clic en el Lienzo para un gráfico nuevo de este tipo, o arrastra para darle el tamaño.").size(11.0).color(pal.muted));
+                    crate::theme::note(ui, "Clic en el Lienzo para un gráfico nuevo de este tipo, o arrastra para darle el tamaño.");
                     if ui.button("Insertar un gráfico").clicked() {
                         let k = self.shape_opts.chart;
                         self.chart_insert(k);
@@ -532,16 +533,16 @@ impl App {
         self.chart_series_card(ui, id, &c);
         section(ui, &pal, "Organizar", None, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Copiar los datos").on_hover_text("Como una tabla con tabuladores, para pegarla en Numbers, Excel o LibreOffice").clicked() {
+                if ui.button("Copiar los datos").tip("Como una tabla con tabuladores, para pegarla en una hoja de cálculo").clicked() {
                     set_clipboard_text(&c.to_tsv());
                     let now = self.chart.now;
                     self.notify("Datos del gráfico copiados.", now);
                 }
-                if ui.button("Convertir en objetos").on_hover_text("Formas, líneas y marcos de texto agrupados, para editarlos uno a uno en Draw, Form y Pixel").clicked() {
+                if ui.button("Convertir en objetos").tip("Formas, líneas y marcos de texto agrupados, para editarlos uno a uno en Draw, Form y Pixel").clicked() {
                     self.chart_expand(id);
                 }
             });
-            ui.label(RichText::new("El fondo y el borde del gráfico son el relleno y el trazo del objeto: cámbialos en Color y Estilo como en cualquier forma.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "El fondo y el borde del gráfico son el relleno y el trazado del objeto: cámbialos como en cualquier forma.");
         });
     }
 
@@ -564,7 +565,7 @@ impl App {
                         ui.painter().rect_filled(cr, 2.0, Color32::from_rgb((col >> 16) as u8, (col >> 8) as u8, *col as u8));
                     }
                     ui.painter().rect_stroke(r, 6.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
-                    if resp.on_hover_text(p.name).clicked() {
+                    if resp.tip(p.name).clicked() {
                         palette = Some(i);
                     }
                 }
@@ -579,7 +580,7 @@ impl App {
                         scheme = Some(s.colors.clone());
                     }
                 }
-                if ui.small_button("Rueda de colores…").on_hover_text("Armonías de color: guárdalas como esquema y úsalas aquí").clicked() {
+                if ui.small_button("Rueda de colores…").tip("Armonías de color: guárdalas como esquema y úsalas aquí").clicked() {
                     let ctx = ui.ctx().clone();
                     self.open_harmony(&ctx);
                 }
@@ -643,7 +644,7 @@ impl App {
                 changed |= crate::colorui::edit(ui, &mut v.grid_color);
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Fondo del área").size(12.0)).on_hover_text("El rectángulo donde se dibujan los datos (el fondo de todo el gráfico es el relleno del objeto)");
+                ui.label(RichText::new("Fondo del área").size(12.0)).tip("El rectángulo donde se dibujan los datos (el fondo de todo el gráfico es el relleno del objeto)");
                 let mut bgc = v.plot_bg.unwrap_or(Rgba::CLEAR);
                 if crate::colorui::edit_or_none(ui, &mut bgc) {
                     v.plot_bg = (bgc.a > 0.0).then_some(bgc);
@@ -694,12 +695,12 @@ impl App {
             let mut changed = false;
             if k.bars() && !matches!(k, ChartKind::Stock) {
                 if matches!(k, ChartKind::Column | ChartKind::Bar | ChartKind::Combo) {
-                    changed |= pslider(ui, "Espacio entre barras", &mut v.bar_gap, 0.0..=100.0, " %", 0, false).on_hover_text("Entre las barras de una misma categoría").changed();
+                    changed |= pslider(ui, "Espacio entre barras", &mut v.bar_gap, 0.0..=100.0, " %", 0, false).tip("Entre las barras de una misma categoría").changed();
                 }
                 changed |= pslider(ui, if k == ChartKind::Funnel { "Espacio entre etapas" } else { "Espacio entre grupos" }, &mut v.group_gap, 0.0..=400.0, " %", 0, false).changed();
                 changed |= pslider(ui, "Redondeo de las esquinas", &mut v.bar_radius, 0.0..=24.0, " pt", 1, false).changed();
                 if matches!(k, ChartKind::Column | ChartKind::Bar | ChartKind::Funnel) {
-                    changed |= ui.checkbox(&mut v.vary, "Un color por categoría").on_hover_text("Con una sola serie, cada columna toma un color de la paleta (Excel: «Variar colores por punto»)").changed();
+                    changed |= ui.checkbox(&mut v.vary, "Un color por categoría").tip("Con una sola serie, cada columna toma un color de la paleta").changed();
                 }
             }
             if k.lines() && k != ChartKind::Histogram {
@@ -766,7 +767,7 @@ impl App {
                             }
                         }
                         None => {
-                            ui.label(RichText::new("Haz clic en un sector con la herramienta Gráfico para sacarlo del círculo o darle su color.").size(11.0).color(pal.muted));
+                            crate::theme::note(ui, "Clic en un sector con la herramienta Gráfico para sacarlo del círculo o darle su color.");
                         }
                     }
                 }
@@ -780,7 +781,7 @@ impl App {
                         changed |= crate::colorui::edit(ui, &mut v.total);
                     });
                     changed |= ui.checkbox(&mut v.connectors, "Líneas de unión").changed();
-                    ui.label(RichText::new("Totales (se dibujan desde cero):").size(11.0).color(pal.muted));
+                    ui.label(RichText::new("Totales").size(11.0).color(pal.muted)).tip("Sus columnas se dibujan desde cero");
                     ui.horizontal_wrapped(|ui| {
                         for i in 0..c.rows() {
                             let mut on = v.totals.get(i).copied().unwrap_or(false);
@@ -813,11 +814,11 @@ impl App {
                             changed = true;
                         }
                     }
-                    changed |= ui.checkbox(&mut v.pareto, "Ordenar con la línea de Pareto").on_hover_text("Los intervalos de mayor a menor y la suma acumulada en porcentaje (eje derecho)").changed();
+                    changed |= ui.checkbox(&mut v.pareto, "Ordenar con la línea de Pareto").tip("Los intervalos de mayor a menor y la suma acumulada en porcentaje (eje derecho)").changed();
                 }
                 ChartKind::BoxPlot => {
                     changed |= ui.checkbox(&mut v.mean, "Marcar la media (×)").changed();
-                    changed |= ui.checkbox(&mut v.outliers, "Valores atípicos como puntos").on_hover_text("Los que quedan a más de 1,5 veces el rango intercuartílico de la caja").changed();
+                    changed |= ui.checkbox(&mut v.outliers, "Valores atípicos como puntos").tip("Los que quedan a más de 1,5 veces el rango intercuartílico de la caja").changed();
                     changed |= pslider(ui, "Redondeo de las cajas", &mut v.bar_radius, 0.0..=12.0, " pt", 1, false).changed();
                 }
                 ChartKind::Stock => {
@@ -828,12 +829,12 @@ impl App {
                         changed |= crate::colorui::edit(ui, &mut v.down);
                     });
                     changed |= pslider(ui, "Espacio entre velas", &mut v.group_gap, 0.0..=400.0, " %", 0, false).changed();
-                    ui.label(RichText::new("Series: apertura, máximo, mínimo y cierre (o máximo, mínimo y cierre).").size(11.0).color(pal.muted));
+                    crate::theme::note(ui, "Series: apertura, máximo, mínimo y cierre (o máximo, mínimo y cierre).");
                 }
                 ChartKind::Bubble => {
                     changed |= pslider(ui, "Tamaño de las burbujas", &mut v.bubble_scale, 0.2..=3.0, "×", 2, false).changed();
                     changed |= pslider(ui, "Opacidad", &mut v.fill_opacity, 0.05..=1.0, "", 2, false).changed();
-                    ui.label(RichText::new("El tamaño de cada burbuja está en la columna «Tamaño» de su serie, en Datos del gráfico.").size(11.0).color(pal.muted));
+                    crate::theme::note(ui, "El tamaño de cada burbuja está en la columna «Tamaño» de su serie, en Datos del gráfico.");
                 }
                 ChartKind::Treemap => {
                     changed |= pslider(ui, "Redondeo de las esquinas", &mut v.bar_radius, 0.0..=16.0, " pt", 1, false).changed();
@@ -890,7 +891,7 @@ impl App {
             }
             changed |= ui.checkbox(&mut ax.reverse, "Orden inverso").changed();
             if values {
-                changed |= ui.checkbox(&mut ax.log, "Logarítmica").on_hover_text("Cada división multiplica por diez; solo valores positivos").changed();
+                changed |= ui.checkbox(&mut ax.log, "Logarítmica").tip("Cada división multiplica por diez; solo valores positivos").changed();
             }
         });
         changed |= ui.add(egui::TextEdit::singleline(&mut ax.title).desired_width(f32::INFINITY).hint_text("Título del eje")).changed();
@@ -898,7 +899,7 @@ impl App {
             let mut limit = |ui: &mut egui::Ui, label: &str, v: &mut Option<f64>, guess: f64| {
                 ui.horizontal(|ui| {
                     let mut auto = v.is_none();
-                    if ui.checkbox(&mut auto, "").on_hover_text("Automático").changed() {
+                    if ui.checkbox(&mut auto, "").tip("Automático").changed() {
                         *v = if auto { None } else { Some(guess) };
                         changed = true;
                     }
@@ -936,7 +937,7 @@ impl App {
                 });
             });
             let mut every = ax.every as f64;
-            if crate::theme::pslider(ui, "Una etiqueta cada", &mut every, 0.0..=24.0, "", 0, false).on_hover_text("0: las que quepan").changed() {
+            if crate::theme::pslider(ui, "Una etiqueta cada", &mut every, 0.0..=24.0, "", 0, false).tip("0: las que quepan").changed() {
                 ax.every = every.round() as u32;
                 changed = true;
             }
@@ -1115,13 +1116,13 @@ impl App {
                 });
             }
             if matches!(c.kind, ChartKind::Column | ChartKind::Line | ChartKind::Area | ChartKind::Combo | ChartKind::Scatter | ChartKind::Bubble) {
-                changed |= ui.checkbox(&mut s.axis2, "En el segundo eje (derecha)").on_hover_text("Para series de otra escala, como un porcentaje junto a importes").changed();
+                changed |= ui.checkbox(&mut s.axis2, "En el segundo eje (derecha)").tip("Para series de otra escala, como un porcentaje junto a importes").changed();
             }
             // Bars and slices filled with a symbol of the document (a pictograph).
             if matches!(c.kind, ChartKind::Column | ChartKind::Bar | ChartKind::Combo | ChartKind::Pie | ChartKind::Donut | ChartKind::Histogram | ChartKind::Waterfall) {
                 let syms: Vec<(u64, String)> = self.tab().map(|t| t.doc.symbols.iter().map(|x| (x.id, x.name.clone())).collect()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Símbolo").size(12.0)).on_hover_text("Rellena las barras o sectores con copias de un símbolo del documento (Ventana › Símbolos)");
+                    ui.label(RichText::new("Símbolo").size(12.0)).tip("Rellena las barras o sectores con copias de un símbolo del documento (Ventana › Símbolos)");
                     let cur = s.symbol.and_then(|id| syms.iter().find(|x| x.0 == id)).map(|x| x.1.clone()).unwrap_or_else(|| "Ninguno".into());
                     crate::theme::combo("chart-series-symbol").width((ui.available_width() - 4.0).max(110.0)).selected_text(cur).show_ui(ui, |ui| {
                         changed |= ui.selectable_value(&mut s.symbol, None, "Ninguno").changed();
@@ -1131,7 +1132,7 @@ impl App {
                     });
                 });
                 if syms.is_empty() {
-                    ui.label(RichText::new("Crea un símbolo con objetos elegidos para usarlo aquí.").size(11.0).color(pal.muted));
+                    crate::theme::note(ui, "Crea un símbolo con objetos elegidos para usarlo aquí.");
                 }
             }
             // A line's look as in Draw: its dash style and arrowheads at its ends.
@@ -1246,14 +1247,13 @@ impl App {
                 ui.horizontal(|ui| {
                     crate::icons::paint(ui, "chart-data", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 1.0), Vec2::splat(16.0)), pal.accent);
                     ui.add_space(22.0);
-                    ui.label(RichText::new("Datos del gráfico").font(crate::theme::semibold(14.0)).color(pal.ink));
+                    ui.label(RichText::new("Datos del gráfico").font(crate::theme::semibold(14.0)).color(pal.ink)).tip("Las filas son las categorías y las columnas las series. Pega aquí una tabla copiada de una hoja de cálculo.");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Listo").clicked() {
                             close = true;
                         }
                     });
                 });
-                ui.label(RichText::new("Las filas son las categorías y las columnas las series. Pega aquí una tabla de Numbers, Excel o LibreOffice.").size(11.0).color(pal.muted));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for (label, what, tip) in [
@@ -1265,7 +1265,7 @@ impl App {
                         ("Pegar tabla", "paste", "Cambia los datos por la tabla del portapapeles"),
                         ("Copiar", "copy", "Copia los datos como una tabla"),
                     ] {
-                        if ui.button(label).on_hover_text(tip).clicked() {
+                        if ui.button(label).tip(tip).clicked() {
                             op = Some(what);
                         }
                     }

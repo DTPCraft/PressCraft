@@ -7,6 +7,7 @@ use crate::render::{skia_color, skia_xf, to_skia_path};
 use eframe::egui;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
 use tiny_skia::{FillRule, Mask, Pixmap};
+use crate::theme::Tip;
 
 /// The polygons of a path (flattened), each closed.
 fn polygons(path: &BezPath, tol: f64) -> Vec<Vec<Point>> {
@@ -120,9 +121,8 @@ enum Deform {
 /// The deformations as one list (Illustrator's warps, the envelope's shapes and the perspective),
 /// and the chosen one's controls; their handles on the Lienzo are the Envoltura and Perspectiva
 /// tools'.
-pub fn deform_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, v: &mut VectorFx) {
+pub fn deform_options(ui: &mut egui::Ui, _pal: &crate::theme::Pal, v: &mut VectorFx) {
     use crate::theme::pslider;
-    use eframe::egui::RichText;
     let cur = if let Some(w) = &v.warp {
         Deform::Warp(w.kind)
     } else if v.envelope.is_some() {
@@ -167,9 +167,7 @@ pub fn deform_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, v: &mut Vector
             Deform::None => {}
         }
     }
-    let hint = |ui: &mut egui::Ui, s: &str| {
-        ui.label(RichText::new(s).size(11.0).color(pal.muted));
-    };
+    let hint = |ui: &mut egui::Ui, s: &str| crate::theme::note(ui, s);
     if let Some(wp) = &mut v.warp {
         let mut b = wp.bend * 100.0;
         if pslider(ui, "Curvatura", &mut b, -100.0..=100.0, " %", 0, false).changed() {
@@ -197,8 +195,8 @@ pub fn deform_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, v: &mut Vector
         // How much the top (or bottom) and the left (or right) narrow, read from the corners.
         let mut across = ((p[0][0] - 0.0) - (p[3][0] - 0.0)) * 2.0 * 100.0;
         let mut down = ((p[0][1]) - (p[1][1])) * 2.0 * 100.0;
-        let a = pslider(ui, "Horizontal", &mut across, -100.0..=100.0, " %", 0, false).on_hover_text("Estrecha el lado de arriba (o el de abajo)").changed();
-        let b = pslider(ui, "Vertical", &mut down, -100.0..=100.0, " %", 0, false).on_hover_text("Estrecha el lado izquierdo (o el derecho)").changed();
+        let a = pslider(ui, "Horizontal", &mut across, -100.0..=100.0, " %", 0, false).tip("Estrecha el lado de arriba (o el de abajo)").changed();
+        let b = pslider(ui, "Vertical", &mut down, -100.0..=100.0, " %", 0, false).tip("Estrecha el lado izquierdo (o el derecho)").changed();
         if a || b {
             *p = perspective_at(across / 100.0, down / 100.0);
         }
@@ -237,10 +235,10 @@ pub fn extrude_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, ex: &mut Opti
         e.base = EXTRUDE_KINDS[kind].2;
     }
     pslider(ui, "Profundidad", &mut e.depth, 0.0..=1000.0, " pt", 1, false);
-    pslider(ui, "Dirección", &mut e.angle, -180.0..=180.0, "°", 0, false).on_hover_text("Hacia dónde va el fondo (0°: a la derecha, 90°: abajo)");
-    pslider(ui, "Tamaño del fondo", &mut e.base, 0.0..=300.0, " %", 0, false).on_hover_text("Menos de 100 %: se estrecha hacia el punto de fuga; más: se ensancha");
+    pslider(ui, "Dirección", &mut e.angle, -180.0..=180.0, "°", 0, false).tip("Hacia dónde va el fondo (0°: a la derecha, 90°: abajo)");
+    pslider(ui, "Tamaño del fondo", &mut e.base, 0.0..=300.0, " %", 0, false).tip("Menos de 100 %: se estrecha hacia el punto de fuga; más: se ensancha");
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Fondo sin relleno").size(12.0)).on_hover_text("La extrusión llega hasta un fondo abierto: sus caras acaban en un borde y se ve su interior");
+        ui.label(RichText::new("Fondo sin relleno").size(12.0)).tip("La extrusión llega hasta un fondo abierto: sus caras acaban en un borde y se ve su interior");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             crate::theme::toggle(ui, pal, &mut e.open_base);
         });
@@ -258,7 +256,7 @@ pub fn extrude_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, ex: &mut Opti
         }
     });
     crate::theme::section_title(ui, pal, "Luz");
-    pslider(ui, "Desde", &mut e.light, 0.0..=360.0, "°", 0, false).on_hover_text("De dónde viene la luz que aclara y oscurece las caras");
+    pslider(ui, "Desde", &mut e.light, 0.0..=360.0, "°", 0, false).tip("De dónde viene la luz que aclara y oscurece las caras");
     let mut p = e.power * 100.0;
     if pslider(ui, "Intensidad", &mut p, 0.0..=100.0, " %", 0, false).changed() {
         e.power = p / 100.0;
@@ -268,8 +266,8 @@ pub fn extrude_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, ex: &mut Opti
         e.shade = s / 100.0;
     }
     crate::theme::section_title(ui, pal, "Bisel");
-    pslider(ui, "Ancho del bisel", &mut e.bevel, 0.0..=60.0, " pt", 1, false).on_hover_text("Un chaflán alrededor de la cara del objeto, iluminado como las caras");
-    ui.label(RichText::new("En el Lienzo, con la herramienta Extrusión: el tirador del fondo da la profundidad y la dirección; el de su esquina, el tamaño del fondo. Con trazo se extruye su borde exterior.").size(11.0).color(pal.muted));
+    pslider(ui, "Ancho del bisel", &mut e.bevel, 0.0..=60.0, " pt", 1, false).tip("Un chaflán alrededor de la cara del objeto, iluminado como las caras");
+    crate::theme::note(ui, "Con la herramienta Extrusión, en el Lienzo: el tirador del fondo da la profundidad y la dirección, y el de su esquina, el tamaño del fondo. Con trazado se extruye su borde exterior.");
 }
 
 /// The light's direction (towards where it comes from) for an extrusion.

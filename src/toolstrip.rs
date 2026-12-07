@@ -11,6 +11,7 @@ use crate::model::{Paint, Rgba, ShapeKind};
 use crate::theme::{chevron, Dir};
 use crate::tools::{groups_for, info, Group, Tool};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 /// One tool button.
 pub const CELL: f32 = 34.0;
@@ -81,7 +82,7 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Lasso => "Selección de píxeles a mano alzada",
         Tool::PolyLasso => "Selección con segmentos rectos",
         Tool::Wand => "Selecciona píxeles de color parecido",
-        Tool::Crop => "Recorta la página o la imagen",
+        Tool::Crop => "Recorta el Lienzo o la imagen",
         Tool::Brush => "Pinta píxeles con dureza y flujo",
         Tool::PixelPencil => "Pinta píxeles nítidos, sin suavizado",
         Tool::Eraser => "Borra píxeles hasta dejarlos transparentes",
@@ -106,12 +107,13 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Extrude => "Extrusión en tres dimensiones",
         Tool::Envelope => "Deforma el objeto con una envoltura",
         Tool::Perspective => "Perspectiva con cuatro esquinas",
-        Tool::PageTool => "Cambia el tamaño de la página arrastrando",
+        Tool::PageTool => "Cambia el tamaño del Lienzo arrastrando",
         Tool::Heal => "Corrige imperfecciones con su entorno",
         Tool::Solarize => "Invierte los tonos claros donde pintas",
         Tool::VEraser => "Borra partes de los objetos por donde pasas",
         Tool::Contour => "Contornos concéntricos por dentro o por fuera",
         Tool::Dimension => "Cotas que miden y siguen a los objetos",
+        Tool::Measure => "Mide distancias y ángulos al momento",
         Tool::Code => "Códigos de barras, QR y bidimensionales",
         Tool::Formula => "Fórmulas y ecuaciones editables",
     }
@@ -149,7 +151,7 @@ fn shape_about(k: ShapeKind) -> &'static str {
         ShapeKind::FlowPreparation => "Diagrama: preparación o arranque",
         ShapeKind::FlowDatabase => "Diagrama: una base de datos",
         ShapeKind::FlowConnector => "Diagrama: une partes del diagrama",
-        ShapeKind::FlowOffPage => "Diagrama: sigue en otra página",
+        ShapeKind::FlowOffPage => "Diagrama: sigue en otro Lienzo",
         ShapeKind::FlowDelay => "Diagrama: una espera o retraso",
         ShapeKind::FlowManualOp => "Diagrama: una operación manual",
         ShapeKind::FlowDisplay => "Diagrama: información en pantalla",
@@ -181,7 +183,7 @@ fn shape_about(k: ShapeKind) -> &'static str {
         ShapeKind::UTurnArrow => "Flecha que da la vuelta",
         ShapeKind::CircularArrow => "Flecha en círculo (repetir, actualizar)",
         ShapeKind::CalloutEllipse => "Bocadillo elíptico para diálogos",
-        ShapeKind::Bookmark => "Marcador de página",
+        ShapeKind::Bookmark => "Marcador de Lienzo",
         ShapeKind::Tag => "Etiqueta con su agujero",
         ShapeKind::Shield => "Escudo",
         ShapeKind::Flag => "Bandera ondeando en su mástil",
@@ -311,7 +313,7 @@ impl App {
         if pixel {
             crate::theme::paint_chip(ui.painter(), b, &Paint::Solid(self.bg), 4.0);
             crate::theme::paint_chip(ui.painter(), a, &Paint::Solid(self.fg), 4.0);
-            let resp = ui.interact(a.union(b), ui.id().with("strip-fgbg"), Sense::click()).on_hover_text("Color principal y secundario: clic para elegirlos (X los intercambia, D los restablece)");
+            let resp = ui.interact(a.union(b), ui.id().with("strip-fgbg"), Sense::click()).tip("Color principal y secundario: clic para elegirlos (X los intercambia, D los restablece)");
             if resp.clicked() {
                 self.open_palette(crate::studio::P_COLOR);
             }
@@ -331,7 +333,7 @@ impl App {
             }
             // The front chip takes the click where they overlap.
             for (r, is_fill) in if fill_front { [(a, true), (b, false)] } else { [(b, false), (a, true)] } {
-                let resp = ui.interact(r, ui.id().with(("strip-chip", is_fill)), Sense::click()).on_hover_text(if is_fill { "Relleno: clic para editarlo" } else { "Trazado: clic para editarlo" });
+                let resp = ui.interact(r, ui.id().with(("strip-chip", is_fill)), Sense::click()).tip(if is_fill { "Relleno: clic para editarlo" } else { "Trazado: clic para editarlo" });
                 if resp.clicked() {
                     self.color_target = if is_fill { ColorTarget::Fill } else { ColorTarget::Stroke };
                     self.open_palette(crate::studio::P_COLOR);
@@ -341,7 +343,7 @@ impl App {
         // Swap, and none (or the default colours in Pixel).
         let (sr, nr) = (small(-10.0), small(10.0));
         for (r, icon, tip) in [(sr, "arrow-right-left", if pixel { "Intercambiar los colores (X)" } else { "Intercambiar relleno y trazado" }), (nr, if pixel { "contrast" } else { "paint-none" }, if pixel { "Negro y blanco (D)" } else { "Ninguno para el que está delante" })] {
-            let resp = ui.interact(r, ui.id().with(("strip-small", icon)), Sense::click()).on_hover_text(tip);
+            let resp = ui.interact(r, ui.id().with(("strip-small", icon)), Sense::click()).tip(tip);
             if resp.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);
             }
@@ -382,14 +384,22 @@ impl App {
             ui.data_mut(|d| d.remove::<(usize, f64)>(key));
             return;
         };
+        // It shows once the pointer rests on the button, and goes as soon as the pointer moves or
+        // the tool is chosen (it comes back when the pointer rests again).
+        let moved = crate::theme::tips_hidden(ui.ctx());
+        let chosen = ui.input(|i| i.pointer.time_since_last_click() < i.pointer.time_since_last_movement() + 0.1);
         let since = match ui.data(|d| d.get_temp::<(usize, f64)>(key)) {
-            Some((g, t)) if g == gi => t,
+            Some((g, t)) if g == gi && !moved => t,
             _ => {
                 ui.data_mut(|d| d.insert_temp(key, (gi, now)));
                 now
             }
         };
-        if now - since < 0.4 {
+        if moved || chosen {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(crate::theme::TIP_DELAY + 0.05));
+            return;
+        }
+        if now - since < crate::theme::TIP_DELAY as f64 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
             return;
         }
@@ -400,7 +410,7 @@ impl App {
         let pal = self.pal;
         egui::Area::new(egui::Id::new("strip-tip-area")).order(egui::Order::Tooltip).interactable(false).pivot(Align2::LEFT_CENTER).fixed_pos(egui::pos2(card.right() + 10.0, r.center().y)).show(ui.ctx(), |ui| {
             egui::Frame::popup(&ui.ctx().global_style()).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
-                ui.set_max_width(270.0);
+                ui.set_max_width(crate::theme::TIP_WIDTH - 20.0);
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(inf.name).font(crate::theme::semibold(12.5)).color(pal.ink));
@@ -410,7 +420,7 @@ impl App {
                 });
                 ui.label(RichText::new(about(shown)).font(FontId::proportional(11.5)).color(pal.muted));
                 if g.tools.len() > 1 {
-                    ui.label(RichText::new(format!("{}: {} herramientas. Mantén pulsado, clic derecho o la flecha para verlas.", g.name, g.tools.len())).font(FontId::proportional(11.0)).color(pal.faint));
+                    ui.label(RichText::new(format!("Mantén pulsado para ver sus {} herramientas", g.tools.len())).font(FontId::proportional(11.0)).color(pal.faint));
                 }
             });
         });
@@ -439,7 +449,7 @@ impl App {
         // Beside its button, moved up as far as the whole list needs (measured in the last
         // frame): it opens complete instead of cut at the window's bottom.
         let forms = crate::tools::collections_of(g).is_some();
-        let need = if forms { ctx.data(|d| d.get_temp::<f32>(egui::Id::new("forms-flyout").with("need"))).unwrap_or(0.0) + 150.0 } else { g.tools.len() as f32 * 46.0 + 40.0 };
+        let need = if forms { ctx.data(|d| d.get_temp::<f32>(egui::Id::new("forms-flyout").with("need"))).unwrap_or(0.0) + 150.0 } else { g.tools.len() as f32 * 34.0 + 40.0 };
         let top = (f.anchor.top() - 8.0).min(screen.bottom() - 8.0 - need.min(max_h)).max(screen.top() + 8.0);
         let pos = egui::pos2(right + 8.0, top);
         let area = egui::Area::new(egui::Id::new("tool-flyout")).order(egui::Order::Foreground).fixed_pos(pos).constrain_to(screen.shrink(8.0)).show(ctx, |ui| {
@@ -456,25 +466,26 @@ impl App {
                     return;
                 }
                 egui::ScrollArea::vertical().max_height(max_h - 40.0).auto_shrink([true, true]).show(ui, |ui| {
+                    // Each tool's icon, name and key; what it does is its pop-up help.
                     for t in g.tools {
                         let inf = info(*t);
-                        let desc = ui.painter().layout(crate::keys::os(about(*t)), FontId::proportional(11.0), pal.muted, 236.0);
-                        let h = 26.0 + desc.size().y;
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(316.0, h), Sense::click());
+                        let h = 32.0;
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(236.0, h), Sense::click());
                         let on = cur == *t;
                         let fill = if on { pal.sel } else if resp.hovered() { pal.hover } else { Color32::TRANSPARENT };
                         ui.painter().rect_filled(r, CornerRadius::same(8), fill);
                         let c = if on || resp.hovered() { pal.ink } else { pal.muted };
-                        crate::icons::paint(ui, inf.icon, Rect::from_center_size(egui::pos2(r.left() + 20.0, r.top() + h / 2.0), Vec2::splat(20.0)), c);
-                        ui.painter().text(egui::pos2(r.left() + 42.0, r.top() + 13.0), Align2::LEFT_CENTER, inf.name, crate::theme::semibold(12.5), pal.ink);
-                        ui.painter().galley(egui::pos2(r.left() + 42.0, r.top() + 22.0), desc, pal.muted);
-                        if inf.key != ' ' {
-                            ui.painter().text(egui::pos2(r.right() - 12.0, r.top() + 13.0), Align2::RIGHT_CENTER, inf.key.to_string(), FontId::proportional(11.5), pal.faint);
-                        }
+                        crate::icons::paint(ui, inf.icon, Rect::from_center_size(egui::pos2(r.left() + 20.0, r.center().y), Vec2::splat(20.0)), c);
+                        ui.painter().text(egui::pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, inf.name, crate::theme::semibold(12.5), pal.ink);
+                        let mut key_x = r.right() - 12.0;
                         if on {
-                            chevron(ui.painter(), egui::pos2(r.right() - 12.0, r.bottom() - 10.0), 6.0, Dir::Left, pal.accent);
+                            chevron(ui.painter(), egui::pos2(r.right() - 12.0, r.center().y), 6.0, Dir::Left, pal.accent);
+                            key_x -= 14.0;
                         }
-                        if resp.clicked() {
+                        if inf.key != ' ' {
+                            ui.painter().text(egui::pos2(key_x, r.center().y), Align2::RIGHT_CENTER, inf.key.to_string(), FontId::proportional(11.5), pal.faint);
+                        }
+                        if resp.tip(crate::keys::os(about(*t))).clicked() {
                             pick = Some(*t);
                         }
                     }

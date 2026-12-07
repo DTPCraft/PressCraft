@@ -14,6 +14,7 @@ use crate::model::*;
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point, Shape};
+use crate::theme::Tip;
 
 /// A shape's outline on the page (its geometry through its transform); none for tables and
 /// picture frames.
@@ -318,7 +319,7 @@ impl App {
         ui.label(RichText::new("Orientación de las letras").size(11.0).color(pal.muted));
         crate::theme::combo(("path-fx", id)).width(w.min(240.0)).selected_text(v.effect.name()).show_ui(ui, |ui| {
             for e in PathEffect::ALL {
-                ui.selectable_value(&mut v.effect, e, e.name()).on_hover_text(e.hint());
+                ui.selectable_value(&mut v.effect, e, e.name()).tip(e.hint());
             }
         });
         ui.add_space(4.0);
@@ -339,17 +340,17 @@ impl App {
         ui.label(RichText::new("Posición vertical").size(11.0).color(pal.muted));
         crate::theme::segmented(ui, &pal, &mut v.align, &[(PathAlign::Baseline, "Base"), (PathAlign::Ascender, "Arriba"), (PathAlign::Center, "Centro"), (PathAlign::Descender, "Abajo")], w);
         ui.add_space(4.0);
-        crate::theme::pslider(ui, "Distancia del trazado", &mut v.offset, -200.0..=200.0, " pt", 1, false).on_hover_text("Lo lejos que van las letras del trazado");
+        crate::theme::pslider(ui, "Distancia del trazado", &mut v.offset, -200.0..=200.0, " pt", 1, false).tip("Lo lejos que van las letras del trazado");
         // CorelDRAW's horizontal offset: where the text starts, in points along the path.
         let mut start_pt = v.start * path_len;
-        if crate::theme::pslider(ui, "Desplazamiento horizontal", &mut start_pt, 0.0..=path_len.max(1.0), " pt", 1, false).on_hover_text("Dónde empieza el texto a lo largo del trazado").changed() {
+        if crate::theme::pslider(ui, "Desplazamiento horizontal", &mut start_pt, 0.0..=path_len.max(1.0), " pt", 1, false).tip("Dónde empieza el texto a lo largo del trazado").changed() {
             v.start = (start_pt / path_len.max(1e-6)).clamp(0.0, 1.0);
         }
         let mut e = v.end * 100.0;
-        if crate::theme::pslider(ui, "Final del espacio", &mut e, 0.0..=100.0, " %", 1, false).on_hover_text("Hasta dónde llega el espacio para el texto").changed() {
+        if crate::theme::pslider(ui, "Final del espacio", &mut e, 0.0..=100.0, " %", 1, false).tip("Hasta dónde llega el espacio para el texto").changed() {
             v.end = (e / 100.0).clamp(0.0, 1.0);
         }
-        crate::theme::pslider(ui, "Espaciado", &mut v.spacing, -20.0..=100.0, " pt", 1, false).on_hover_text("Espacio de más entre las letras (en curvas cerradas)");
+        crate::theme::pslider(ui, "Espaciado", &mut v.spacing, -20.0..=100.0, " pt", 1, false).tip("Espacio de más entre las letras (en curvas cerradas)");
         ui.add_space(2.0);
         for (on, label, tip) in [
             (&mut v.flip, "Al otro lado del trazado", "Las letras van al otro lado del trazado, en la otra dirección"),
@@ -357,12 +358,12 @@ impl App {
             (&mut v.mirror_v, "Reflejar verticalmente", "Las letras quedan cabeza abajo, al otro lado del trazado"),
         ] {
             ui.horizontal(|ui| {
-                crate::theme::toggle(ui, &pal, on).on_hover_text(tip);
+                crate::theme::toggle(ui, &pal, on).tip(tip);
                 ui.label(RichText::new(label).size(12.0));
             });
         }
         ui.add_space(4.0);
-        if ui.button("Separar del trazado").on_hover_text("El texto vuelve a una línea recta y el trazado vuelve a ser una forma").clicked() {
+        if ui.button("Separar del trazado").tip("El texto vuelve a una línea recta y el trazado vuelve a ser una forma").clicked() {
             self.text_off_path(0.0);
             return;
         }

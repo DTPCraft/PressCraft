@@ -8,6 +8,7 @@ use crate::app::{App, ColorTarget};
 use crate::model::*;
 use crate::palettes::LookPick;
 use eframe::egui::{self, RichText, Vec2};
+use crate::theme::Tip;
 
 /// The blend modes a fill or stroke can take (Pixelmator's list).
 pub const LAYER_BLENDS: [Blend; 15] = [
@@ -35,6 +36,8 @@ enum StackAct {
     /// Towards the top (drawn later) or the bottom.
     Up(usize),
     Down(usize),
+    /// The object's own one and the lowest added one change places.
+    OwnUp(usize),
 }
 
 impl App {
@@ -61,13 +64,14 @@ impl App {
         // No Color palette here: a colour field above opens it beside the options.
     }
 
-    /// The chosen object's fills (or strokes): the added ones on top first, its own one always
-    /// last; a click chooses one, «+» adds one on top, the arrows move the chosen one up or down
-    /// the stack, the bin takes it away; the chosen one's opacity and blend mode below.
+    /// The chosen object's fills (or strokes): the added ones on top first, its own one at the
+    /// bottom; a click chooses one, a double click on its name renames it, «+» adds one on top,
+    /// the arrows move the chosen one up or down the stack (the bottom one too), the bin takes
+    /// an added one away; the chosen one's opacity, blur (strokes) and blend mode below.
     fn look_stack(&mut self, ui: &mut egui::Ui, fill: bool) {
         let pal = self.pal;
         let Some(n) = self.tab().and_then(|t| t.first_selected().cloned()) else {
-            ui.label(RichText::new(if fill { "Sin un objeto elegido, el relleno de abajo es el de las formas nuevas." } else { "Sin un objeto elegido, el trazado de abajo es el de las formas nuevas." }).size(11.0).color(pal.muted));
+            ui.label(RichText::new(if fill { "Sin objeto elegido" } else { "Sin objeto elegido" }).size(11.0).color(pal.muted)).tip(if fill { "Sin un objeto elegido, el relleno de abajo es el de las formas nuevas." } else { "Sin un objeto elegido, el trazado de abajo es el de las formas nuevas." });
             return;
         };
         let (own_fill, own_stroke) = match &n.kind {
@@ -92,6 +96,12 @@ impl App {
             if mix.opacity < 0.999 {
                 s.push_str(&format!("{:.0} %", mix.opacity * 100.0));
             }
+            if mix.blur > 0.0 {
+                if !s.is_empty() {
+                    s.push_str(" · ");
+                }
+                s.push_str(&format!("desenfoque {:.1}", mix.blur));
+            }
             if mix.blend != Blend::Normal {
                 if !s.is_empty() {
                     s.push_str(" · ");
@@ -100,6 +110,13 @@ impl App {
             }
             s
         };
+        // A name being typed: (object, which one, the text so far).
+        let rename_id = egui::Id::new(("look-rename", fill));
+        let mut renaming: Option<(u64, LookPick, String)> = ui.ctx().data(|d| d.get_temp(rename_id));
+        if renaming.as_ref().is_some_and(|r| r.0 != n.id) {
+            renaming = None;
+        }
+        let mut rename_done: Option<(LookPick, String)> = None;
         let mut row = |ui: &mut egui::Ui, pick: LookPick, title: String, about: String, deletable: bool, chip: &dyn Fn(&egui::Painter, egui::Rect)| {
             let w = ui.available_width();
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
@@ -110,14 +127,33 @@ impl App {
             }
             let cr = egui::Rect::from_min_size(egui::pos2(r.left() + 6.0, r.center().y - 8.0), Vec2::new(26.0, 16.0));
             chip(ui.painter(), cr);
-            ui.painter().text(egui::pos2(cr.right() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, title, crate::theme::semibold(12.0), pal.ink);
-            ui.painter().text(egui::pos2(r.right() - if deletable { 30.0 } else { 8.0 }, r.center().y), egui::Align2::RIGHT_CENTER, about, egui::FontId::proportional(11.0), pal.muted);
+            let editing = renaming.as_ref().is_some_and(|x| x.1 == pick);
+            if editing {
+                let tr = egui::Rect::from_min_max(egui::pos2(cr.right() + 6.0, r.top() + 3.0), egui::pos2(r.right() - if deletable { 34.0 } else { 8.0 }, r.bottom() - 3.0));
+                if let Some(x) = renaming.as_mut() {
+                    let te = ui.put(tr, egui::TextEdit::singleline(&mut x.2).font(crate::theme::semibold(12.0)));
+                    if !te.has_focus() && !te.lost_focus() {
+                        te.request_focus();
+                    }
+                    if te.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        rename_done = Some((pick, x.2.clone()));
+                    }
+                }
+            } else {
+                ui.painter().text(egui::pos2(cr.right() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, &title, crate::theme::semibold(12.0), pal.ink);
+                ui.painter().text(egui::pos2(r.right() - if deletable { 30.0 } else { 8.0 }, r.center().y), egui::Align2::RIGHT_CENTER, about, egui::FontId::proportional(11.0), pal.muted);
+            }
+            let resp = resp.tip("Doble clic: cambiarle el nombre");
             if resp.clicked() {
                 chosen = pick;
             }
+            if resp.double_clicked() {
+                chosen = pick;
+                renaming = Some((n.id, pick, title.clone()));
+            }
             if deletable {
                 let del = egui::Rect::from_center_size(egui::pos2(r.right() - 15.0, r.center().y), Vec2::splat(20.0));
-                let dr = ui.interact(del, ui.id().with(("stack-del", r.min.y as i32)), egui::Sense::click()).on_hover_text("Quitar");
+                let dr = ui.interact(del, ui.id().with(("stack-del", r.min.y as i32)), egui::Sense::click()).tip("Quitar");
                 crate::icons::paint(ui, "trash-2", del.shrink(3.0), if dr.hovered() { pal.ink } else { pal.muted });
                 if dr.clicked() {
                     if let LookPick::Extra(k) = pick {
@@ -133,54 +169,74 @@ impl App {
             match &a {
                 Appearance::Fill(p) => {
                     let about = [crate::palettes::paint_name(p).to_string(), detail(mix)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                    row(ui, LookPick::Extra(*k), format!("Relleno {number}"), about, true, &|pt, r| crate::theme::paint_chip(pt, r, p, 4.0));
+                    let title = n.look_name(*k).cloned().unwrap_or_else(|| format!("Relleno {number}"));
+                    row(ui, LookPick::Extra(*k), title, about, true, &|pt, r| crate::theme::paint_chip(pt, r, p, 4.0));
                 }
                 Appearance::Stroke(s) => {
                     let about = [format!("{:.1} pt", s.width), detail(mix)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                    row(ui, LookPick::Extra(*k), format!("Trazado {number}"), about, true, &|pt, r| crate::palettes::stroke_chip(pt, r, s, bg));
+                    let title = n.look_name(*k).cloned().unwrap_or_else(|| format!("Trazado {number}"));
+                    row(ui, LookPick::Extra(*k), title, about, true, &|pt, r| crate::palettes::stroke_chip(pt, r, s, bg));
                 }
             }
         }
-        // Its own fill or stroke: always listed, at the bottom of the stack.
+        // Its own fill or stroke: the bottom of the stack («Relleno 1», «Trazado 1» unless named).
         if fill {
-            let mix = Mix { opacity: n.fill_opacity, blend: n.fill_blend };
+            let mix = Mix { opacity: n.fill_opacity, blend: n.fill_blend, blur: 0.0 };
             let about = [crate::palettes::paint_name(&own_fill).to_string(), detail(mix)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            row(ui, own, if text { "Fondo del marco".into() } else { "Relleno".into() }, about, false, &|pt, r| crate::theme::paint_chip(pt, r, &own_fill, 4.0));
+            let title = n.fill_name.clone().unwrap_or_else(|| if text { "Fondo del marco".into() } else { "Relleno 1".into() });
+            row(ui, own, title, about, false, &|pt, r| crate::theme::paint_chip(pt, r, &own_fill, 4.0));
         } else {
-            let mix = Mix { opacity: n.stroke_opacity, blend: n.stroke_blend };
+            let mix = Mix { opacity: n.stroke_opacity, blend: n.stroke_blend, blur: n.stroke_blur };
             let about = [if own_stroke.visible() { format!("{:.1} pt", own_stroke.width) } else { "Ninguno".into() }, detail(mix)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            row(ui, own, if text { "Trazado del marco".into() } else { "Trazado".into() }, about, false, &|pt, r| crate::palettes::stroke_chip(pt, r, &own_stroke, bg));
+            let title = n.stroke_name.clone().unwrap_or_else(|| if text { "Trazado del marco".into() } else { "Trazado 1".into() });
+            row(ui, own, title, about, false, &|pt, r| crate::palettes::stroke_chip(pt, r, &own_stroke, bg));
         }
-        // Add on top; move the chosen one up or down among the added ones.
+        ui.ctx().data_mut(|d| match &renaming {
+            Some(r) if rename_done.is_none() => {
+                d.insert_temp(rename_id, r.clone());
+            }
+            _ => d.remove::<(u64, LookPick, String)>(rename_id),
+        });
+        // Add on top; move the chosen one up or down (its own one too).
         ui.horizontal(|ui| {
             let w = ui.available_width();
-            if ui.add_sized(Vec2::new((w - 64.0).max(90.0), 22.0), egui::Button::new(if fill { "+ Añadir relleno" } else { "+ Añadir trazado" })).on_hover_text("Uno nuevo encima de los demás").clicked() {
+            if ui.add_sized(Vec2::new((w - 64.0).max(90.0), 22.0), egui::Button::new(if fill { "+ Añadir relleno" } else { "+ Añadir trazado" })).tip("Uno nuevo encima de los demás").clicked() {
                 act = Some(StackAct::Add);
             }
-            let extra = if let LookPick::Extra(k) = chosen { Some(k) } else { None };
             let top = extras.first().copied();
-            let bottom = extras.last().copied();
+            let lowest = extras.last().copied();
             if crate::theme::icon_button(ui, &pal, "arrow-up", 26.0, false, "Subirlo en el apilado").clicked() {
-                if let Some(k) = extra.filter(|k| Some(*k) != top) {
-                    act = Some(StackAct::Up(k));
+                match chosen {
+                    LookPick::Extra(k) if Some(k) != top => act = Some(StackAct::Up(k)),
+                    LookPick::Extra(_) => {}
+                    _ => {
+                        if let Some(k) = lowest {
+                            act = Some(StackAct::OwnUp(k));
+                        }
+                    }
                 }
             }
             if crate::theme::icon_button(ui, &pal, "arrow-down", 26.0, false, "Bajarlo en el apilado").clicked() {
-                if let Some(k) = extra.filter(|k| Some(*k) != bottom) {
-                    act = Some(StackAct::Down(k));
+                match chosen {
+                    LookPick::Extra(k) if Some(k) == lowest => act = Some(StackAct::OwnUp(k)),
+                    LookPick::Extra(k) => act = Some(StackAct::Down(k)),
+                    _ => {}
                 }
             }
         });
-        // The chosen one's opacity and blend mode.
+        // The chosen one's opacity, blur (strokes) and blend mode.
         let mix = match chosen {
             LookPick::Extra(k) => n.mix_of(k),
-            _ if fill => Mix { opacity: n.fill_opacity, blend: n.fill_blend },
-            _ => Mix { opacity: n.stroke_opacity, blend: n.stroke_blend },
+            _ if fill => Mix { opacity: n.fill_opacity, blend: n.fill_blend, blur: 0.0 },
+            _ => Mix { opacity: n.stroke_opacity, blend: n.stroke_blend, blur: n.stroke_blur },
         };
         let mut m = mix;
         let mut op = m.opacity * 100.0;
         if crate::theme::pslider(ui, "Opacidad", &mut op, 0.0..=100.0, " %", 0, false).changed() {
             m.opacity = (op / 100.0).clamp(0.0, 1.0);
+        }
+        if !fill {
+            crate::theme::pslider(ui, "Desenfoque", &mut m.blur, 0.0..=50.0, " pt", 1, false).tip("Difumina este trazado");
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Fusión").size(12.0));
@@ -193,7 +249,7 @@ impl App {
         let id = n.id;
         if m != mix {
             let pick = chosen;
-            self.live_edit(if fill { "Opacidad y fusión del relleno" } else { "Opacidad y fusión del trazado" }, |t| {
+            self.live_edit(if fill { "Opacidad y fusión del relleno" } else { "Opacidad, desenfoque y fusión del trazado" }, |t| {
                 if let Some(nd) = t.doc.get_mut(id) {
                     match pick {
                         LookPick::Extra(k) => nd.set_mix(k, m),
@@ -204,7 +260,20 @@ impl App {
                         _ => {
                             nd.stroke_opacity = m.opacity;
                             nd.stroke_blend = m.blend;
+                            nd.stroke_blur = m.blur.max(0.0);
                         }
+                    }
+                }
+            });
+        }
+        if let Some((pick, name)) = rename_done {
+            let name = Some(name.trim().to_string()).filter(|s| !s.is_empty());
+            self.edit(if fill { "Nombre del relleno" } else { "Nombre del trazado" }, |t| {
+                if let Some(nd) = t.doc.get_mut(id) {
+                    match pick {
+                        LookPick::Extra(k) => nd.set_look_name(k, name),
+                        _ if fill => nd.fill_name = name,
+                        _ => nd.stroke_name = name,
                     }
                 }
             });
@@ -227,6 +296,16 @@ impl App {
                     }
                 });
                 chosen = own;
+            }
+            // The bottom one and the lowest added one change places (what's chosen goes with
+            // what moved).
+            Some(StackAct::OwnUp(k)) => {
+                self.edit("Cambiar el apilado", |t| {
+                    if let Some(nd) = t.doc.get_mut(id) {
+                        nd.swap_own_look(k, fill);
+                    }
+                });
+                chosen = if chosen == own { LookPick::Extra(k) } else { own };
             }
             Some(StackAct::Up(k)) | Some(StackAct::Down(k)) => {
                 let up = matches!(act, Some(StackAct::Up(_)));

@@ -208,7 +208,7 @@ impl App {
             A::DeletePage => {
                 // A master can go even when it's the last one (the pages keep their setup).
                 if self.tab().map(|t| t.pages().len() > 1 || t.masters_view).unwrap_or(false) {
-                    self.edit("Eliminar página", |t| {
+                    self.edit("Eliminar Lienzo", |t| {
                         let i = t.page;
                         t.pages_mut().remove(i);
                         if t.masters_view {
@@ -243,7 +243,7 @@ impl App {
             }
             // A master passes all its setup to the page (size, margins, columns, paper, zero
             // point), its items and its guides; [Ninguna] leaves the page with what it has.
-            A::ApplyMaster(m) => self.edit("Aplicar página maestra", |t| {
+            A::ApplyMaster(m) => self.edit("Aplicar Lienzo maestro", |t| {
                 if !t.masters_view {
                     let i = t.page;
                     let origin = m.and_then(|m| t.doc.masters.get(m)).map(|m| m.origin);
@@ -258,7 +258,7 @@ impl App {
                     t.need_fit = true;
                 }
             }),
-            A::ApplyMasterAll(m) => self.edit("Aplicar la maestra a todas las páginas", |t| {
+            A::ApplyMasterAll(m) => self.edit("Aplicar la maestra a todos los Lienzos", |t| {
                 let origin = m.and_then(|m| t.doc.masters.get(m)).map(|m| m.origin);
                 for p in t.doc.pages.iter_mut() {
                     p.master = m;
@@ -270,7 +270,7 @@ impl App {
                 t.doc.sync_masters();
                 t.need_fit = true;
             }),
-            A::FollowMaster(follow) => self.edit(if follow { "Usar la configuración de la maestra" } else { "Configuración propia de la página" }, |t| {
+            A::FollowMaster(follow) => self.edit(if follow { "Usar la configuración de la maestra" } else { "Configuración propia del Lienzo" }, |t| {
                 if !t.masters_view {
                     let i = t.page;
                     if let Some(p) = t.doc.pages.get_mut(i) {
@@ -291,7 +291,7 @@ impl App {
                 }
             }
             // A new master with the page's setup, guides and items (the page stays as it is).
-            A::MasterFromPage => self.edit("Nueva maestra desde la página", |t| {
+            A::MasterFromPage => self.edit("Nueva maestra desde el Lienzo", |t| {
                 if t.masters_view {
                     return;
                 }
@@ -320,7 +320,7 @@ impl App {
                 t.doc.masters.push(m);
                 crate::tools::duplicate_stories(&mut t.doc, &ids);
             }),
-            A::NewMaster => self.edit("Nueva página maestra", |t| {
+            A::NewMaster => self.edit("Nuevo Lienzo maestro", |t| {
                 let (w, h) = t.doc.pages.first().map(|p| (p.w, p.h)).unwrap_or((595.0, 842.0));
                 let id = t.doc.new_id();
                 let letter = (b'A' + t.doc.masters.len().min(25) as u8) as char;

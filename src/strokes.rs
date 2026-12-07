@@ -817,30 +817,55 @@ fn draw_motifs(target: &mut Pixmap, local: &BezPath, st: &StrokeStyle, m: &Motif
                 }
             }
             _ => {
-                // Copies one after another, spaced to fill the line exactly. Vector copies that
-                // turn with the line bend along it, so they follow its curves and stay joined at
-                // its corners; with no spacing they meet end to end all the way round.
-                let bend = m.image.is_none() && m.rotate;
-                let seamless = bend && m.spacing.abs() < 1e-6;
-                let step = (len_one * (1.0 + m.spacing)).max(len_one * 0.05).max(0.2);
-                let n = if seamless { ((l / len_one).round() as usize).max(1) } else { (((l - len_one) / step).floor() as i64 + 1).max(1) as usize };
-                let n = n.min(50_000);
-                let fit = if n > 1 { (l - len_one) / (n - 1) as f64 } else { 0.0 };
-                let fine = mw0 / 160.0;
-                for i in 0..n {
-                    if bend {
-                        let (s0, span) = if seamless {
-                            (l * i as f64 / n as f64, l / n as f64)
-                        } else {
-                            let c = if n > 1 { len_one / 2.0 + fit * i as f64 } else { l / 2.0 };
-                            (c - len_one / 2.0, len_one)
-                        };
-                        let along = |x: f64| s0 + x / mw0 * span;
-                        bend_shapes(target, m, &t, &along, fine, h, tint, a, clip);
+                // Copies one after another, whole (never bent): the line is cut at its corners,
+                // each stretch filled with copies end to end (without spacing exactly, each copy's
+                // ends on the line), so they meet at the corners and follow curves chord by chord.
+                let corners: Vec<f64> = {
+                    let n = t.pts.len();
+                    let mut v = vec![];
+                    for i in 1..n.saturating_sub(1) {
+                        let (d0, d1) = (t.pts[i] - t.pts[i - 1], t.pts[i + 1] - t.pts[i]);
+                        if d0.hypot() > 1e-9 && d1.hypot() > 1e-9 && d0.normalize().dot(d1.normalize()) < 0.9 {
+                            v.push(t.at[i]);
+                        }
+                    }
+                    v
+                };
+                let mut bounds = vec![0.0];
+                bounds.extend(corners.iter().copied().filter(|c| *c > 1e-6 && *c < l - 1e-6));
+                bounds.push(l);
+                let seamless = m.spacing.abs() < 1e-6;
+                for piece in bounds.windows(2) {
+                    let (s0, s1) = (piece[0], piece[1]);
+                    let span = s1 - s0;
+                    if span < 1e-6 {
+                        continue;
+                    }
+                    // The arc each copy takes along this stretch.
+                    let arcs: Vec<(f64, f64)> = if seamless {
+                        let n = ((span / len_one).round() as usize).clamp(1, 50_000);
+                        (0..n).map(|i| (s0 + span * i as f64 / n as f64, s0 + span * (i + 1) as f64 / n as f64)).collect()
                     } else {
-                        let c = if n > 1 { len_one / 2.0 + fit * i as f64 } else { l / 2.0 };
-                        let (p, d) = t.point(c);
-                        draw_copy(target, place(p, d, 1.0, 0.0, 0.0));
+                        let step = (len_one * (1.0 + m.spacing)).max(len_one * 0.05).max(0.2);
+                        let n = ((((span - len_one) / step).floor() as i64 + 1).max(1) as usize).min(50_000);
+                        let fit = if n > 1 { (span - len_one) / (n - 1) as f64 } else { 0.0 };
+                        (0..n)
+                            .map(|i| {
+                                let c = if n > 1 { s0 + len_one / 2.0 + fit * i as f64 } else { s0 + span / 2.0 };
+                                ((c - len_one / 2.0).max(s0), (c + len_one / 2.0).min(s1))
+                            })
+                            .collect()
+                    };
+                    for (a0, a1) in arcs {
+                        let (pa, pb) = (t.point(a0).0, t.point(a1).0);
+                        let chord = pb - pa;
+                        let len = chord.hypot();
+                        if len < 1e-9 {
+                            continue;
+                        }
+                        // The copy whole, as long as its chord: its ends on the line.
+                        let k = len / len_one;
+                        draw_copy(target, place(pa.midpoint(pb), chord / len, k, 0.0, 0.0));
                     }
                 }
             }

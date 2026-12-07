@@ -614,14 +614,12 @@ pub fn builtin_brushes() -> Vec<BrushPreset> {
         plain("Tinta", vec![p(0.0, 0.3), p(0.15, 1.1), p(0.6, 0.7), p(1.0, 0.15)], None, vec![]),
         plain("Rotulador", vec![], None, vec![]),
         plain("Plumilla caligráfica", vec![], Some(Nib { angle: 40.0, thin: 0.15 }), vec![]),
-        plain("Punteado", vec![], None, vec![0.01, 2.0]),
         plain("Pincel redondo", vec![p(0.0, 0.05), p(0.2, 0.9), p(0.7, 1.0), p(1.0, 0.05)], None, vec![]),
         plain("Pincel plano", vec![], Some(Nib { angle: 0.0, thin: 0.3 }), vec![]),
         plain("Caligrafía 30°", vec![p(0.0, 0.6), p(0.5, 1.0), p(1.0, 0.6)], Some(Nib { angle: 30.0, thin: 0.1 }), vec![]),
         plain("Cola de cometa", vec![p(0.0, 1.0), p(1.0, 0.02)], None, vec![]),
         plain("Lágrima", vec![p(0.0, 0.02), p(0.85, 1.0), p(1.0, 0.6)], None, vec![]),
         plain("Hinchado", vec![p(0.0, 0.3), p(0.5, 1.6), p(1.0, 0.3)], None, vec![]),
-        plain("Costura", vec![], None, vec![2.0, 1.5]),
         rough(plain("Pincel seco", vec![p(0.0, 0.2), p(0.3, 1.0), p(1.0, 0.4)], None, vec![]), 0.55),
         rough(plain("Carboncillo", vec![p(0.0, 0.5), p(0.5, 1.0), p(1.0, 0.5)], None, vec![]), 0.8),
         rough(plain("Lápiz de grafito", vec![], None, vec![]), 0.35),
@@ -931,7 +929,7 @@ const SHAPE_NAMES: [(&str, &str); ShapeKind::COUNT] = [
     ("Preparación", "shape:flow-preparation"),
     ("Base de datos", "shape:flow-database"),
     ("Conector", "shape:flow-connector"),
-    ("Conector a otra página", "shape:flow-off-page"),
+    ("Conector a otro Lienzo", "shape:flow-off-page"),
     ("Retraso", "shape:flow-delay"),
     ("Operación manual", "shape:flow-manual-op"),
     ("Pantalla", "shape:flow-display"),
@@ -2823,6 +2821,17 @@ pub struct Node {
     /// `appearance`; one missing is plain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub appearance_mix: Vec<Mix>,
+    /// The names given to its own fill and stroke and to each added one (by its place in
+    /// `appearance`); none: «Relleno n» / «Trazado n» by its place in the stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appearance_names: Vec<Option<String>>,
+    /// How blurred its own stroke is (points).
+    #[serde(default, skip_serializing_if = "no_blur")]
+    pub stroke_blur: f32,
     /// A symbol's instance: which symbol and how it is placed (its contents are the symbol's,
     /// copied here and redone when the symbol changes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3040,17 +3049,24 @@ impl Appearance {
 pub struct Mix {
     pub opacity: f32,
     pub blend: Blend,
+    /// How blurred it is (points; strokes).
+    #[serde(skip_serializing_if = "no_blur")]
+    pub blur: f32,
+}
+
+fn no_blur(v: &f32) -> bool {
+    *v <= 0.0
 }
 
 impl Default for Mix {
     fn default() -> Self {
-        Mix { opacity: 1.0, blend: Blend::Normal }
+        Mix { opacity: 1.0, blend: Blend::Normal, blur: 0.0 }
     }
 }
 
 impl Mix {
     pub fn plain(&self) -> bool {
-        self.opacity >= 0.999 && self.blend == Blend::Normal
+        self.opacity >= 0.999 && self.blend == Blend::Normal && self.blur <= 0.0
     }
 }
 
@@ -3085,6 +3101,10 @@ impl Node {
             vfx: VectorFx::default(),
             appearance: vec![],
             appearance_mix: vec![],
+            fill_name: None,
+            stroke_name: None,
+            appearance_names: vec![],
+            stroke_blur: 0.0,
             symbol: None,
             repeat: None,
             stitch: None,
@@ -3112,9 +3132,13 @@ impl Node {
             self.appearance_mix.resize(self.appearance.len(), Mix::default());
             self.appearance_mix.push(Mix::default());
         }
+        if !self.appearance_names.is_empty() {
+            self.appearance_names.resize(self.appearance.len(), None);
+            self.appearance_names.push(None);
+        }
         self.appearance.push(a);
     }
-    /// Takes one of its added fills and strokes away (with its mix).
+    /// Takes one of its added fills and strokes away (with its mix and name).
     pub fn remove_look(&mut self, k: usize) {
         if k < self.appearance.len() {
             self.appearance.remove(k);
@@ -3122,8 +3146,12 @@ impl Node {
         if k < self.appearance_mix.len() {
             self.appearance_mix.remove(k);
         }
+        if k < self.appearance_names.len() {
+            self.appearance_names.remove(k);
+        }
     }
-    /// Swaps two of its added fills and strokes (their places in the stack, with their mixes).
+    /// Swaps two of its added fills and strokes (their places in the stack, with their mixes and
+    /// names).
     pub fn swap_looks(&mut self, a: usize, b: usize) {
         if a < self.appearance.len() && b < self.appearance.len() {
             self.appearance.swap(a, b);
@@ -3131,6 +3159,71 @@ impl Node {
                 self.appearance_mix.resize(self.appearance.len(), Mix::default());
                 self.appearance_mix.swap(a, b);
             }
+            if !self.appearance_names.is_empty() {
+                self.appearance_names.resize(self.appearance.len(), None);
+                self.appearance_names.swap(a, b);
+            }
+        }
+    }
+    /// The name given to one of its added fills and strokes.
+    pub fn look_name(&self, k: usize) -> Option<&String> {
+        self.appearance_names.get(k).and_then(|n| n.as_ref())
+    }
+    /// Names one of its added fills and strokes (empty: its place in the stack again).
+    pub fn set_look_name(&mut self, k: usize, name: Option<String>) {
+        if self.appearance_names.len() < self.appearance.len() {
+            self.appearance_names.resize(self.appearance.len(), None);
+        }
+        if let Some(x) = self.appearance_names.get_mut(k) {
+            *x = name.filter(|s| !s.trim().is_empty());
+        }
+        if self.appearance_names.iter().all(|n| n.is_none()) {
+            self.appearance_names.clear();
+        }
+    }
+    /// Its own fill (or stroke) and added one `k` change places in the stack: their paint or
+    /// stroke, their opacity, blend and blur, and their names (what's drawn lowest stays the
+    /// object's own).
+    pub fn swap_own_look(&mut self, k: usize, fill: bool) {
+        let Some(a) = self.appearance.get(k).cloned() else { return };
+        let mix_k = self.mix_of(k);
+        let name_k = self.look_name(k).cloned();
+        match (&mut self.kind, a) {
+            (Kind::Shape(s), Appearance::Fill(p)) if fill => {
+                let own = std::mem::replace(&mut s.fill, p);
+                self.appearance[k] = Appearance::Fill(own);
+            }
+            (Kind::Text(t), Appearance::Fill(p)) if fill => {
+                let own = std::mem::replace(&mut t.fill, p);
+                self.appearance[k] = Appearance::Fill(own);
+            }
+            (Kind::Shape(s), Appearance::Stroke(st)) if !fill => {
+                let own = std::mem::replace(&mut s.stroke, st);
+                self.appearance[k] = Appearance::Stroke(own);
+            }
+            (Kind::Text(t), Appearance::Stroke(st)) if !fill => {
+                let own = std::mem::replace(&mut t.stroke, st);
+                self.appearance[k] = Appearance::Stroke(own);
+            }
+            _ => return,
+        }
+        if fill {
+            let own_mix = Mix { opacity: self.fill_opacity, blend: self.fill_blend, blur: 0.0 };
+            self.fill_opacity = mix_k.opacity;
+            self.fill_blend = mix_k.blend;
+            self.set_mix(k, own_mix);
+            let own_name = self.fill_name.take();
+            self.fill_name = name_k;
+            self.set_look_name(k, own_name);
+        } else {
+            let own_mix = Mix { opacity: self.stroke_opacity, blend: self.stroke_blend, blur: self.stroke_blur };
+            self.stroke_opacity = mix_k.opacity;
+            self.stroke_blend = mix_k.blend;
+            self.stroke_blur = mix_k.blur;
+            self.set_mix(k, own_mix);
+            let own_name = self.stroke_name.take();
+            self.stroke_name = name_k;
+            self.set_look_name(k, own_name);
         }
     }
     /// The box an advanced repeat lays its copies out from: the object's own on the page.
@@ -3253,6 +3346,12 @@ impl Node {
                 }
                 if let Some(c) = self.vfx.contour.as_ref().filter(|c| c.dir == 0) {
                     let r = c.offset * c.steps as f64 * xf.determinant().abs().sqrt();
+                    b = b.inflate(r, r);
+                }
+                // A blurred stroke spreads past its edge.
+                let blur = self.appearance_mix.iter().map(|m| m.blur).fold(self.stroke_blur, f32::max);
+                if blur > 0.0 {
+                    let r = blur as f64 * 3.0 * xf.determinant().abs().sqrt();
                     b = b.inflate(r, r);
                 }
                 Some(b)

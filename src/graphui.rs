@@ -13,6 +13,7 @@ use crate::model::*;
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use kurbo::{Affine, Point};
+use crate::theme::Tip;
 
 /// What Graph has chosen and is doing besides the document.
 #[derive(Default)]
@@ -1540,7 +1541,7 @@ impl App {
                 }
                 ui.add_space(3.0);
             }
-            ui.label(RichText::new(kind_now.hint()).size(11.0).color(pal.muted));
+            crate::theme::note(ui, kind_now.hint());
             if let Some(k) = chosen {
                 self.graph.kind = k;
                 if let Some(id) = target {
@@ -1565,7 +1566,7 @@ impl App {
                     }
                 }
             } else {
-                ui.label(RichText::new("Haz clic en el Lienzo para empezar un diagrama de este tipo, o escríbelo en «Desde texto».").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Clic en el Lienzo para empezar un diagrama de este tipo, o escríbelo en «Desde texto».");
                 if ui.button("Insertar un ejemplo").clicked() {
                     self.graph_insert_example();
                 }
@@ -1593,7 +1594,7 @@ impl App {
                         ui.painter().rect_filled(cr, 2.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
                     }
                     ui.painter().rect_stroke(r, 6.0, Stroke::new(if on && d.colors.is_empty() { 2.0 } else { 1.0 }, if on && d.colors.is_empty() { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
-                    if resp.on_hover_text(t.name).clicked() {
+                    if resp.tip(t.name).clicked() {
                         theme = Some(i);
                     }
                 }
@@ -1614,7 +1615,7 @@ impl App {
                         scheme = Some(s.colors.clone());
                     }
                 }
-                if ui.small_button("Rueda de colores…").on_hover_text("Armonías de color: guárdalas como esquema y úsalas aquí").clicked() {
+                if ui.small_button("Rueda de colores…").tip("Armonías de color: guárdalas como esquema y úsalas aquí").clicked() {
                     let ctx = ui.ctx().clone();
                     self.open_harmony(&ctx);
                 }
@@ -1649,7 +1650,7 @@ impl App {
             let mut changed = false;
             changed |= pslider(ui, "Grosor de las líneas", &mut v.link_width, 0.5..=6.0, " pt", 1, false).changed();
             changed |= pslider(ui, "Tamaño del texto", &mut v.size, 7.0..=36.0, " pt", 1, false).changed();
-            changed |= pslider(ui, "Ancho del texto", &mut v.max_w, 60.0..=400.0, " pt", 0, false).on_hover_text("Lo más ancho que llega el texto de un nodo antes de seguir en otra línea").changed();
+            changed |= pslider(ui, "Ancho del texto", &mut v.max_w, 60.0..=400.0, " pt", 0, false).tip("Lo más ancho que llega el texto de un nodo antes de seguir en otra línea").changed();
             let gantt = d.kind == DiagramKind::Gantt;
             changed |= pslider(ui, if gantt { "Aire en las filas" } else { "Separación" }, &mut v.gap, if gantt { 0.0..=40.0 } else { 2.0..=80.0 }, " pt", 0, false).changed();
             let (gap_name, gap_range) = match d.kind {
@@ -1661,7 +1662,7 @@ impl App {
             if gantt {
                 let mut day0 = d.day0.clone();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Primer día").size(12.0)).on_hover_text("La fecha en que empieza el proyecto: los días y meses se muestran con ella");
+                    ui.label(RichText::new("Primer día").size(12.0)).tip("La fecha en que empieza el proyecto: los días y meses se muestran con ella");
                     let field_w = (ui.available_width() - 52.0).max(80.0);
                     ui.add(egui::TextEdit::singleline(&mut day0).desired_width(field_w).hint_text("AAAA-MM-DD"));
                     if ui.small_button("Hoy").clicked() {
@@ -1676,7 +1677,7 @@ impl App {
                     });
                 }
                 let hint = if d.day0.trim().is_empty() { "Sin fecha: las semanas y los días van por número." } else if graph::parse_day(&d.day0).is_none() { "Escribe la fecha como 2026-12-01 o 01/12/2026." } else { "Los sábados y domingos van sombreados." };
-                ui.label(RichText::new(hint).size(11.0).color(pal.muted));
+                if !d.day0.trim().is_empty() && graph::parse_day(&d.day0).is_none() { ui.label(RichText::new(hint).size(11.0).color(pal.muted)); } else { crate::theme::note(ui, hint); }
             }
             let mut font = v.font.clone();
             ui.horizontal(|ui| {
@@ -1723,7 +1724,7 @@ impl App {
                     if n.parent.is_some() {
                         let mut label = n.label.clone();
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Etiqueta").size(12.0)).on_hover_text("El texto sobre la línea que llega a este nodo («Sí», «No»)");
+                            ui.label(RichText::new("Etiqueta").size(12.0)).tip("El texto sobre la línea que llega a este nodo («Sí», «No»)");
                             if ui.add(egui::TextEdit::singleline(&mut label).desired_width(f32::INFINITY).hint_text("de su línea")).changed() {
                                 self.live_edit("Etiqueta de la línea", |t| {
                                     if let Some(m) = diag_mut(t, did).and_then(|dg| dg.node_mut(nid)) {
@@ -1912,7 +1913,7 @@ impl App {
                         crate::theme::section_title(ui, &pal, "Tiempo");
                         let span = graph::gantt_days(&d).get(&nid).copied().unwrap_or((0.0, 3.0));
                         if !d.kids(nid).is_empty() {
-                            ui.label(RichText::new(format!("Fase: del día {} al {} (sus tareas dicen sus días).", span.0.round() as i64 + 1, span.1.round().max(span.0.round() + 1.0) as i64)).size(11.0).color(pal.muted));
+                            ui.label(RichText::new(format!("Fase: del día {} al {}", span.0.round() as i64 + 1, span.1.round().max(span.0.round() + 1.0) as i64)).size(11.0).color(pal.muted)).tip("Las fechas de una fase salen de las de sus tareas");
                         } else {
                             let mut auto = n.start.is_none();
                             let mut start = n.start.unwrap_or(span.0) + 1.0;
@@ -1920,16 +1921,16 @@ impl App {
                             let mut done = n.done * 100.0;
                             let mut ch = false;
                             egui::Grid::new("graph-node-gantt").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                                ui.label(RichText::new("Empieza").size(12.0)).on_hover_text("El día del proyecto en que empieza (1: el primero)");
+                                ui.label(RichText::new("Empieza").size(12.0)).tip("El día del proyecto en que empieza (1: el primero)");
                                 ui.horizontal(|ui| {
-                                    ch |= ui.checkbox(&mut auto, "Tras la anterior").on_hover_text("Empieza cuando acaba la tarea de antes o la que lleva a ella").changed();
+                                    ch |= ui.checkbox(&mut auto, "Tras la anterior").tip("Empieza cuando acaba la tarea de antes o la que lleva a ella").changed();
                                     if !auto {
                                         ch |= crate::theme::num_field!(ui, &mut start, 1.0..=3650.0, ui.add(egui::DragValue::new(&mut start).range(1.0..=3650.0).speed(0.2).max_decimals(0).prefix("día "))).changed();
                                     }
                                 });
                                 ui.end_row();
                                 ui.label(RichText::new("Dura").size(12.0));
-                                ch |= crate::theme::num_field!(ui, &mut days, 0.0..=3650.0, ui.add(egui::DragValue::new(&mut days).range(0.0..=3650.0).speed(0.2).max_decimals(1).suffix(" días"))).on_hover_text("0 días: un hito (un rombo)").changed();
+                                ch |= crate::theme::num_field!(ui, &mut days, 0.0..=3650.0, ui.add(egui::DragValue::new(&mut days).range(0.0..=3650.0).speed(0.2).max_decimals(1).suffix(" días"))).tip("0 días: un hito (un rombo)").changed();
                                 ui.end_row();
                             });
                             ch |= pslider(ui, "Hecho", &mut done, 0.0..=100.0, " %", 0, false).changed();
@@ -1942,7 +1943,7 @@ impl App {
                                     }
                                 });
                             }
-                            ui.label(RichText::new("Une dos tareas con una línea para que una empiece al acabar la otra.").size(11.0).color(pal.muted));
+                            crate::theme::note(ui, "Une dos tareas con una línea para que una empiece al acabar la otra.");
                         }
                     }
                     // Its size and turn (also with its handles on the Lienzo).
@@ -1995,7 +1996,7 @@ impl App {
                                 ui.close();
                             }
                         });
-                        if placed && ui.button("Posición automática").on_hover_text("Vuelve a su sitio en el orden del diagrama").clicked() {
+                        if placed && ui.button("Posición automática").tip("Vuelve a su sitio en el orden del diagrama").clicked() {
                             self.graph_edit(did, "Posición automática", |dg| {
                                 if let Some(m) = dg.node_mut(nid) {
                                     m.offset = None;
@@ -2004,24 +2005,24 @@ impl App {
                             });
                         }
                         let kids = d.kids(nid).len();
-                        if kids > 0 && ui.button(if n.collapsed { "Desplegar" } else { "Plegar" }).on_hover_text("/").clicked() {
+                        if kids > 0 && ui.button(if n.collapsed { "Desplegar" } else { "Plegar" }).tip("/").clicked() {
                             self.graph_edit(did, "Plegar", |dg| {
                                 if let Some(m) = dg.node_mut(nid) {
                                     m.collapsed = !m.collapsed;
                                 }
                             });
                         }
-                        if ui.button("Subir").on_hover_text("⌥↑").clicked() {
+                        if ui.button("Subir").tip("⌥↑").clicked() {
                             self.graph_edit(did, "Cambiar de orden", |dg| {
                                 dg.move_among_siblings(nid, -1);
                             });
                         }
-                        if ui.button("Bajar").on_hover_text("⌥↓").clicked() {
+                        if ui.button("Bajar").tip("⌥↓").clicked() {
                             self.graph_edit(did, "Cambiar de orden", |dg| {
                                 dg.move_among_siblings(nid, 1);
                             });
                         }
-                        if ui.button("Borrar").on_hover_text("⌫").clicked() {
+                        if ui.button("Borrar").tip("⌫").clicked() {
                             self.set_tool(Tool::Diagram);
                             self.graph_delete();
                         }
@@ -2114,7 +2115,7 @@ impl App {
                         changed = true;
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if !look.is_plain() && ui.button("Como el diagrama").on_hover_text("Quita el aspecto propio de esta línea").clicked() {
+                        if !look.is_plain() && ui.button("Como el diagrama").tip("Quita el aspecto propio de esta línea").clicked() {
                             v = graph::LineLook::default();
                             changed = true;
                         }
@@ -2153,7 +2154,7 @@ impl App {
         self.graph_outline_card(ui, Some(id));
         section(ui, &pal, "Organizar", None, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Ordenar de nuevo").on_hover_text("Quita los lados y los sitios puestos a mano: todo vuelve a su orden automático").clicked() {
+                if ui.button("Ordenar de nuevo").tip("Quita los lados y los sitios puestos a mano: todo vuelve a su orden automático").clicked() {
                     self.graph_edit(id, "Ordenar de nuevo", |dg| {
                         for n in &mut dg.nodes {
                             n.left = None;
@@ -2170,11 +2171,11 @@ impl App {
                         }
                     });
                 }
-                if ui.button("Convertir en objetos").on_hover_text("Formas, líneas y marcos de texto agrupados, para editarlos uno a uno en Draw y Form").clicked() {
+                if ui.button("Convertir en objetos").tip("Formas, líneas y marcos de texto agrupados, para editarlos uno a uno en Draw y Form").clicked() {
                     self.graph_expand(id);
                 }
             });
-            ui.label(RichText::new("En el Lienzo: arrastra un nodo adonde quieras (sus líneas lo siguen y se alinea con los demás nodos; ⌘ sin ajuste); suéltalo sobre otro para colgarlo de él, o con ⌥ entre sus hermanos para cambiar su orden. Con la selección, un segundo clic en un nodo del diagrama elegido lo mueve solo.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "En el Lienzo, arrastra un nodo adonde quieras; suéltalo sobre otro para colgarlo de él, o con ⌥ entre sus hermanos para cambiar su orden. ⌘ lo arrastra sin ajustar.");
         });
     }
 
@@ -2187,7 +2188,7 @@ impl App {
             self.graph.outline = Some((id, text));
         }
         crate::theme::fold_section(ui, &pal, "graph-outline", "Desde texto", false, |ui| {
-            ui.label(RichText::new("Una idea por línea; la sangría la cuelga de la de arriba. «A -> B: etiqueta» une dos nodos y «[Sí]» al final pone la etiqueta de su línea.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Una idea por línea; la sangría la cuelga de la de arriba. «A -> B: etiqueta» une dos nodos y «[Sí]» al final pone la etiqueta de su línea.");
             let mut apply = false;
             let mut make = false;
             if let Some((_, text)) = self.graph.outline.as_mut() {

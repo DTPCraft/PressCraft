@@ -12,6 +12,7 @@ use crate::tools::Tool;
 use eframe::egui::{self, RichText};
 use kurbo::{BezPath, Point, Vec2};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use crate::theme::Tip;
 
 /// A triangle's kinds.
 pub const TRI_KINDS: [(u8, &str); 3] = [(0, "Escaleno"), (1, "Isósceles"), (2, "Equilátero")];
@@ -168,9 +169,7 @@ impl App {
         use crate::theme::{pslider, segmented};
         let pal = self.pal;
         let w = ui.available_width();
-        let hint = |ui: &mut egui::Ui, s: &str| {
-            ui.label(RichText::new(crate::keys::os(s)).size(11.0).color(pal.muted));
-        };
+        let hint = |ui: &mut egui::Ui, s: &str| crate::theme::note(ui, s);
         let mut geom = target.as_ref().map(|t| t.1.clone());
         let before = geom.clone();
         let mut xf_shift: Option<Vec2> = None;
@@ -224,7 +223,7 @@ impl App {
                         *ew = a;
                         *eh = b;
                     }
-                    if ui.button("Círculo").on_hover_text("El alto igual al ancho").clicked() {
+                    if ui.button("Círculo").tip("El alto igual al ancho").clicked() {
                         *eh = *ew;
                     }
                 }
@@ -265,7 +264,7 @@ impl App {
                     }
                 } else if star {
                     let mut pct = inner * 100.0;
-                    if pslider(ui, "Radio interior", &mut pct, 2.0..=150.0, " %", 0, false).on_hover_text("Del radio exterior").changed() {
+                    if pslider(ui, "Radio interior", &mut pct, 2.0..=150.0, " %", 0, false).tip("Del radio exterior").changed() {
                         inner = pct / 100.0;
                         ch = true;
                     }
@@ -323,7 +322,8 @@ impl App {
                             new_h = Some(hh);
                             ch = true;
                         }
-                        hint(ui, &format!("Ángulo del vértice: {top:.1}°. Arrastra el vértice en el Lienzo para moverlo."));
+                        ui.label(RichText::new(format!("Ángulo del vértice: {top:.1}°")).size(11.0).color(pal.muted));
+                        hint(ui, "Arrastra el vértice en el Lienzo para moverlo.");
                     }
                     1 => {
                         let [l, _, top] = triangle_angles(tw, th, 0.5, 1);
@@ -332,7 +332,7 @@ impl App {
                             new_h = Some(tw.abs() / 2.0 * base.to_radians().tan());
                             ch = true;
                         }
-                        hint(ui, &format!("Ángulo del vértice: {top:.1}°."));
+                        ui.label(RichText::new(format!("Ángulo del vértice: {top:.1}°")).size(11.0).color(pal.muted));
                         apex = 0.5;
                     }
                     _ => {
@@ -373,7 +373,7 @@ impl App {
                 let mut ch = pslider(ui, "Número de dientes", &mut n, 3.0..=120.0, "", 0, false).changed();
                 if let Some(w0) = gw {
                     let mut d = w0.abs();
-                    if pslider(ui, "Circunferencia de cabeza", &mut d, 2.0..=4000.0, " pt", 1, false).on_hover_text("Su diámetro: la del borde de los dientes").changed() {
+                    if pslider(ui, "Circunferencia de cabeza", &mut d, 2.0..=4000.0, " pt", 1, false).tip("Su diámetro: la del borde de los dientes").changed() {
                         if let Some(Geom::Preset { w, h, .. }) = &mut geom {
                             let k = d / w.abs().max(1e-9);
                             let (w1, h1) = (*w, *h);
@@ -383,10 +383,10 @@ impl App {
                         }
                     }
                 }
-                ch |= pslider(ui, "Circunferencia primitiva", &mut p[0], 30.0..=98.0, " %", 1, false).on_hover_text("Donde engrana con otra rueda (de la de cabeza)").changed();
-                ch |= pslider(ui, "Circunferencia de holgura", &mut p[1], 15.0..=97.0, " %", 1, false).on_hover_text("Donde el flanco del diente se separa del fondo").changed();
-                ch |= pslider(ui, "Circunferencia de pie", &mut p[2], 15.0..=96.0, " %", 1, false).on_hover_text("El fondo entre los dientes").changed();
-                ch |= pslider(ui, "Cara del diente", &mut p[3], 5.0..=100.0, " %", 0, false).on_hover_text("El ancho de la punta del diente respecto a su ancho en la primitiva").changed();
+                ch |= pslider(ui, "Circunferencia primitiva", &mut p[0], 30.0..=98.0, " %", 1, false).tip("Donde engrana con otra rueda (de la de cabeza)").changed();
+                ch |= pslider(ui, "Circunferencia de holgura", &mut p[1], 15.0..=97.0, " %", 1, false).tip("Donde el flanco del diente se separa del fondo").changed();
+                ch |= pslider(ui, "Circunferencia de pie", &mut p[2], 15.0..=96.0, " %", 1, false).tip("El fondo entre los dientes").changed();
+                ch |= pslider(ui, "Cara del diente", &mut p[3], 5.0..=100.0, " %", 0, false).tip("El ancho de la punta del diente respecto a su ancho en la primitiva").changed();
                 if ch {
                     x = p;
                     let x = gear_params(&x);

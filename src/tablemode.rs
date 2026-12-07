@@ -11,6 +11,7 @@ use crate::model::*;
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use kurbo::{Affine, Point};
+use crate::theme::Tip;
 
 /// «Crear tabla»: what the dialog asks.
 #[derive(Clone, Debug, PartialEq)]
@@ -437,7 +438,7 @@ impl App {
         }
         if made.len() > 1 {
             let now = self.graph.now;
-            self.notify(format!("La tabla sigue en {} páginas.", made.len()), now);
+            self.notify(format!("La tabla sigue en {} Lienzos.", made.len()), now);
         }
     }
 
@@ -513,7 +514,7 @@ impl App {
                 }
             });
             if target.is_none() {
-                ui.label(RichText::new("Crea una tabla, o elige una con Selección o Celdas. Con Celdas, un clic elige una celda, arrastrar elige varias y doble clic escribe en ella.").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Crea una tabla, o elige una con Selección o Celdas. Con Celdas, un clic elige una celda, arrastrar elige varias y doble clic escribe en ella.");
             }
         });
         let Some(id) = target else { return };
@@ -526,7 +527,7 @@ impl App {
         // Rows and columns: as many as are chosen, above or below, left or right.
         section(ui, &pal, "Filas y columnas", None, |ui| {
             if range.is_none() {
-                ui.label(RichText::new("Elige una celda con la herramienta Celdas.").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Elige una celda con la herramienta Celdas.");
             }
             ui.add_enabled_ui(range.is_some(), |ui| {
                 let mut act: Option<u8> = None;
@@ -543,7 +544,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (icon, label, tip, k) in row {
-                            if action_tile(ui, &pal, icon, label, w).on_hover_text(*tip).clicked() {
+                            if action_tile(ui, &pal, icon, label, w).tip(*tip).clicked() {
                                 act = Some(*k);
                             }
                         }
@@ -597,11 +598,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let merged_here = t0.merge_of(ra, ca).is_some();
-                    if action_tile(ui, &pal, "table-merge", "Combinar celdas", w).on_hover_text("Las celdas elegidas pasan a ser una").clicked() && (n_rows > 1 || n_cols > 1) {
+                    if action_tile(ui, &pal, "table-merge", "Combinar celdas", w).tip("Las celdas elegidas pasan a ser una").clicked() && (n_rows > 1 || n_cols > 1) {
                         self.table_edit(id, "Combinar celdas", |tb| tb.merge(ra, ca, rb, cb));
                         self.table_cell_end = None;
                     }
-                    if action_tile(ui, &pal, "table-split", "Dividir celdas", w).on_hover_text("Las celdas combinadas vuelven a ser celdas sueltas").clicked() && merged_here {
+                    if action_tile(ui, &pal, "table-split", "Dividir celdas", w).tip("Las celdas combinadas vuelven a ser celdas sueltas").clicked() && merged_here {
                         self.table_edit(id, "Dividir celdas", |tb| {
                             tb.unmerge(ra, ca);
                         });
@@ -628,7 +629,7 @@ impl App {
                         new_look = Some((look_fill, Some((bc, bw))));
                     }
                 });
-                if (look_fill.is_some() || look_border.is_some()) && ui.small_button("Como la tabla").on_hover_text("Quita el relleno y el contorno propios de las celdas elegidas").clicked() {
+                if (look_fill.is_some() || look_border.is_some()) && ui.small_button("Como la tabla").tip("Quita el relleno y el contorno propios de las celdas elegidas").clicked() {
                     new_look = Some((None, None));
                 }
                 if let Some((f, b)) = new_look {
@@ -657,7 +658,7 @@ impl App {
                     ui.label(RichText::new(format!("Resultado: {shown}")).size(12.0).color(if shown.starts_with('#') { pal.warn } else { pal.accent }));
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Imagen…").on_hover_text("Una imagen dentro de la celda, entera").clicked() {
+                    if ui.button("Imagen…").tip("Una imagen dentro de la celda, entera").clicked() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if let Some(path) = crate::fileio::pick_place() {
                             match crate::fileio::load_image(&path) {
@@ -670,12 +671,12 @@ impl App {
                         }
                     }
                     let copied = self.clipboard.clone();
-                    if ui.add_enabled(!copied.is_empty(), egui::Button::new("Pegar gráfico")).on_hover_text("Lo copiado (formas, textos, un gráfico…) dentro de la celda").clicked() {
+                    if ui.add_enabled(!copied.is_empty(), egui::Button::new("Pegar gráfico")).tip("Lo copiado (formas, textos, un gráfico…) dentro de la celda").clicked() {
                         let mut g = Node::new(0, "Gráfico de la celda", Kind::Group);
                         g.children = copied;
                         self.table_edit(id, "Gráfico en la celda", |tb| tb.set_object(r, c, Some(CellContent::Graphic(Box::new(g)))));
                     }
-                    if ui.button("Gráfico de datos").on_hover_text("Un gráfico de columnas pequeño dentro de la celda").clicked() {
+                    if ui.button("Gráfico de datos").tip("Un gráfico de columnas pequeño dentro de la celda").clicked() {
                         let mut ch = crate::chart::Chart::new(crate::chart::ChartKind::Column);
                         ch.w = 200.0;
                         ch.h = 130.0;
@@ -684,11 +685,11 @@ impl App {
                         let node = Node::new(0, "Gráfico", Kind::Shape(ShapeData { geom: Geom::Chart(Box::new(ch)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::default(), frame: false }));
                         self.table_edit(id, "Gráfico en la celda", |tb| tb.set_object(r, c, Some(CellContent::Graphic(Box::new(node)))));
                     }
-                    if t0.object_at(r, c).is_some() && ui.button("Quitar").on_hover_text("Quita la imagen o el gráfico de la celda").clicked() {
+                    if t0.object_at(r, c).is_some() && ui.button("Quitar").tip("Quita la imagen o el gráfico de la celda").clicked() {
                         self.table_edit(id, "Quitar de la celda", |tb| tb.set_object(r, c, None));
                     }
                 });
-                ui.label(RichText::new("Fórmulas: =A1+B2, =SUMA(A1:A5), =PROMEDIO, MIN, MAX, CONTAR, PRODUCTO, REDONDEAR, SI… separadas con «;».").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Fórmulas: =A1+B2, =SUMA(A1:A5), =PROMEDIO, MIN, MAX, CONTAR, PRODUCTO, REDONDEAR, SI… separadas con «;».");
             }
         });
         // The chosen cell's picture or graphic: its fit, size, turn, slant, flips, place and mask.
@@ -719,7 +720,7 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Altura óptima").on_hover_text("Cada fila elegida tan alta como su texto necesita").clicked() {
+                    if ui.button("Altura óptima").tip("Cada fila elegida tan alta como su texto necesita").clicked() {
                         let best = self.optimal_heights(&t0);
                         let mut nh = hs.clone();
                         for i in ra..=rb {
@@ -727,7 +728,7 @@ impl App {
                         }
                         self.table_edit(id, "Altura óptima", |tb| tb.set_row_heights(&nh));
                     }
-                    if ui.button("Distribuir filas").on_hover_text("Las filas elegidas (o todas) con la misma altura").clicked() {
+                    if ui.button("Distribuir filas").tip("Las filas elegidas (o todas) con la misma altura").clicked() {
                         let (a, b) = if n_rows > 1 { (ra, rb) } else { (0, t0.rows - 1) };
                         self.table_edit(id, "Distribuir filas", |tb| tb.distribute_rows(a, b));
                     }
@@ -744,7 +745,7 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Ancho óptimo").on_hover_text("Cada columna elegida tan ancha como su texto más largo").clicked() {
+                    if ui.button("Ancho óptimo").tip("Cada columna elegida tan ancha como su texto más largo").clicked() {
                         let best = self.optimal_widths(&t0);
                         let mut nw = ws.clone();
                         for i in ca..=cb {
@@ -752,7 +753,7 @@ impl App {
                         }
                         self.table_edit(id, "Ancho óptimo", |tb| tb.set_col_widths(&nw));
                     }
-                    if ui.button("Distribuir columnas").on_hover_text("Las columnas elegidas (o todas) con el mismo ancho").clicked() {
+                    if ui.button("Distribuir columnas").tip("Las columnas elegidas (o todas) con el mismo ancho").clicked() {
                         let (a, b) = if n_cols > 1 { (ca, cb) } else { (0, t0.cols - 1) };
                         self.table_edit(id, "Distribuir columnas", |tb| tb.distribute_cols(a, b));
                     }
@@ -771,7 +772,7 @@ impl App {
                     }
                 });
             });
-            ui.checkbox(&mut t.repeat_header, "Repetir las filas de cabecera").on_hover_text("En cada página por la que siga la tabla");
+            ui.checkbox(&mut t.repeat_header, "Repetir las filas de cabecera").tip("En cada Lienzo por el que siga la tabla");
             ui.checkbox(&mut t.keep_whole, "No dividir la tabla en varios Lienzos");
             if t != t0 {
                 self.table_live(id, "Opciones de la tabla", |tb| {
@@ -793,7 +794,7 @@ impl App {
                     if resp.hovered() {
                         ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
                     }
-                    if resp.on_hover_text(s.name).clicked() {
+                    if resp.tip(s.name).clicked() {
                         pick = Some(i);
                     }
                 }
@@ -840,7 +841,7 @@ impl App {
                 });
                 ui.end_row();
             });
-            ui.label(egui::RichText::new("Máscara: lo que se oculta de cada lado").size(11.0).color(pal.muted));
+            ui.label(egui::RichText::new("Máscara").size(11.0).color(pal.muted)).tip("Lo que se oculta de cada lado del contenido");
             egui::Grid::new("cell-crop").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
                 for (k, name) in ["Izq.", "Arriba", "Der.", "Abajo"].iter().enumerate() {
                     ui.label(*name);
@@ -854,12 +855,12 @@ impl App {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Restablecer").on_hover_text("Encajado, sin girar, mover ni recortar").clicked() {
+                if ui.button("Restablecer").tip("Encajado, sin girar, mover ni recortar").clicked() {
                     let content = o.content.clone();
                     o = CellObject::new(r, c, content);
                 }
             });
-            ui.add(egui::Label::new(egui::RichText::new("En el Lienzo, ⌥ y arrastrar mueve el contenido dentro de la celda.").size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, "En el Lienzo, ⌥ y arrastrar mueve el contenido dentro de la celda.");
             if o != *o0 {
                 self.table_live(id, "Contenido de la celda", |tb| {
                     if let Some(x) = tb.objects.iter_mut().find(|x| x.row == r && x.col == c) {
@@ -951,12 +952,11 @@ impl App {
                     });
                 });
                 ui.add_enabled_ui(d.header, |ui| {
-                    ui.checkbox(&mut d.repeat_header, "Repetir las filas de cabecera").on_hover_text("En cada página por la que siga la tabla");
+                    ui.checkbox(&mut d.repeat_header, "Repetir las filas de cabecera").tip("En cada Lienzo por el que siga la tabla");
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Páginas").font(crate::theme::semibold(12.5)));
-                ui.checkbox(&mut d.keep_whole, "No dividir la tabla en varios Lienzos");
-                ui.label(RichText::new("Sin esta opción, una tabla más alta que la página sigue en las siguientes (se añaden las que hagan falta).").size(11.0).color(pal.muted));
+                ui.label(RichText::new("Lienzos").font(crate::theme::semibold(12.5)));
+                ui.checkbox(&mut d.keep_whole, "No dividir la tabla en varios Lienzos").tip("Sin esta opción, una tabla más alta que el Lienzo sigue en los siguientes (se añaden los que hagan falta).");
             }
             _ => {
                 // Four to a row, each with its name under it, all inside the dialog.

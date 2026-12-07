@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use crate::theme::Tip;
 
 /// Claude's models, the most capable first.
 pub const CLAUDE_MODELS: [(&str, &str); 3] = [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"), ("claude-haiku-5-5", "Claude Haiku 5.5")];
@@ -312,7 +313,7 @@ impl App {
         let Some(tab) = self.tab() else { return "No hay ningún documento abierto.".into() };
         let page = tab.page;
         let Some(pg) = tab.pages().get(page) else { return String::new() };
-        let mut out = format!("Documento «{}», página {} de {}: {:.1} × {:.1} mm.\nObjetos de abajo arriba (id · nombre · tipo · x y ancho alto en mm · colores · texto):\n", tab.title(), page + 1, tab.pages().len(), pg.w / MM, pg.h / MM);
+        let mut out = format!("Documento «{}», Lienzo {} de {}: {:.1} × {:.1} mm.\nObjetos de abajo arriba (id · nombre · tipo · x y ancho alto en mm · colores · texto):\n", tab.title(), page + 1, tab.pages().len(), pg.w / MM, pg.h / MM);
         let mut n = 0usize;
         fn describe(tab: &crate::app::DocTab, nd: &Node, depth: usize, out: &mut String, n: &mut usize) {
             if *n >= 160 {
@@ -377,14 +378,14 @@ impl App {
             }
         }
         if n == 0 {
-            out.push_str("(la página está vacía)\n");
+            out.push_str("(el Lienzo está vacío)\n");
         }
         out
     }
 
     fn ai_system(&self) -> String {
         format!(
-            "Eres el asistente de PressCraft, una aplicación de diseño (ilustración, maquetación, imagen). Trabajas directamente en el documento abierto con las herramientas que tienes: añade formas, textos, códigos y fórmulas, y cambia, mueve o borra objetos por su id. Responde en español, breve y claro; di qué has hecho. Las medidas van en milímetros desde la esquina superior izquierda de la página. Cada cambio se puede deshacer.\n\n{}",
+            "Eres el asistente de PressCraft, una aplicación de diseño (ilustración, maquetación, imagen). Trabajas directamente en el documento abierto con las herramientas que tienes: añade formas, textos, códigos y fórmulas, y cambia, mueve o borra objetos por su id. Responde en español, breve y claro; di qué has hecho. Las medidas van en milímetros desde la esquina superior izquierda del Lienzo. Cada cambio se puede deshacer.\n\n{}",
             self.ai_context()
         )
     }
@@ -767,7 +768,7 @@ impl App {
                     if crate::theme::icon_button(ui, &pal, "settings", 20.0, self.ai.show_settings, "Ajustes del asistente").clicked() {
                         self.ai.show_settings = !self.ai.show_settings;
                     }
-                    if ui.small_button("Nueva").on_hover_text("Empezar otra conversación").clicked() {
+                    if ui.small_button("Nueva").tip("Empezar otra conversación").clicked() {
                         self.ai.chat.clear();
                         self.ai.messages.clear();
                         self.ai.error = None;
@@ -796,7 +797,7 @@ impl App {
                             ui.add(egui::TextEdit::singleline(&mut cfg.openai_model).desired_width((w - 90.0).max(100.0)));
                             ui.end_row();
                             ui.label("Dirección");
-                            ui.add(egui::TextEdit::singleline(&mut cfg.base_url).desired_width((w - 90.0).max(100.0))).on_hover_text("La de la API compatible con OpenAI (por ejemplo http://localhost:11434/v1 para Ollama)");
+                            ui.add(egui::TextEdit::singleline(&mut cfg.base_url).desired_width((w - 90.0).max(100.0))).tip("La dirección de la API del servicio (por ejemplo http://localhost:11434/v1 para un modelo en este ordenador)");
                             ui.end_row();
                         });
                     }
@@ -836,10 +837,10 @@ impl App {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical().id_salt("ai-chat").max_height(chat_h).min_scrolled_height(chat_h).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 if self.ai.chat.is_empty() {
-                    ui.add(egui::Label::new(RichText::new("Pide lo que quieras hacer en el documento: el asistente ve la página y la cambia por ti (cada cambio se deshace con ⌘Z).").size(12.0).color(pal.muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new("¿Qué quieres hacer en el documento?").size(12.0).color(pal.muted)).wrap()).tip(crate::keys::os("El asistente ve el Lienzo y lo cambia por ti; cada cambio se deshace con ⌘Z."));
                     ui.add_space(6.0);
                     let mut pick = None;
-                    for s in ["Describe lo que hay en la página", "Haz un cartel con un título grande, un subtítulo y un código QR", "Pasa los colores de la página a una paleta cálida", "Escribe la fórmula de la energía cinética"] {
+                    for s in ["Describe lo que hay en el Lienzo", "Haz un cartel con un título grande, un subtítulo y un código QR", "Pasa los colores del Lienzo a una paleta cálida", "Escribe la fórmula de la energía cinética"] {
                         if ui.add(egui::Button::new(RichText::new(s).size(11.5)).wrap()).clicked() {
                             pick = Some(s.to_string());
                         }

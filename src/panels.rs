@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::theme::{icon_button, Pal};
 use crate::tools::{info, Tool};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 impl App {
     /// The current tool's options.
@@ -99,7 +100,7 @@ impl App {
                                 let col = if on { pal.accent } else { pal.muted };
                                 ui.painter().line_segment([corner, corner - Vec2::new(dx * 7.0, 0.0)], egui::Stroke::new(1.6, col));
                                 ui.painter().line_segment([corner, corner - Vec2::new(0.0, dy * 7.0)], egui::Stroke::new(1.6, col));
-                                if resp.on_hover_text(format!("{tip}: recibe el tipo de esquina")).clicked() {
+                                if resp.tip(format!("{tip}: recibe el tipo de esquina")).clicked() {
                                     mask[i] = !mask[i];
                                     if !mask.iter().any(|m| *m) {
                                         mask = [true; 4];
@@ -178,7 +179,6 @@ impl App {
                             crate::theme::num_field!(ui, &mut self.shape_opts.vbrush_width, 0.5..=200.0, ui.add(egui::DragValue::new(&mut self.shape_opts.vbrush_width).range(0.5..=200.0).suffix(" pt")));
                         }
                         Tool::Gradient => {
-                            ui.label(RichText::new(crate::keys::os("Arrastra sobre la forma; ⌥ para radial")).size(12.0).color(pal.muted));
                         }
                         _ => {}
                     }
@@ -215,8 +215,7 @@ impl App {
                 }
                 Tool::Crop => {
                     let objects = matches!(self.persona, crate::app::Persona::Vector | crate::app::Persona::Layout);
-                    ui.label(RichText::new(if objects { "Arrastra el área de los objetos que quieres conservar" } else { "Arrastra el área que quieres conservar" }).size(12.0).color(pal.muted));
-                    if ui.add_enabled(self.crop.is_some(), egui::Button::new("Aplicar")).clicked() {
+                    if ui.add_enabled(self.crop.is_some(), egui::Button::new("Aplicar")).tip(if objects { "Recorta los objetos al área arrastrada" } else { "Recorta al área arrastrada" }).clicked() {
                         act = Some(Action::ApplyCrop);
                     }
                     if ui.add_enabled(self.crop.is_some(), egui::Button::new("Cancelar")).clicked() {
@@ -262,7 +261,7 @@ impl App {
                         }
                     }
                     if t == Tool::Clone {
-                        ui.label(RichText::new(crate::keys::os(if self.clone_src.is_some() { "Origen definido" } else { "⌥ clic para definir el origen" })).size(12.0).color(pal.muted));
+                        if self.clone_src.is_some() { ui.label(RichText::new("Origen definido").size(12.0).color(pal.muted)); }
                     }
                 }
                 Tool::Zoom | Tool::Hand => {
@@ -274,7 +273,6 @@ impl App {
                 }
                 Tool::Eyedropper => {
                     self.paint_chips(ui, 22.0);
-                    ui.label(RichText::new(crate::keys::os("Clic toma el color de relleno; ⌥ clic, el del trazo")).size(12.0).color(pal.muted));
                 }
                 _ => {}
             }
@@ -391,7 +389,7 @@ impl App {
         let stroke_r = Rect::from_min_size(rect.min + Vec2::new(size * 0.7, size * 0.25), Vec2::splat(size));
         let order = if self.color_target == ColorTarget::Fill { [(stroke_r, false), (fill_r, true)] } else { [(fill_r, true), (stroke_r, false)] };
         for (r, is_fill) in order {
-            let resp = ui.interact(r, ui.id().with(("chip", is_fill)), Sense::click_and_drag()).on_hover_text(if is_fill { "Relleno (arrástralo a un objeto para aplicarlo)" } else { "Trazo (arrástralo a un objeto para aplicarlo)" });
+            let resp = ui.interact(r, ui.id().with(("chip", is_fill)), Sense::click_and_drag()).tip(if is_fill { "Relleno (arrástralo a un objeto para aplicarlo)" } else { "Trazo (arrástralo a un objeto para aplicarlo)" });
             // Dragged onto any object of the canvas, it gives it this fill or stroke.
             crate::dropstyle::source(&resp, if is_fill { crate::dropstyle::StyleDrop::Fill(shown_fill.clone()) } else { crate::dropstyle::StyleDrop::Stroke(shown_stroke.clone()) });
             if is_fill {
@@ -417,7 +415,7 @@ impl App {
         let bg_r = Rect::from_min_size(rect.min + Vec2::new(12.0, 8.0), Vec2::splat(18.0));
         crate::theme::paint_chip(ui.painter(), bg_r, &Paint::Solid(self.bg), 3.0);
         crate::theme::paint_chip(ui.painter(), fg_r, &Paint::Solid(self.fg), 3.0);
-        let resp = ui.interact(rect, ui.id().with("fgbg"), Sense::click()).on_hover_text("Color principal y secundario (X los intercambia, D restablece)");
+        let resp = ui.interact(rect, ui.id().with("fgbg"), Sense::click()).tip("Color principal y secundario (X los intercambia, D restablece)");
         if resp.clicked() {
             self.show_panel(0);
         }
@@ -431,15 +429,15 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut act: Option<Action> = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Páginas").font(crate::theme::semibold(13.0)).color(pal.ink));
+            ui.label(RichText::new("Lienzos").font(crate::theme::semibold(13.0)).color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, &pal, "trash-2", 22.0, false, "Eliminar página").clicked() {
+                if icon_button(ui, &pal, "trash-2", 22.0, false, "Eliminar Lienzo").clicked() {
                     act = Some(Action::DeletePage);
                 }
-                if icon_button(ui, &pal, "copy", 22.0, false, "Duplicar página").clicked() {
+                if icon_button(ui, &pal, "copy", 22.0, false, "Duplicar Lienzo").clicked() {
                     act = Some(Action::DuplicatePage);
                 }
-                if icon_button(ui, &pal, "plus", 22.0, false, "Añadir página").clicked() {
+                if icon_button(ui, &pal, "plus", 22.0, false, "Añadir Lienzo").clicked() {
                     act = Some(Action::AddPage);
                 }
             });
@@ -447,7 +445,7 @@ impl App {
         let masters_view = self.tab().map(|t| t.masters_view).unwrap_or(false);
         ui.horizontal(|ui| {
             let mut mv = masters_view;
-            crate::theme::segmented(ui, &pal, &mut mv, &[(false, "Páginas"), (true, "Maestras")], ui.available_width());
+            crate::theme::segmented(ui, &pal, &mut mv, &[(false, "Lienzos"), (true, "Maestras")], ui.available_width());
             if mv != masters_view {
                 act = Some(Action::MasterView);
             }
@@ -491,12 +489,12 @@ impl App {
                             t.sel.clear();
                         }
                         resp.context_menu(|ui| {
-                            if ui.button("Duplicar página").clicked() {
+                            if ui.button("Duplicar Lienzo").clicked() {
                                 self.docs[ai].page = pi;
                                 act = Some(Action::DuplicatePage);
                                 ui.close();
                             }
-                            if ui.button("Eliminar página").clicked() {
+                            if ui.button("Eliminar Lienzo").clicked() {
                                 self.docs[ai].page = pi;
                                 act = Some(Action::DeletePage);
                                 ui.close();
@@ -516,7 +514,7 @@ impl App {
                                 }
                             }
                             if !masters.is_empty() {
-                                ui.menu_button("Aplicar a todas las páginas", |ui| {
+                                ui.menu_button("Aplicar a todos los Lienzos", |ui| {
                                     for (mi, m) in masters.iter().enumerate() {
                                         if ui.button(format!("«{m}»")).clicked() {
                                             act = Some(Action::ApplyMasterAll(Some(mi)));
@@ -527,7 +525,7 @@ impl App {
                             }
                             if !masters_view {
                                 ui.separator();
-                                if ui.button("Nueva maestra desde esta página").clicked() {
+                                if ui.button("Nueva maestra desde este Lienzo").clicked() {
                                     self.docs[ai].page = pi;
                                     act = Some(Action::MasterFromPage);
                                     ui.close();
@@ -598,26 +596,24 @@ impl App {
         let area = egui::Area::new(egui::Id::new("modes-popover")).order(egui::Order::Foreground).fixed_pos(bar.left_bottom() + Vec2::new(-2.0, 10.0)).show(ctx, |ui| {
             egui::Frame::popup(&ctx.global_style()).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new("Modos").font(crate::theme::semibold(14.0)).color(pal.ink));
-                ui.label(RichText::new("Elige qué estudios muestra la barra. Siempre van en este orden y los modos nuevos se añadirán después de Pixel.").size(11.0).color(pal.muted));
+                ui.label(RichText::new("Modos").font(crate::theme::semibold(14.0)).color(pal.ink)).tip("Elige qué modos muestra la barra; siempre van en este orden.");
                 ui.add_space(6.0);
                 for p in Persona::ALL {
                     let on = visible.contains(&p);
+                    // Each mode's badge, name and switch; what it's for is its pop-up help.
                     let w = ui.available_width();
-                    let galley = ui.painter().layout(p.description().to_string(), FontId::proportional(11.0), pal.muted, w - 120.0);
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, (32.0 + galley.size().y).max(56.0)), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, CornerRadius::same(8), pal.hover);
                     }
-                    let badge = Rect::from_min_size(r.min + Vec2::new(6.0, 10.0), Vec2::splat(36.0));
+                    let badge = Rect::from_min_size(r.min + Vec2::new(6.0, 5.0), Vec2::splat(36.0));
                     ui.painter().rect_filled(badge, CornerRadius::same(9), if on { pal.accent_soft } else { pal.field });
                     crate::icons::paint(ui, p.icon(), badge.shrink(8.0), if on { pal.accent } else { pal.muted });
-                    ui.painter().text(egui::pos2(badge.right() + 10.0, r.top() + 15.0), Align2::LEFT_CENTER, p.name(), crate::theme::semibold(13.0), pal.ink);
-                    ui.painter().galley(egui::pos2(badge.right() + 10.0, r.top() + 24.0), galley, pal.muted);
+                    ui.painter().text(egui::pos2(badge.right() + 10.0, r.center().y), Align2::LEFT_CENTER, p.name(), crate::theme::semibold(13.0), pal.ink);
                     let sw = Rect::from_center_size(egui::pos2(r.right() - 24.0, r.center().y), Vec2::new(32.0, 18.0));
                     switch(ui.painter(), sw, on, &pal);
                     let key = Persona::ALL.iter().position(|x| *x == p).unwrap_or(0) + 1;
-                    if resp.on_hover_text(crate::keys::os(&format!("{} {} (⌃{key} cambia a este estudio)", if on { "Ocultar" } else { "Mostrar" }, p.name()))).clicked() {
+                    if resp.tip(crate::keys::os(&format!("{}\n{} con un clic; ⌃{key} cambia a este modo.", p.description(), if on { "Se oculta" } else { "Se muestra" }))).clicked() {
                         toggle = Some(p);
                     }
                 }

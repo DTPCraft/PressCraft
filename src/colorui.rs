@@ -9,6 +9,7 @@
 use crate::model::Rgba;
 use crate::theme::Pal;
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 /// The colour models the sliders can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -296,7 +297,7 @@ pub fn editor_body(ui: &mut egui::Ui, pal: &Pal, c: Rgba, model: ColorModel) -> 
 pub fn profile_combo(ui: &mut egui::Ui, pal: &Pal, id: &str, mode: crate::model::ColorMode, profile: &mut Option<String>, width: f32) -> bool {
     let list = crate::icc::choices(mode);
     if list.is_empty() {
-        ui.label(RichText::new("Ningún perfil CMYK instalado").size(12.0).color(pal.muted)).on_hover_text("Instala perfiles ICC CMYK (FOGRA, SWOP, GRACoL…) en la carpeta de perfiles de color del sistema.");
+        ui.label(RichText::new("Ningún perfil CMYK instalado").size(12.0).color(pal.muted)).tip("Instala perfiles ICC CMYK (FOGRA, SWOP, GRACoL…) en la carpeta de perfiles de color del sistema.");
         return false;
     }
     let shown = profile.clone().unwrap_or_else(|| "Sin perfil".into());
@@ -325,14 +326,14 @@ pub fn profile_combo(ui: &mut egui::Ui, pal: &Pal, id: &str, mode: crate::model:
                 }
                 let on = profile.as_deref() == Some(name.as_str());
                 let where_ = if builtin { "Incluido en PressCraft".to_string() } else { crate::icc::find(name).map(|p| p.path.display().to_string()).unwrap_or_default() };
-                if ui.selectable_label(on, name).on_hover_text(where_).clicked() && !on {
+                if ui.selectable_label(on, name).tip(where_).clicked() && !on {
                     *profile = Some(name.clone());
                     changed = true;
                 }
             }
         })
         .response
-        .on_hover_text(format!("Perfil de color: {shown}"));
+        .tip(format!("Perfil de color: {shown}"));
     changed
 }
 
@@ -425,7 +426,7 @@ fn field(ui: &mut egui::Ui, c: &mut Rgba, none_ok: bool) -> bool {
     if mine.is_some() {
         ui.painter().rect_stroke(r.expand(2.0), 5.0, egui::Stroke::new(2.0, pal.accent), egui::StrokeKind::Outside);
     }
-    let resp = resp.on_hover_text(if mine.is_some() { "Este color se edita en la paleta Color" } else { "Clic: editar este color en la paleta Color" });
+    let resp = resp.tip(if mine.is_some() { "Este color se edita en la paleta Color" } else { "Clic: editar este color en la paleta Color" });
     if resp.clicked() {
         ctx.data_mut(|d| {
             d.insert_temp(bound_id(), Bound { id: resp.id, current: *c, set: None, none_ok, pass: now });

@@ -5,9 +5,15 @@ use crate::dialogs::Dialog;
 use crate::menus::ExportKind;
 use crate::model::*;
 use eframe::egui::{self, Color32, RichText, Vec2};
+use crate::theme::Tip;
 
 pub fn primary(ui: &mut egui::Ui, pal: &crate::theme::Pal, text: &str) -> bool {
     ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(86.0, 24.0))).clicked()
+}
+
+/// `primary` with what it does as its pop-up help.
+pub fn primary_tip(ui: &mut egui::Ui, pal: &crate::theme::Pal, text: &str, tip: &str) -> bool {
+    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(86.0, 24.0))).tip(tip).clicked()
 }
 
 pub fn secondary(ui: &mut egui::Ui, text: &str) -> bool {
@@ -88,7 +94,7 @@ impl App {
                         });
                         ui.end_row();
                     }
-                    ui.label("Páginas");
+                    ui.label("Lienzos");
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut st.all_pages, true, "Todas");
                         ui.radio_value(&mut st.all_pages, false, "Solo la actual");
@@ -106,7 +112,7 @@ impl App {
                     }
                     if st.kind == ExportKind::Pdf {
                         ui.label("");
-                        ui.checkbox(&mut st.keep_editing, "Conservar la edición en PressCraft").on_hover_text("El PDF lleva también el documento editable, como al guardar.");
+                        ui.checkbox(&mut st.keep_editing, "Conservar la edición en PressCraft").tip("El PDF lleva también el documento editable, como al guardar.");
                         ui.end_row();
                     }
                 });
@@ -141,7 +147,7 @@ impl App {
                     ui.end_row();
                     ui.label("Sangrado");
                     unit_field(ui, bleed, *unit, *dpi);
-                    ui.checkbox(facing, "Páginas enfrentadas");
+                    ui.checkbox(facing, "Lienzos enfrentados");
                     ui.end_row();
                     // The colour mode, and its profile among the ones that suit it (PressCraft's
                     // own and the computer's), Affinity's way.
@@ -166,17 +172,15 @@ impl App {
                 // contenido» / «Anclar a la página»).
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label("Contenido");
-                    crate::theme::segmented(ui, &pal, scale, &[(false, "Anclar a la página"), (true, "Escalar con la página")], 260.0);
+                    ui.label("Contenido").tip(if *scale { "Todo lo del Lienzo crece o se reduce con él (los trazos y el texto conservan su tamaño)." } else { "El contenido se queda en el punto elegido: una esquina, el centro de un lado o el centro del Lienzo." });
+                    crate::theme::segmented(ui, &pal, scale, &[(false, "Anclar al Lienzo"), (true, "Escalar con el Lienzo")], 260.0);
                 });
                 if !*scale {
                     ui.horizontal(|ui| {
                         ui.add_space(70.0);
                         crate::theme::anchor_picker(ui, &pal, anchor);
-                        ui.add(egui::Label::new(RichText::new("El contenido se queda en el punto elegido: una esquina, el centro de un lado o el centro de la página.").size(11.0).color(pal.muted)).wrap());
                     });
                 } else {
-                    ui.label(RichText::new("Todo lo de la página crece o se reduce con ella (los trazos y el texto conservan su tamaño).").size(11.0).color(pal.muted));
                 }
                 // Colour management (Affinity's, InDesign's, CorelDRAW's and Illustrator's colour
                 // settings): a working profile for each kind of colour and how colours convert.
@@ -195,15 +199,14 @@ impl App {
                         ui.label("Propósito");
                         crate::theme::combo("ds-cm-intent").width(260.0).selected_text(mgmt.intent.name()).show_ui(ui, |ui| {
                             for i in RenderIntent::ALL {
-                                ui.selectable_value(&mut mgmt.intent, i, i.name()).on_hover_text(i.hint());
+                                ui.selectable_value(&mut mgmt.intent, i, i.name()).tip(i.hint());
                             }
                         });
                         ui.end_row();
                         ui.label("");
-                        ui.checkbox(&mut mgmt.black_point, "Compensación de punto negro").on_hover_text("El negro más oscuro de un perfil se lleva al del otro: las sombras conservan su detalle al convertir");
+                        ui.checkbox(&mut mgmt.black_point, "Compensación de punto negro").tip("El negro más oscuro de un perfil se lleva al del otro: las sombras conservan su detalle al convertir");
                         ui.end_row();
                     });
-                    ui.add(egui::Label::new(RichText::new(mgmt.intent.hint()).size(11.0).color(pal.muted)).wrap());
                 }
                 // The document's own profile follows the working space of its mode.
                 match *color {
@@ -332,7 +335,7 @@ impl App {
                     unit_field(ui, gutter, unit, rdpi);
                     ui.end_row();
                 });
-                ui.checkbox(all, "Todas las páginas y maestras");
+                ui.checkbox(all, "Todos los Lienzos y maestras");
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary(ui, "Cancelar") {
@@ -374,7 +377,7 @@ impl App {
                     ui.label("Ajustar a");
                     ui.horizontal(|ui| {
                         ui.radio_value(margins, true, "Márgenes");
-                        ui.radio_value(margins, false, "Página");
+                        ui.radio_value(margins, false, "Lienzo");
                     });
                     ui.end_row();
                 });

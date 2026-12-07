@@ -174,8 +174,105 @@ pub fn apply_style(ctx: &egui::Context, pal: &Pal) {
         s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
         s.text_styles.insert(TextStyle::Heading, semibold(17.0));
         s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.0));
-        s.interaction.tooltip_delay = 0.45;
+        // Pop-up help shows once the pointer rests on a control and goes as soon as it moves
+        // (`Tip`); moving on to the next control waits again instead of showing its help at once.
+        s.interaction.tooltip_delay = TIP_DELAY;
+        s.interaction.tooltip_grace_time = 0.0;
+        s.interaction.show_tooltips_only_when_still = true;
+        s.spacing.tooltip_width = TIP_WIDTH;
         s.animation_time = 0.12;
+    });
+}
+
+/// How long the pointer rests on a control before its pop-up help shows.
+pub const TIP_DELAY: f32 = 0.5;
+/// The width pop-up help wraps at: four lines hold about 200 characters.
+pub const TIP_WIDTH: f32 = 300.0;
+
+/// Pop-up help (tooltips) by the person's rule: it shows when the pointer rests on the tool or
+/// option, stays while the pointer keeps still, and goes as soon as the pointer moves or the tool
+/// or option is chosen (a button pressed). egui alone keeps an open tooltip while the pointer
+/// moves inside its control, so a frame with movement or a press shows none, and the next one
+/// waits for the pointer to rest again.
+pub trait Tip: Sized {
+    fn tip(self, text: impl Into<egui::WidgetText>) -> Self;
+}
+
+impl Tip for Response {
+    fn tip(self, text: impl Into<egui::WidgetText>) -> Self {
+        if tips_hidden(&self.ctx) {
+            if self.hovered() {
+                // No more input may come once the pointer rests: look again when it has.
+                self.ctx.request_repaint_after_secs(TIP_DELAY + 0.05);
+            }
+            return self;
+        }
+        self.on_hover_text(text)
+    }
+}
+
+/// While the pointer moves or a button is down, no pop-up help shows.
+pub fn tips_hidden(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.delta().length_sq() > 0.01 || i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released())
+}
+
+/// The descriptions of a group of options, kept for its title's pop-up help: palettes show no
+/// grey explanations any more (#F18), each one is the tooltip of the title of the group it's in.
+#[derive(Clone, Default)]
+struct NoteBook {
+    pass: u64,
+    /// The title the notes written now belong to.
+    current: Option<egui::Id>,
+    /// What each title's group wrote this pass (a group drawn this pass has an entry, even empty).
+    now: std::collections::HashMap<egui::Id, Vec<String>>,
+    /// What they wrote before (folded groups keep theirs).
+    kept: std::collections::HashMap<egui::Id, Vec<String>>,
+}
+
+fn note_book<R>(ctx: &egui::Context, f: impl FnOnce(&mut NoteBook) -> R) -> R {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let b = d.get_temp_mut_or_default::<NoteBook>(egui::Id::new("theme-notes"));
+        if b.pass != pass {
+            let now = std::mem::take(&mut b.now);
+            b.kept.extend(now);
+            b.pass = pass;
+            b.current = None;
+        }
+        f(b)
+    })
+}
+
+/// A group's title: what is written with `note` from here on (until `notes_end`) is its pop-up
+/// help. Returns the group that was open, for `notes_end`.
+pub fn notes_begin(ui: &Ui, title: egui::Id) -> Option<egui::Id> {
+    note_book(ui.ctx(), |b| {
+        b.now.entry(title).or_default();
+        b.current.replace(title)
+    })
+}
+
+pub fn notes_end(ui: &Ui, before: Option<egui::Id>) {
+    note_book(ui.ctx(), |b| b.current = before);
+}
+
+/// The pop-up help a group's title shows: what its group wrote (this pass, or the last time it
+/// was open).
+pub fn notes_of(ui: &Ui, title: egui::Id) -> Option<String> {
+    note_book(ui.ctx(), |b| b.now.get(&title).or_else(|| b.kept.get(&title)).filter(|v| !v.is_empty()).map(|v| v.join("\n")))
+}
+
+/// A description in a palette: not shown as text but as the pop-up help of the title of the group
+/// it's in (a section, a palette, the tool's options).
+pub fn note(ui: &Ui, text: impl Into<String>) {
+    let text = crate::keys::os(&text.into());
+    note_book(ui.ctx(), |b| {
+        if let Some(t) = b.current {
+            let v = b.now.entry(t).or_default();
+            if !v.contains(&text) {
+                v.push(text);
+            }
+        }
     });
 }
 
@@ -208,7 +305,7 @@ pub fn icon_button(ui: &mut Ui, pal: &Pal, icon: &str, size: f32, on: bool, tip:
     if tip.is_empty() {
         resp
     } else {
-        resp.on_hover_text(tip)
+        resp.tip(tip)
     }
 }
 
@@ -334,7 +431,7 @@ pub fn anchor_picker(ui: &mut Ui, pal: &Pal, anchor: &mut (u8, u8)) -> bool {
                 ui.painter().circle_filled(c, 4.0, if resp.hovered() { pal.muted } else { pal.card });
                 ui.painter().circle_stroke(c, 4.0, Stroke::new(1.2, pal.muted));
             }
-            if resp.on_hover_text("Ancla: el contenido se queda en este punto").clicked() && !on {
+            if resp.tip("Ancla: el contenido se queda en este punto").clicked() && !on {
                 *anchor = (col, row);
                 changed = true;
             }
@@ -444,16 +541,20 @@ pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>
                 open = !open;
                 ui.data_mut(|d| d.insert_temp(key, open));
             }
-            let resp = resp.on_hover_text(if open { "Plegar" } else { "Desplegar" });
-            let _ = resp;
-            if on && open {
+            let notes = resp.id.with(title);
+            let out = if on && open {
                 ui.add_space(3.0);
+                let before = notes_begin(ui, notes);
                 let out = add(ui);
+                notes_end(ui, before);
                 note_overflow(title, ui.min_rect().right() - right);
                 Some(out)
             } else {
                 None
-            }
+            };
+            // Its description is the title's pop-up help.
+            resp.tip(notes_of(ui, notes).unwrap_or_else(|| (if open { "Plegar" } else { "Desplegar" }).to_string()));
+            out
         })
         .inner
 }
@@ -483,14 +584,21 @@ pub fn fold_section<R>(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_op
                 open = !open;
                 ui.data_mut(|d| d.insert_temp(key, open));
             }
-            if open {
+            let notes = resp.id.with(title);
+            let out = if open {
                 ui.add_space(5.0);
+                let before = notes_begin(ui, notes);
                 let out = add(ui);
+                notes_end(ui, before);
                 note_overflow(title, ui.min_rect().right() - right);
                 Some(out)
             } else {
                 None
+            };
+            if let Some(t) = notes_of(ui, notes) {
+                resp.tip(t);
             }
+            out
         })
         .inner
 }
@@ -527,6 +635,18 @@ pub fn section_title(ui: &mut Ui, pal: &Pal, title: &str) {
     ui.label(egui::RichText::new(title).font(semibold(11.5)).color(pal.muted));
 }
 
+/// What a palette shows with nothing to work on: a short muted line, and what to do as its
+/// pop-up help.
+pub fn empty_state(ui: &mut Ui, pal: &Pal, label: &str, tip: &str) {
+    ui.label(egui::RichText::new(label).size(11.0).color(pal.muted)).tip(crate::keys::os(tip));
+}
+
+/// `section_title` whose description is its pop-up help.
+pub fn section_title_tip(ui: &mut Ui, pal: &Pal, title: &str, tip: &str) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(title).font(semibold(11.5)).color(pal.muted)).tip(tip);
+}
+
 /// A collapsible section header; returns whether it is open.
 pub fn fold_header(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_open: bool) -> bool {
     let key = ui.id().with(("fold", id));
@@ -546,6 +666,15 @@ pub fn fold_header(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_open: 
     if resp.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(key, open));
+    }
+    // What's written below it while open is its pop-up help (until the next group's title).
+    // (Drawn before them, it shows what they wrote the last time.)
+    let notes = resp.id.with(title);
+    if let Some(t) = notes_of(ui, notes) {
+        resp.tip(t);
+    }
+    if open {
+        notes_begin(ui, notes);
     }
     open
 }
@@ -780,7 +909,7 @@ pub fn option_tile(ui: &mut Ui, pal: &Pal, w: f32, icon: &str, label: &str, on: 
     }
     crate::icons::paint(ui, icon, Rect::from_center_size(r.center() - Vec2::new(0.0, 9.0), Vec2::splat(20.0)), if on { pal.accent } else { pal.ink });
     ui.painter().text(r.center() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), pal.ink);
-    resp.on_hover_text(tip)
+    resp.tip(tip)
 }
 
 /// The width of a number field's stepper.

@@ -6,6 +6,7 @@
 use crate::app::App;
 use crate::model::{ColorScheme, Kind, Rgba};
 use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 /// How the colours of a harmony are found round the wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -264,7 +265,7 @@ impl App {
                 ui.painter().rect_filled(r, 6.0, c32(simulate(*col, st.vision)));
                 ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
                 crate::dropstyle::source(&resp, crate::dropstyle::StyleDrop::Color(*col));
-                if resp.on_hover_text(format!("#{} — clic: color actual; arrástralo a un objeto", simulate(*col, st.vision).to_hex())).clicked() {
+                if resp.tip(format!("#{} — clic: color actual; arrástralo a un objeto", simulate(*col, st.vision).to_hex())).clicked() {
                     pick = Some(simulate(*col, st.vision));
                 }
             }
@@ -334,14 +335,13 @@ impl App {
                 ui.horizontal(|ui| {
                     crate::icons::paint(ui, "palette", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 1.0), Vec2::splat(16.0)), pal.accent);
                     ui.add_space(22.0);
-                    ui.label(RichText::new("Armonías").font(crate::theme::semibold(14.0)).color(pal.ink));
+                    ui.label(RichText::new("Armonías").font(crate::theme::semibold(14.0)).color(pal.ink)).tip("Elige un color base en la rueda y el tipo de armonía; añade los colores a Muestras o guárdalos como esquema para Graph y Chart.");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Listo").clicked() {
                             st.open = false;
                         }
                     });
                 });
-                ui.label(RichText::new("Elige un color base en la rueda y el tipo de armonía; añade los colores a Muestras o guárdalos como esquema para Graph y Chart. También están en la paleta Color (su lista: «Armonías»).").size(11.0).color(pal.muted));
                 ui.add_space(4.0);
                 pick = self.harmony_body(ui, &mut st);
             });
@@ -365,5 +365,5 @@ pub fn scheme_tile(ui: &mut egui::Ui, pal: &crate::theme::Pal, colors: &[Rgba], 
         ui.painter().rect_filled(cr, 2.0, c32(*col));
     }
     ui.painter().rect_stroke(r, 6.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
-    resp.on_hover_text(tip).clicked()
+    resp.tip(tip).clicked()
 }

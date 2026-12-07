@@ -17,7 +17,7 @@ use tiny_skia::{FillRule, Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
 
 pub const MM: f64 = 72.0 / 25.4;
 pub const PAPERS: [(&str, f64, f64); 9] = [
-    ("Tamaño de la página", 0.0, 0.0),
+    ("Tamaño del Lienzo", 0.0, 0.0),
     ("A4", 595.28, 841.89),
     ("A3", 841.89, 1190.55),
     ("A5", 419.53, 595.28),
@@ -721,7 +721,7 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
         }
         let numbers: Vec<String> = sp.cells.iter().filter_map(|c| c.page).map(|p| tab.doc.page_number(p).to_string()).collect();
         let label = numbers.join(", ");
-        let info = if numbers.len() == 1 { format!("{} — página {label}", tab.title()) } else { format!("{} — hoja {} · páginas {label}", tab.title(), sp.group + 1) };
+        let info = if numbers.len() == 1 { format!("{} — Lienzo {label}", tab.title()) } else { format!("{} — hoja {} · Lienzos {label}", tab.title(), sp.group + 1) };
         let cuts = if st.crop_marks { crop_segments(&sp.cells, bleed_s + st.crop_off.max(0.0) * MM, st.crop_len.max(1.0) * MM) } else { vec![] };
         // Crop, fold and registration marks and the slug text print on every plate.
         let registration = |pm: &mut Pixmap, plate: Option<usize>| {
@@ -780,7 +780,7 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
                     tint(&mut sep, *rgb);
                 }
                 finish(&mut sep, st);
-                sheets.push(Sheet { w: pw, h: ph, pm: sep, name: format!("Página {label} · {name}"), plan: pi_plan });
+                sheets.push(Sheet { w: pw, h: ph, pm: sep, name: format!("Lienzo {label} · {name}"), plan: pi_plan });
             }
             // Each spot ink on a plate of its own, with its own screen.
             if st.color == 3 {
@@ -801,7 +801,7 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
                         tint(&mut sep, spot.rgb());
                     }
                     finish(&mut sep, st);
-                    sheets.push(Sheet { w: pw, h: ph, pm: sep, name: format!("Página {label} · {}", spot.name), plan: pi_plan });
+                    sheets.push(Sheet { w: pw, h: ph, pm: sep, name: format!("Lienzo {label} · {}", spot.name), plan: pi_plan });
                 }
             }
         } else {
@@ -816,7 +816,7 @@ pub fn compose_sheets(app_fonts: &crate::text::FontDb, tab: &DocTab, st: &PrintS
             }
             registration(&mut sheet, None);
             finish(&mut sheet, st);
-            sheets.push(Sheet { w: pw, h: ph, pm: sheet, name: format!("Página {label}"), plan: pi_plan });
+            sheets.push(Sheet { w: pw, h: ph, pm: sheet, name: format!("Lienzo {label}"), plan: pi_plan });
         }
     }
     if st.reverse {
@@ -1089,13 +1089,13 @@ fn text_width(fonts: &crate::text::FontDb, text: &str, size: f64) -> f64 {
 pub fn issues(tab: &DocTab, st: &PrintState) -> Vec<String> {
     let mut v = vec![];
     if chosen_pages(st, tab).is_empty() {
-        v.push("No hay páginas que imprimir con el intervalo elegido.".into());
+        v.push("No hay Lienzos que imprimir con el intervalo elegido.".into());
     }
     if st.paper != 0 && st.position == 0 && !st.tile && st.imposition == 0 {
         let (pw, ph) = (PAPERS[st.paper].1, PAPERS[st.paper].2);
         let p = &tab.doc.pages[tab.page.min(tab.doc.pages.len() - 1)];
         if (p.w > pw.max(ph) || p.h > pw.max(ph)) && st.scale >= 100.0 {
-            v.push("La página es más grande que el papel: elige «Ajustar a la página» o «Imprimir en mosaico».".into());
+            v.push("El Lienzo es más grande que el papel: elige «Ajustar al Lienzo» o «Imprimir en mosaico».".into());
         }
     }
     let mut low = 0;

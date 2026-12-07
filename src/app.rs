@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Stroke, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use crate::theme::Tip;
 
 /// The studios (modes). They always appear in this order; modes added later go after them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize, Hash)]
@@ -109,17 +110,17 @@ impl Persona {
     pub fn description(self) -> &'static str {
         match self {
             Persona::Vector => "Ilustración, logotipos e iconos: pluma, formas, operaciones booleanas y degradados.",
-            Persona::Layout => "Publicaciones de varias páginas: marcos de texto enlazados, páginas maestras, estilos y columnas.",
+            Persona::Layout => "Publicaciones de varios Lienzos: marcos de texto enlazados, Lienzos maestros, estilos y columnas.",
             Persona::Pixel => "Fotografía y pintura: capas de píxeles, pinceles, selecciones, ajustes y filtros.",
-            Persona::Trace => "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables, con vista previa al momento. Referencias: VectorAI 2, Vectorize 2 y PowerTRACE.",
-            Persona::Graph => "Diagramas que se ordenan solos: mapas mentales, organigramas, diagramas de flujo, árboles, mapas radiales y redes, interactivos y reorganizables; desde un esquema de texto. Referencias: OmniGraffle, Lucidchart, MindNode y XMind.",
-            Persona::Chart => "Gráficos de datos desde una tabla: columnas, barras, líneas, áreas, circulares y de anillo, dispersión, burbujas, radiales, mixtos, cascada, embudo, histograma, cajas, cotizaciones y rectángulos; con ejes, leyendas, etiquetas, tendencias y barras de error. Referencias: Numbers, Keynote, Excel, LibreOffice y OnlyOffice.",
-            Persona::Table => "Tablas que se crean con nombre, filas, columnas, cabecera y estilo: insertar y eliminar filas y columnas, combinar y dividir celdas, altura y ancho óptimos o iguales; cada celda guarda texto, fórmulas, imágenes o gráficos. Referencias: InDesign, Pages, Numbers, Affinity Publisher y CorelDRAW.",
-            Persona::Pack => "Embalajes a medida: cajas de solapas, de envío, con tapa, bandejas, almohadas, sobres, bolsas, cajas de cerillas, pirámides, cajas poligonales, cilindros y poliedros, con líneas de corte, hendido, pegado y sangrado, la caja plegada en 3D con su diseño y el troquel en PDF, DXF o SVG. Referencias: templatemaker.nl y Pacdora.",
-            Persona::Stitch => "Bordados con cualquier objeto del Lienzo (logotipos, textos con las fuentes instaladas o activas, dibujos e imágenes digitalizadas): relleno, satén y corrido con densidad, ángulo, refuerzo y compensación; vista de hilo real, simulación puntada a puntada y archivos DST, PES, PEC, JEF y EXP. Referencias: Stitch Console, Ink/Stitch, Hatch y Embrilliance.",
-            Persona::Code => "Códigos de barras y bidimensionales (QR, Data Matrix, PDF417, Aztec, EAN, UPC, Code 128 y más) como objetos vectoriales editables, con vista previa antes de crearlos. Referencias: TEC-IT, Labeljoy, ME-QR y QR Wizard.",
-            Persona::Math => "Fórmulas y ecuaciones editables (fracciones, raíces, sumatorios, integrales, matrices, letras griegas...) que cualquier modo puede usar, con botones y vista previa al momento.",
-            Persona::Ai => "Un asistente de inteligencia artificial junto al documento, como Claude en Word, Excel y PowerPoint: ve la página y la cambia por ti (formas, textos, colores, códigos, fórmulas), cada cambio deshacible. Claude es el modelo principal; también cualquier modelo compatible con OpenAI, incluso uno local.",
+            Persona::Trace => "Vectorizado de imágenes: fotos, dibujos y logotipos convertidos en curvas editables, con vista previa al momento.",
+            Persona::Graph => "Diagramas que se ordenan solos: mapas mentales, organigramas, flujos, árboles y redes, reorganizables y también desde un esquema de texto.",
+            Persona::Chart => "Gráficos de datos desde una tabla: columnas, barras, líneas, áreas, sectores, dispersión y más, con ejes, leyendas, etiquetas, tendencias y barras de error.",
+            Persona::Table => "Tablas con nombre, filas, columnas, cabecera y estilo: combina y divide celdas; cada celda guarda texto, fórmulas, imágenes o gráficos.",
+            Persona::Pack => "Embalajes a medida: cajas, bandejas, sobres, bolsas y poliedros con corte, hendido, pegado y sangrado, la caja plegada en 3D y el troquel en PDF, DXF o SVG.",
+            Persona::Stitch => "Bordados con cualquier objeto del Lienzo: relleno, satén y corrido con densidad y ángulo, vista de hilo, simulación puntada a puntada y archivos DST, PES, PEC, JEF y EXP.",
+            Persona::Code => "Códigos de barras y bidimensionales (QR, Data Matrix, PDF417, Aztec, EAN, UPC, Code 128 y más) como objetos vectoriales editables, con vista previa.",
+            Persona::Math => "Fórmulas y ecuaciones editables (fracciones, raíces, sumatorios, integrales, matrices, letras griegas…) para cualquier modo, con vista previa al momento.",
+            Persona::Ai => "Un asistente de inteligencia artificial junto al documento: ve el Lienzo y lo cambia por ti (formas, textos, colores, códigos y fórmulas); cada cambio se puede deshacer.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -927,6 +928,14 @@ pub struct App {
     pub dim_ink: crate::model::Rgba,
     pub dim_pts: Vec<(kurbo::Point, crate::dims::Anchor)>,
     pub dim_page: usize,
+    /// Where Cotas' points anchor (the objects' centre, their contour).
+    pub dim_snap_center: bool,
+    pub dim_snap_contour: bool,
+    /// Medir: its unit, decimals, whether it marks the crossings, and the last measure.
+    pub measure_unit: crate::model::Unit,
+    pub measure_precision: u8,
+    pub measure_hits: bool,
+    pub measure_last: Option<(usize, kurbo::Point, kurbo::Point)>,
     /// Silueta's settings for the next contour.
     pub contour_draft: crate::model::Contour,
     pub eraser_size: f64,
@@ -1085,6 +1094,12 @@ impl App {
             dim_ink: crate::model::Rgba::BLACK,
             dim_pts: vec![],
             dim_page: 0,
+            dim_snap_center: true,
+            dim_snap_contour: true,
+            measure_unit: crate::model::Unit::Mm,
+            measure_precision: 1,
+            measure_hits: true,
+            measure_last: None,
             contour_draft: crate::model::Contour::default(),
             eraser_size: 8.0,
             eraser_square: false,
@@ -1648,7 +1663,7 @@ impl eframe::App for App {
             }
         }
         // PRESSCRAFT_TEST=guides: the grid shown, two guides and the zero point moved on the page.
-        if self.frame_no == 15 && std::env::var("PRESSCRAFT_TEST").as_deref().map(|t| t == "guides" || t == "tool:página").unwrap_or(false) {
+        if self.frame_no == 15 && std::env::var("PRESSCRAFT_TEST").as_deref().map(|t| t == "guides" || t == "tool:Lienzo").unwrap_or(false) {
             self.settings.grid = true;
             if let Some(t) = self.tab_mut() {
                 let pg = t.page;
@@ -1749,7 +1764,7 @@ impl eframe::App for App {
             }
         }
         // Pop-up help follows the person's choice (on until they turn it off).
-        let delay = if self.settings.tooltips { 0.45 } else { 1.0e9 };
+        let delay = if self.settings.tooltips { crate::theme::TIP_DELAY } else { 1.0e9 };
         if (ctx.global_style().interaction.tooltip_delay - delay).abs() > 1e-3 {
             ctx.all_styles_mut(|s| s.interaction.tooltip_delay = delay);
         }
@@ -1844,6 +1859,8 @@ impl App {
         let scripted = test.is_some();
         // The tools bar's help waits 0.4 s of real time, which scripted frames may outrun.
         let tip_shown = test.as_deref() != Some("tip") || ctx.data(|d| d.get_temp::<(usize, f64)>(egui::Id::new("strip-tip"))).map(|(_, t)| now - t >= 0.6).unwrap_or(false);
+        // PRESSCRAFT_HOVER_STILL: the pointer rests long enough for pop-up help to show.
+        let tip_shown = tip_shown && (std::env::var_os("PRESSCRAFT_HOVER_STILL").is_none() || (self.frame_no > 160 && ctx.input(|i| i.pointer.time_since_last_movement()) >= crate::theme::TIP_DELAY + 0.4));
         // In Trace, the picture waits for the trace being made.
         let tracing = self.persona == Persona::Trace && self.trace.busy() && now - started < 45.0;
         let ready = !tracing && if scripted { self.frame_no >= 260 && tip_shown } else { (self.frame_no >= 120 || (now - started >= 4.0 && self.frame_no >= 10)) && fonts_ready };
@@ -1894,79 +1911,84 @@ impl App {
         let pal = self.pal;
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0.0, pal.pasteboard);
-        let card = Rect::from_center_size(rect.center(), Vec2::new(620.0, 400.0));
+        let cw = 620.0f32.min(rect.width() - 40.0).max(320.0);
+        let ch = (rect.height() - 60.0).clamp(300.0, 640.0);
+        let card = Rect::from_center_size(rect.center(), Vec2::new(cw, ch));
         crate::theme::paint_card(ui, card, &pal);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(28.0)), |ui| {
-            ui.horizontal(|ui| {
-                if let Some(t) = crate::icons::app_icon(ui.ctx(), 128) {
-                    ui.add(egui::Image::new((t.id(), Vec2::splat(64.0))));
-                }
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("PressCraft").font(crate::theme::semibold(26.0)).color(pal.ink));
-                    ui.label(egui::RichText::new("Draw, Form y Pixel en una sola app").color(pal.muted));
+        let inner = card.shrink(28.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            egui::ScrollArea::vertical().id_salt("start-screen").max_height(inner.height()).auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(inner.width() - 12.0);
+                ui.horizontal(|ui| {
+                    if let Some(t) = crate::icons::app_icon(ui.ctx(), 128) {
+                        ui.add(egui::Image::new((t.id(), Vec2::splat(64.0))));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("PressCraft").font(crate::theme::semibold(26.0)).color(pal.ink));
+                        ui.label(egui::RichText::new("Draw, Form y Pixel en una sola app").color(pal.muted));
+                    });
                 });
-            });
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
+                ui.add_space(18.0);
                 let modes = self.settings.visible_modes();
-                let w = ((564.0 - 8.0 * (modes.len() as f32 - 1.0)) / modes.len() as f32).min(178.0);
-                for persona in modes {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 120.0), egui::Sense::click());
-                    let fill = if resp.hovered() { pal.hover } else { pal.panel };
-                    ui.painter().rect_filled(r, CornerRadius::same(10), fill);
-                    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
-                    crate::icons::paint(ui, persona.icon(), Rect::from_center_size(egui::pos2(r.center().x, r.top() + 36.0), Vec2::splat(30.0)), pal.accent);
-                    ui.painter().text(egui::pos2(r.center().x, r.top() + 74.0), egui::Align2::CENTER_CENTER, persona.name(), crate::theme::semibold(13.0), pal.ink);
-                    let sub = match persona {
-                        Persona::Vector => "Logotipos, iconos, ilustración",
-                        Persona::Layout => "Revistas, libros, folletos",
-                        Persona::Pixel => "Fotografía y pintura",
-                        Persona::Trace => "Fotos y dibujos a curvas",
-                        Persona::Graph => "Organigramas, flujos y mapas",
-                        Persona::Chart => "Barras, sectores y líneas",
-                        Persona::Table => "Tablas con fórmulas e imágenes",
-                        Persona::Pack => "Cajas y troqueles, en 3D",
-                        Persona::Stitch => "Bordados para bordadora",
-                        Persona::Code => "Códigos de barras y QR",
-                        Persona::Math => "Fórmulas y ecuaciones",
-                        Persona::Ai => "Asistente con IA",
-                    };
-                    ui.painter().text(egui::pos2(r.center().x, r.top() + 94.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), pal.muted);
-                    if resp.on_hover_text(persona.description()).clicked() {
-                        self.set_persona(persona);
-                        if persona == Persona::Trace {
-                            // Trace starts from a picture: it opens one to trace.
-                            self.action(crate::menus::Action::Open, ui.ctx());
-                        } else {
-                            self.dialog = Some(crate::dialogs::Dialog::new_document(persona));
+                let avail = ui.available_width();
+                // As many tiles to a row as fit (at least 132 points wide each).
+                let per_row = (((avail + 8.0) / (132.0 + 8.0)).floor() as usize).clamp(1, modes.len().max(1));
+                let w = ((avail - 8.0 * (per_row as f32 - 1.0)) / per_row as f32).min(178.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    for persona in modes {
+                        // Each mode's icon and name; what it's for is its pop-up help.
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 92.0), egui::Sense::click());
+                        let fill = if resp.hovered() { pal.hover } else { pal.panel };
+                        ui.painter().rect_filled(r, CornerRadius::same(10), fill);
+                        ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+                        crate::icons::paint(ui, persona.icon(), Rect::from_center_size(egui::pos2(r.center().x, r.top() + 36.0), Vec2::splat(28.0)), pal.accent);
+                        ui.painter().text(egui::pos2(r.center().x, r.top() + 70.0), egui::Align2::CENTER_CENTER, persona.name(), crate::theme::semibold(13.0), pal.ink);
+                        if resp.tip(persona.description()).clicked() {
+                            self.set_persona(persona);
+                            if persona == Persona::Trace {
+                                // Trace starts from a picture: it opens one to trace.
+                                self.action(crate::menus::Action::Open, ui.ctx());
+                            } else {
+                                self.dialog = Some(crate::dialogs::Dialog::new_document(persona));
+                            }
                         }
                     }
-                }
-            });
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                if crate::dialogs_ui::primary(ui, &pal, "Nuevo documento…") {
-                    self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
-                }
-                if ui.button("Abrir…").clicked() {
-                    self.action(crate::menus::Action::Open, ui.ctx());
-                }
-                if ui.button("Documento de muestra").clicked() {
-                    self.docs.push(DocTab::new(crate::sample::sample_document(), None));
-                    self.active = self.docs.len() - 1;
-                    self.set_persona(Persona::Layout);
-                }
-            });
-            if !self.settings.recent.is_empty() {
-                ui.add_space(10.0);
-                crate::theme::section_title(ui, &pal, "Recientes");
-                let recent = self.settings.recent.clone();
-                for p in recent.iter().take(5) {
-                    if ui.link(p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).clicked() {
-                        self.open_path(p);
+                });
+                ui.add_space(16.0);
+                ui.horizontal_wrapped(|ui| {
+                    if crate::dialogs_ui::primary(ui, &pal, "Nuevo documento…") {
+                        self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
                     }
+                    if ui.button("Abrir…").clicked() {
+                        self.action(crate::menus::Action::Open, ui.ctx());
+                    }
+                    if ui.button("Documento de muestra").clicked() {
+                        self.docs.push(DocTab::new(crate::sample::sample_document(), None));
+                        self.active = self.docs.len() - 1;
+                        self.set_persona(Persona::Layout);
+                    }
+                });
+                if !self.settings.recent.is_empty() {
+                    ui.add_space(10.0);
+                    crate::theme::section_title(ui, &pal, "Recientes");
+                    let recent = self.settings.recent.clone();
+                    let row_w = ui.available_width();
+                    egui::Frame::NONE.fill(pal.panel).corner_radius(8.0).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                        ui.set_width(row_w - 12.0);
+                        egui::ScrollArea::vertical().id_salt("start-screen-recent").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for p in &recent {
+                                let name = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                                let folder = p.parent().map(|f| f.display().to_string()).unwrap_or_default();
+                                let resp = ui.add(egui::Button::new(egui::RichText::new(&name).size(12.5)).frame(false).truncate()).tip(&folder);
+                                if resp.clicked() {
+                                    self.open_path(p);
+                                }
+                            }
+                        });
+                    });
                 }
-            }
+            });
         });
     }
 

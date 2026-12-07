@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::studio::small_label;
 use crate::theme::icon_button;
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Vec2};
+use crate::theme::Tip;
 
 /// The Glyphs palette's sets of characters: Unicode blocks by what they hold.
 const GLYPH_SUBSETS: [(&str, &[(u32, u32)]); 14] = [
@@ -271,7 +272,8 @@ impl App {
             }
             ui.add_space(8.0);
         }
-        small_label(ui, &pal, "Añadir una capa de ajuste (no destructiva):");
+        small_label(ui, &pal, "Añadir una capa de ajuste");
+        crate::theme::note(ui, "Las capas de ajuste no cambian los píxeles: se pueden editar o quitar cuando quieras.");
         let mut act = None;
         let all = Adj::all();
         for (i, a) in all.iter().enumerate() {
@@ -293,7 +295,7 @@ impl App {
     pub(crate) fn panel_effects(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let Some((id, mut fx, opacity, vfx)) = self.tab().and_then(|t| t.first_selected()).map(|n| (n.id, n.effects.clone(), n.opacity, n.vfx.clone())) else {
-            small_label(ui, &pal, "Selecciona un objeto o una capa para darle efectos.");
+            crate::theme::empty_state(ui, &pal, "Sin selección", "Selecciona un objeto o una capa para darle efectos.");
             return;
         };
         // The object's effects, to drag onto another one (chosen or not).
@@ -302,8 +304,8 @@ impl App {
             ui.painter().rect_filled(r, CornerRadius::same(5), pal.accent_soft);
             crate::icons::paint(ui, "sparkles", Rect::from_center_size(r.center(), Vec2::splat(14.0)), pal.accent);
             crate::dropstyle::source(&resp, crate::dropstyle::StyleDrop::Effects(Box::new((fx.clone(), vfx.fade.clone(), vfx.extrude.clone()))));
-            resp.on_hover_text("Arrastra los efectos a otro objeto");
-            small_label(ui, &pal, "Arrastra para copiar estos efectos a otro objeto.");
+            resp.tip("Arrastra los efectos a otro objeto");
+            crate::theme::note(ui, "Arrastra para copiar estos efectos a otro objeto.");
         });
         ui.add_space(2.0);
         let before = fx.clone();
@@ -381,7 +383,7 @@ impl App {
                 }
                 13 => {
                     let mut g = fx.grain * 100.0;
-                    if crate::theme::pslider(ui, "Grano", &mut g, 0.0..=100.0, " %", 0, false).on_hover_text("Motas claras y oscuras, como el grano de una película").changed() {
+                    if crate::theme::pslider(ui, "Grano", &mut g, 0.0..=100.0, " %", 0, false).tip("Motas claras y oscuras, como el grano de una película").changed() {
                         fx.grain = g / 100.0;
                     }
                 }
@@ -446,7 +448,7 @@ impl App {
     pub(crate) fn panel_transform(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let Some(was) = self.box_fields() else {
-            small_label(ui, &pal, "Selecciona un objeto para ver su posición y tamaño.");
+            crate::theme::empty_state(ui, &pal, "Sin selección", "Selecciona un objeto para ver su posición y tamaño.");
             return;
         };
         let Some(tab) = self.tab() else { return };
@@ -496,9 +498,8 @@ impl App {
                 }
             });
         });
-        small_label(
+        crate::theme::note(
             ui,
-            &pal,
             if self.settings.xf_each {
                 "Cada objeto gira, se voltea y cambia de tamaño desde su propio punto."
             } else {
@@ -524,7 +525,7 @@ impl App {
                 let d = (r - r0).to_radians();
                 self.transform_selection("Rotar", &move |c| kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(d) * kurbo::Affine::translate(-c.to_vec2()));
             }
-            ui.label(RichText::new("Inclinación").size(12.0)).on_hover_text("Deformación horizontal (el lado de arriba se desplaza respecto al de abajo)");
+            ui.label(RichText::new("Inclinación").size(12.0)).tip("Deformación horizontal (el lado de arriba se desplaza respecto al de abajo)");
             if crate::theme::num_field!(ui, &mut k, -80.0..=80.0, ui.add(egui::DragValue::new(&mut k).range(-80.0..=80.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
                 // The slant changed by itself, in the object's own frame (its turn kept).
                 let theta = r0.to_radians();
@@ -550,7 +551,7 @@ impl App {
     pub(crate) fn panel_align(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
-        small_label(ui, &pal, "Un objeto se alinea a la página; varios, entre sí.");
+        crate::theme::note(ui, "Un objeto se alinea al Lienzo; varios, entre sí.");
         let mut act = None;
         ui.horizontal(|ui| {
             for (icon, tip, a) in [("align-start-vertical", "Izquierda", AlignTo::Left), ("align-center-vertical", "Centro horizontal", AlignTo::HCenter), ("align-end-vertical", "Derecha", AlignTo::Right)] {
@@ -757,7 +758,7 @@ impl App {
                                 }
                             }
                         }
-                        let rr = rr.on_hover_text(fam);
+                        let rr = rr.tip(fam);
                         if rr.hovered() {
                             hovered = Some(fam.clone());
                         }
@@ -891,7 +892,7 @@ impl App {
         let now = ui.input(|i| i.time);
         ui.horizontal_wrapped(|ui| {
             for (label, k, tip) in [("+ Nuevo", 0u8, "Crear un estilo de párrafo con el formato del texto"), ("Actualizar", 1, "El estilo toma el formato del texto"), ("Borrar modificaciones", 3, "Vuelve a aplicar el estilo tal cual"), ("Eliminar", 2, "Elimina el estilo; el texto conserva su aspecto")] {
-                if ui.button(label).on_hover_text(tip).clicked() {
+                if ui.button(label).tip(tip).clicked() {
                     self.text_style_action(k, now);
                 }
             }
@@ -906,7 +907,7 @@ impl App {
                 apply_c = Some(name.clone());
             }
         }
-        small_label(ui, &pal, "Arrastra un estilo a un texto para aplicárselo.");
+        crate::theme::note(ui, "Arrastra un estilo a un texto para aplicárselo.");
         if let Some(n) = apply_p {
             self.apply_para_style(&n);
         }
@@ -961,7 +962,8 @@ impl App {
             self.glyph_family = fam.clone();
             self.glyph_tex = None;
         }
-        small_label(ui, &pal, &format!("{} — un clic lo escribe en el texto que editas o, si no editas ninguno, lo pone en la página", self.glyph_family));
+        small_label(ui, &pal, &self.glyph_family);
+        crate::theme::note(ui, "Un clic escribe el glifo en el texto que editas o, si no editas ninguno, lo pone en el Lienzo.");
         let cell = 30.0f32;
         let cols = ((ui.available_width()) / cell).floor().max(1.0) as usize;
         if self.glyph_tex.as_ref().map(|g| g.2 != cols).unwrap_or(true) {
@@ -1100,7 +1102,7 @@ impl App {
     pub(crate) fn panel_wrap(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let Some((id, mode, off)) = self.tab().and_then(|t| t.first_selected()).map(|n| (n.id, n.wrap, n.wrap_offset)) else {
-            small_label(ui, &pal, "Selecciona un objeto para que el texto lo rodee.");
+            crate::theme::empty_state(ui, &pal, "Sin selección", "Selecciona un objeto para que el texto lo rodee.");
             return;
         };
         let (mut m, mut o) = (mode, off);
@@ -1211,6 +1213,6 @@ pub fn ref_proxy(ui: &mut egui::Ui, pal: &crate::theme::Pal, current: u8) -> Opt
             picked = Some(k);
         }
     }
-    resp.on_hover_text("Elige desde qué esquina, lado o centro se miden la posición y el tamaño, y alrededor de qué punto se gira y se voltea");
+    resp.tip("Elige desde qué esquina, lado o centro se miden la posición y el tamaño, y alrededor de qué punto se gira y se voltea");
     picked.filter(|k| *k != current)
 }

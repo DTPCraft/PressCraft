@@ -10,6 +10,7 @@ use crate::model::Kind;
 use crate::theme::Pal;
 use crate::tools::{collection_of, info, Tool, COLLECTIONS};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Vec2};
+use crate::theme::Tip;
 
 /// A collection chip: a small capsule, the chosen one in the accent colour.
 fn chip(ui: &mut egui::Ui, pal: &Pal, label: &str, on: bool) -> bool {
@@ -106,7 +107,7 @@ pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(
                                 ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(8), pal.hover);
                             }
                             crate::shapelib::paint_icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(24.0)), s, if on || resp.hovered() { pal.ink } else { pal.muted });
-                            if resp.on_hover_text(&s.name).clicked() {
+                            if resp.tip(&s.name).clicked() {
                                 pick = Some(FormPick::User(li as u16, si as u16));
                             }
                         }
@@ -130,7 +131,7 @@ pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(
                                 ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(8), pal.hover);
                             }
                             crate::icons::paint(ui, inf.icon, Rect::from_center_size(r.center(), Vec2::splat(22.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
-                            let resp = resp.on_hover_text(format!("{} — {}", inf.name, crate::keys::os(crate::toolstrip::about(*t))));
+                            let resp = resp.tip(format!("{} — {}", inf.name, crate::keys::os(crate::toolstrip::about(*t))));
                             if resp.clicked() {
                                 pick = Some(FormPick::Tool(*t));
                             }
@@ -144,7 +145,7 @@ pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(
         if let Some(li) = filter.and_then(|f| f.checked_sub(COLLECTIONS.len())) {
             let Some(lib) = libs.get(li) else { return };
             if lib.shapes.is_empty() {
-                ui.label(RichText::new("Esta biblioteca no tiene formas todavía: elige una forma en el Lienzo y pulsa «Añadir la selección» en «Mis formas».").size(11.0).color(pal.muted));
+                ui.label(RichText::new("Sin formas todavía").size(11.0).color(pal.muted)).tip("Elige una forma en el Lienzo y pulsa «Añadir la selección» en «Mis formas».");
             }
             for (si, s) in lib.shapes.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
@@ -185,7 +186,7 @@ pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(
                                 ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(8), pal.hover);
                             }
                             crate::icons::paint(ui, inf.icon, Rect::from_center_size(r.center(), Vec2::splat(22.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
-                            if resp.on_hover_text(format!("{} — {}", inf.name, crate::keys::os(crate::toolstrip::about(*t)))).clicked() {
+                            if resp.tip(format!("{} — {}", inf.name, crate::keys::os(crate::toolstrip::about(*t)))).clicked() {
                                 pick = Some(FormPick::Tool(*t));
                             }
                         }
@@ -198,9 +199,10 @@ pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(
             if filter.is_some_and(|f| f != i) {
                 continue;
             }
+            // Each figure's icon and name; what it is shows as its pop-up help.
             for t in c.tools {
                 let inf = info(*t);
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
                 let on = current == *t;
                 if on {
                     ui.painter().rect_filled(r, CornerRadius::same(8), pal.sel);
@@ -208,9 +210,8 @@ pub fn forms_list_as(ui: &mut egui::Ui, pal: &Pal, current: Tool, user: Option<(
                     ui.painter().rect_filled(r, CornerRadius::same(8), pal.hover);
                 }
                 crate::icons::paint(ui, inf.icon, Rect::from_center_size(egui::pos2(r.left() + 20.0, r.center().y), Vec2::splat(22.0)), if on || resp.hovered() { pal.ink } else { pal.muted });
-                ui.painter().text(egui::pos2(r.left() + 42.0, r.top() + 12.0), Align2::LEFT_CENTER, inf.name, crate::theme::semibold(12.5), pal.ink);
-                ui.painter().text(egui::pos2(r.left() + 42.0, r.top() + 27.0), Align2::LEFT_CENTER, crate::keys::os(crate::toolstrip::about(*t)), FontId::proportional(11.0), pal.muted);
-                if resp.clicked() {
+                ui.painter().text(egui::pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, inf.name, crate::theme::semibold(12.5), pal.ink);
+                if resp.tip(crate::keys::os(crate::toolstrip::about(*t))).clicked() {
                     pick = Some(FormPick::Tool(*t));
                 }
             }
@@ -269,7 +270,7 @@ impl App {
         });
         crate::theme::section(ui, &pal, &name, None, |ui| {
             if self.shape_opts.user.is_some() {
-                ui.label(RichText::new("Una forma de tus bibliotecas: arrástrala en el Lienzo para darle tamaño.").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Una forma de tus bibliotecas: arrástrala en el Lienzo para darle tamaño.");
             } else {
                 self.figure_settings(ui, tool, target);
             }

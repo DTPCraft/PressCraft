@@ -37,6 +37,8 @@ struct State {
     crop: Option<(usize, kurbo::Rect)>,
     text: bool,
     marks: (Option<(u64, usize, usize)>, Option<(u64, usize, usize)>, Option<(u64, usize, usize)>, bool),
+    /// The last measure Medir took (it changes nothing else).
+    measure: Option<(usize, i64, i64, i64, i64)>,
     /// Every object's id (to tell what a tool made).
     ids: Vec<u64>,
 }
@@ -71,6 +73,9 @@ impl State {
         }
         if self.marks != after.marks {
             out.push("nodos o celdas");
+        }
+        if self.measure != after.measure {
+            out.push("medida");
         }
         out
     }
@@ -119,6 +124,8 @@ fn expected(tool: Tool, pixel: bool) -> &'static str {
         Tool::Trace => "selección",
         // Tabla's cells: a drag over a table chooses cells.
         Tool::Cell => "nodos o celdas",
+        // Medir only measures: its measure is what it leaves.
+        Tool::Measure => "medida",
         _ => "documento",
     }
 }
@@ -220,6 +227,7 @@ impl App {
             crop: self.crop,
             text: tab.text.is_some(),
             marks: (self.node_sel, self.mesh_sel, self.table_cell, self.clone_src.is_some()),
+            measure: self.measure_last.map(|(p, a, b)| (p, a.x.round() as i64, a.y.round() as i64, b.x.round() as i64, b.y.round() as i64)),
             ids: {
                 let mut v = vec![];
                 for p in tab.doc.pages.iter().chain(tab.doc.masters.iter()) {
@@ -235,6 +243,7 @@ impl App {
     /// A fresh test page and the tool to try, with the colours every test starts from.
     fn test_reset(&mut self, persona: Persona, tool: Tool) {
         self.persona = persona;
+        self.measure_last = None;
         let mut tab = if matches!(persona, Persona::Pixel | Persona::Trace) { photo_tab() } else { vector_tab() };
         // Graph's page also holds a network diagram, below on the right (its nodes are linked).
         if persona == Persona::Graph {
@@ -339,6 +348,8 @@ impl App {
             // The eraser across the first square; Silueta outward from its right edge.
             Tool::VEraser => drag(&mut plan, &mut f, Point::new(R1.x0 - 10.0, r1.y), Point::new(R1.x1 + 10.0, r1.y)),
             Tool::Contour => drag(&mut plan, &mut f, Point::new(R1.x1 - 1.0, r1.y), Point::new(R1.x1 + 40.0, r1.y)),
+            // Medir: across the first square.
+            Tool::Measure => drag(&mut plan, &mut f, Point::new(R1.x0 - 20.0, r1.y), Point::new(R1.x1 + 20.0, r1.y)),
             // Cotas: the square's top corners, then where the line goes.
             Tool::Dimension => {
                 click(&mut plan, &mut f, Point::new(R1.x0, R1.y0), none);

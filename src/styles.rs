@@ -15,6 +15,7 @@ use crate::model::*;
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Vec2};
 use kurbo::Affine;
 use std::hash::{Hash, Hasher};
+use crate::theme::Tip;
 
 /// The shapes of some objects (and what is inside their groups) as motif shapes: their outlines
 /// on the page, fills and strokes, and the box round them. A clipping mask counts as its own
@@ -166,7 +167,7 @@ impl App {
         let editing = tab.text.as_ref().and_then(|te| tab.doc.get(te.node)).and_then(|n| if let Kind::Text(t) = &n.kind { Some(t.kind) } else { None });
         let text_kind = editing.or_else(|| sel.first().and_then(|n| if let Kind::Text(t) = &n.kind { Some(t.kind) } else { None }));
         if sel.is_empty() && editing.is_none() {
-            ui.label(RichText::new("Elige un objeto en el Lienzo: aquí aparecen su texto, su relleno, su trazado y sus efectos.").size(11.0).color(pal.muted));
+            ui.label(RichText::new("Sin selección").size(11.0).color(pal.muted)).tip("Elige un objeto en el Lienzo: aquí aparecen su texto, su relleno, su trazado y sus efectos.");
         }
         // Text: what kind it is, and its options.
         if let Some(k) = text_kind {
@@ -188,7 +189,7 @@ impl App {
             if on_path {
                 fold_section(ui, &pal, "style-path", "Trazado del texto", true, |ui| self.path_text_options(ui));
             } else if !frame {
-                ui.label(RichText::new("Para ponerlo sobre un trazado, haz clic con Texto en el borde de una forma, o elige el texto y la forma y usa Texto › Colocar texto en el trazado.").size(11.0).color(pal.muted));
+                crate::theme::note(ui, "Para ponerlo sobre un trazado, haz clic con Texto en el borde de una forma, o elige el texto y la forma y usa Texto › Colocar texto en el trazado.");
             }
         }
         if sel.first().is_some_and(|n| matches!(n.kind, Kind::Shape(_) | Kind::Text(_))) {
@@ -255,7 +256,7 @@ impl App {
         let mut apply = None;
         let mut remove = None;
         if styles.is_empty() {
-            ui.label(RichText::new("Guarda el aspecto del objeto elegido (rellenos, trazados, efectos y opacidad) para dárselo a otros con un clic.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Guarda el aspecto del objeto elegido (rellenos, trazados, efectos y opacidad) para dárselo a otros con un clic.");
         }
         let bg = if pal.dark { Color32::from_gray(38) } else { Color32::from_gray(246) };
         ui.horizontal_wrapped(|ui| {
@@ -275,7 +276,7 @@ impl App {
                         Color32::from_rgb(r, g, b)
                     }).unwrap_or(pal.ink)), egui::StrokeKind::Inside);
                 }
-                let resp = resp.on_hover_text(format!("{}: clic para aplicarlo a la selección", s.name));
+                let resp = resp.tip(format!("{}: clic para aplicarlo a la selección", s.name));
                 if resp.clicked() {
                     apply = Some(i);
                 }
@@ -319,7 +320,7 @@ impl App {
         let mut redefine = None;
         let mut remove = None;
         if syms.is_empty() {
-            ui.label(RichText::new("Un símbolo guarda objetos una sola vez: sus copias (instancias) cambian todas cuando cambia el símbolo. Elige objetos y crea uno.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Un símbolo guarda objetos una sola vez: sus copias (instancias) cambian todas cuando cambia el símbolo. Elige objetos y crea uno.");
         }
         let ctx = ui.ctx().clone();
         ui.horizontal_wrapped(|ui| {
@@ -338,7 +339,7 @@ impl App {
                 }
                 let name = if s.name.chars().count() > 10 { format!("{}…", s.name.chars().take(9).collect::<String>()) } else { s.name.clone() };
                 ui.painter().text(egui::pos2(r.center().x, r.bottom() - 9.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(10.5), pal.ink);
-                let resp = resp.on_hover_text(format!("{}: clic para colocarlo en la página", s.name));
+                let resp = resp.tip(format!("{}: clic para colocarlo en el Lienzo", s.name));
                 if resp.clicked() {
                     place = Some(s.id);
                 }
@@ -359,7 +360,7 @@ impl App {
             if ui.add_enabled(!sel_ids.is_empty(), egui::Button::new("+ Símbolo con la selección")).clicked() {
                 self.symbol_from_selection(now);
             }
-            if ui.add_enabled(instance.is_some(), egui::Button::new("Separar del símbolo")).on_hover_text("La copia elegida deja de seguir al símbolo (queda como un grupo)").clicked() {
+            if ui.add_enabled(instance.is_some(), egui::Button::new("Separar del símbolo")).tip("La copia elegida deja de seguir al símbolo (queda como un grupo)").clicked() {
                 let ids = sel_ids.clone();
                 self.edit("Separar del símbolo", |t| {
                     for id in &ids {

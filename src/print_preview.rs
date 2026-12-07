@@ -15,6 +15,7 @@ use crate::app::App;
 use crate::print::*;
 use crate::theme::{section, Dir, Pal};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 const BAR_H: f32 = 48.0;
 const OPTIONS_W: f32 = 390.0;
@@ -25,7 +26,7 @@ const ZMIN: f32 = 0.1;
 const ZMAX: f32 = 8.0;
 /// The advanced view's tools: icon, name and what it does.
 const TOOLS: [(&str, &str); 3] = [
-    ("mouse-pointer-2", "Puntero (V): elige una página de la hoja para girarla o cambiar la página de esa casilla; arrástrala a otra casilla para cambiarlas de sitio"),
+    ("mouse-pointer-2", "Puntero (V): elige un Lienzo de la hoja para girarlo o cambiar el Lienzo de esa casilla; arrástralo a otra casilla para cambiarlas de sitio"),
     ("hand", "Mano (H): arrastra para mover la hoja. Con cualquier herramienta, mantén la barra espaciadora"),
     ("zoom-in", "Zoom (Z): clic para acercar, ⌥ clic para alejar, arrastra un rectángulo para encuadrar"),
 ];
@@ -194,11 +195,11 @@ impl App {
             // Zoom: fit, 100 % and a slider on a logarithmic scale.
             capsule(&pal).show(&mut bar_ui, |ui| {
                 ui.horizontal(|ui| {
-                    if crate::theme::flat_button(ui, &pal, "Encajar", st.zoom == 0.0).on_hover_text("La hoja entera en la vista").clicked() {
+                    if crate::theme::flat_button(ui, &pal, "Encajar", st.zoom == 0.0).tip("La hoja entera en la vista").clicked() {
                         st.zoom = 0.0;
                         st.pan = Vec2::ZERO;
                     }
-                    if crate::theme::flat_button(ui, &pal, "100 %", (st.zoom - 1.0).abs() < 1e-4).on_hover_text("Tamaño real").clicked() {
+                    if crate::theme::flat_button(ui, &pal, "100 %", (st.zoom - 1.0).abs() < 1e-4).tip("Tamaño real").clicked() {
                         st.zoom = 1.0;
                     }
                     let mut t = ((scale / ZMIN).ln() / (ZMAX / ZMIN).ln()).clamp(0.0, 1.0);
@@ -217,17 +218,17 @@ impl App {
                 capsule(&pal).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if crate::theme::flat_button(ui, &pal, "Imprimir esta hoja", false).on_hover_text("Solo la hoja que se ve").clicked() {
+                        if crate::theme::flat_button(ui, &pal, "Imprimir esta hoja", false).tip("Solo la hoja que se ve").clicked() {
                             print_one = true;
                         }
-                        if crate::theme::flat_button(ui, &pal, "Guardar PDF…", false).on_hover_text("Las hojas tal como se ven aquí, en un PDF").clicked() {
+                        if crate::theme::flat_button(ui, &pal, "Guardar PDF…", false).tip("Las hojas tal como se ven aquí, en un PDF").clicked() {
                             save_pdf = true;
                         }
                     });
                 });
                 capsule(&pal).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if crate::theme::flat_button(ui, &pal, "Volver", false).on_hover_text("A la ventana Imprimir (Esc)").clicked() {
+                        if crate::theme::flat_button(ui, &pal, "Volver", false).tip("A la ventana Imprimir (Esc)").clicked() {
                             back = true;
                         }
                     });
@@ -257,7 +258,7 @@ impl App {
                         ui.end_row();
                     });
                     ui.checkbox(&mut st.show_unprintable, "Mostrar el margen que la impresora no imprime");
-                    ui.label(RichText::new("El margen es el de tu impresora (en su manual o en las preferencias del sistema). El desplazamiento corrige una impresora que no centra la hoja.").size(11.0).color(pal.muted));
+                    crate::theme::note(ui, "El margen es el de tu impresora (en su manual o en las preferencias del sistema). El desplazamiento corrige una impresora que no centra la hoja.");
                 });
                 section(ui, &pal, "Problemas", None, |ui| {
                     if list.is_empty() && !st.big_warn {
@@ -418,7 +419,7 @@ impl App {
                         let sr = rect_on_screen(r, scale, st.mirror, c.trim);
                         clip.rect_filled(sr, 0.0, pal.accent.gamma_multiply(0.10));
                         clip.rect_stroke(sr, 0.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Outside);
-                        let text = format!("{} · {}", c.page.map(|p| format!("Página {}", self.docs[tab_i].doc.page_number(p))).unwrap_or("Vacía".into()), turn_name(c.rot));
+                        let text = format!("{} · {}", c.page.map(|p| format!("Lienzo {}", self.docs[tab_i].doc.page_number(p))).unwrap_or("Vacía".into()), turn_name(c.rot));
                         let galley = clip.layout_no_wrap(text, FontId::proportional(11.5), Color32::WHITE);
                         let pill = Rect::from_center_size(egui::pos2(sr.center().x, sr.top() + 16.0), galley.size() + Vec2::new(16.0, 8.0));
                         clip.rect_filled(pill, CornerRadius::same(10), pal.accent);
@@ -485,7 +486,7 @@ impl App {
                     ui.painter().text(egui::pos2(cell.center().x, cell.bottom() - 14.0), Align2::CENTER_BOTTOM, format!("Hoja {}", i + 1), crate::theme::semibold(10.5), col);
                     let font = FontId::proportional(10.0);
                     let fits = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), col).size().x <= cell.width() - 2.0;
-                    let mut what = name.replace("Página ", "Pág. ");
+                    let mut what = name.clone();
                     if !fits(&what) {
                         let mut chars: Vec<char> = what.chars().collect();
                         while !chars.is_empty() && !fits(&(chars.iter().collect::<String>() + "…")) {
@@ -526,9 +527,9 @@ impl App {
 /// The card of the page picked with the pointer: which page goes in that slot of the
 /// imposition and how it's turned (CorelDRAW's imposition tool), or how to pick one.
 fn picked_page(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState, shown: Option<&SheetPlan>, pages: usize) {
-    section(ui, pal, "Página en la imposición", None, |ui| {
+    section(ui, pal, "Lienzo en la imposición", None, |ui| {
         let Some((g, s)) = st.pick else {
-            ui.label(RichText::new("Con el puntero (V), haz clic en una página de la hoja para girarla o elegir qué página va en esa casilla; arrástrala a otra casilla para cambiarlas de sitio.").size(11.0).color(pal.muted));
+            crate::theme::note(ui, "Con el puntero (V), clic en un Lienzo de la hoja para girarlo o elegir cuál va en esa casilla; arrástralo a otra casilla para cambiarlos de sitio.");
             return;
         };
         let Some(cell) = shown.and_then(|sp| sp.cells.iter().find(|c| c.slot == s)).cloned() else {
@@ -537,14 +538,14 @@ fn picked_page(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState, shown: Option<
         };
         ui.label(RichText::new(format!("Hoja {} · casilla {}", g + 1, s + 1)).font(crate::theme::semibold(12.0)).color(pal.ink));
         egui::Grid::new("print-picked").num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| {
-            ui.label("Página");
-            let text = cell.page.map(|p| format!("Página {}", p + 1)).unwrap_or("Vacía".into());
+            ui.label("Lienzo");
+            let text = cell.page.map(|p| format!("Lienzo {}", p + 1)).unwrap_or("Vacía".into());
             crate::theme::combo("print-picked-page").width(200.0).selected_text(text).show_ui(ui, |ui| {
                 if ui.selectable_label(cell.page.is_none(), "Vacía").clicked() {
                     st.cell_page.insert((g, s), None);
                 }
                 for p in 0..pages {
-                    if ui.selectable_label(cell.page == Some(p), format!("Página {}", p + 1)).clicked() {
+                    if ui.selectable_label(cell.page == Some(p), format!("Lienzo {}", p + 1)).clicked() {
                         st.cell_page.insert((g, s), Some(p));
                     }
                 }
@@ -602,14 +603,14 @@ fn cell_menu(ui: &mut egui::Ui, st: &mut PrintState, pages: usize) {
     }
     ui.checkbox(&mut st.rot_all, "Girar en todas las hojas");
     ui.separator();
-    ui.menu_button("Página", |ui| {
+    ui.menu_button("Lienzo", |ui| {
         egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
             if ui.button("Vacía").clicked() {
                 st.cell_page.insert((g, s), None);
                 ui.close();
             }
             for p in 0..pages {
-                if ui.button(format!("Página {}", p + 1)).clicked() {
+                if ui.button(format!("Lienzo {}", p + 1)).clicked() {
                     st.cell_page.insert((g, s), Some(p));
                     ui.close();
                 }

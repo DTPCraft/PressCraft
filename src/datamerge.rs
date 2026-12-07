@@ -9,6 +9,7 @@
 use crate::app::App;
 use crate::model::*;
 use eframe::egui::{self, RichText};
+use crate::theme::Tip;
 
 /// The data being merged and the card's state.
 #[derive(Clone, Default)]
@@ -368,10 +369,9 @@ impl App {
         egui::Window::new("Combinar datos").collapsible(false).resizable(false).fixed_size(egui::vec2(width, height)).default_pos(screen.center() - egui::vec2(width / 2.0, height / 2.0)).show(ctx, |ui| {
             ui.set_width(width);
             egui::ScrollArea::vertical().max_height(height - 8.0).auto_shrink([false, false]).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new("Crea los datos aquí o impórtalos de un archivo. Los campos de texto, numeración y números aleatorios se escriben en cualquier texto como «Nombre»; los de imagen van en un marco y los QR son códigos que cambian con cada registro. Cada registro hace una copia de la página.").size(11.0).color(pal.muted)).wrap());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Importar archivo…").on_hover_text("Los registros de un CSV, TSV o TXT (la primera fila, los nombres de los campos)").clicked() {
+                    if ui.button("Importar archivo…").tip("Los registros de un CSV, TSV o TXT (la primera fila, los nombres de los campos)").clicked() {
                         pick_file = true;
                     }
                     if ui.add_enabled(!st.fields.is_empty(), egui::Button::new("Guardar datos…")).clicked() {
@@ -385,7 +385,7 @@ impl App {
                     ui.label(RichText::new(e).size(11.0).color(pal.warn));
                 }
                 // A new field.
-                crate::theme::section_title(ui, &pal, "Campos");
+                crate::theme::section_title_tip(ui, &pal, "Campos", "Los campos de texto, numeración y números aleatorios se escriben en cualquier texto como «Nombre»; los de imagen van en un marco y los QR cambian con cada registro.");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut st.new_field).hint_text("Nombre del campo").desired_width((width - 230.0).max(90.0)));
                     crate::theme::combo("merge-new-kind").width(120.0).selected_text(st.new_kind.name()).show_ui(ui, |ui| {
@@ -422,7 +422,7 @@ impl App {
                             });
                             st.specs[i].kind = kind;
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").on_hover_text("Quitar el campo").clicked() {
+                                if ui.small_button("×").tip("Quitar el campo").clicked() {
                                     remove = Some(i);
                                 }
                                 let label = match kind {
@@ -430,9 +430,9 @@ impl App {
                                     FieldKind::Qr => "Insertar QR",
                                     _ => "Insertar",
                                 };
-                                if ui.small_button(label).on_hover_text(match kind {
-                                    FieldKind::Picture => "La forma elegida pasa a ser el marco de esta imagen en cada página",
-                                    FieldKind::Qr => "Un código QR con los datos de este campo, distinto en cada página",
+                                if ui.small_button(label).tip(match kind {
+                                    FieldKind::Picture => "La forma elegida pasa a ser el marco de esta imagen en cada Lienzo",
+                                    FieldKind::Qr => "Un código QR con los datos de este campo, distinto en cada Lienzo",
                                     _ => "Insertarlo donde escribes (o al final del texto elegido)",
                                 }).clicked() {
                                     insert = Some(i);
@@ -497,7 +497,7 @@ impl App {
                 }
                 if st.specs.iter().any(|s| s.kind == FieldKind::Picture) {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Carpeta de imágenes…").on_hover_text("Donde están las imágenes que nombran los datos (un nombre sin extensión busca .jpg, .png…)").clicked() {
+                        if ui.button("Carpeta de imágenes…").tip("Donde están las imágenes que nombran los datos (un nombre sin extensión busca .jpg, .png…)").clicked() {
                             pick_folder = true;
                         }
                         let shown = st.folder.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "La carpeta de los datos".into());
@@ -538,16 +538,15 @@ impl App {
                             st.rows.insert(at, vec![String::new(); st.fields.len()]);
                             st.at = at;
                         }
-                        if ui.add_enabled(!st.rows.is_empty(), egui::Button::new("Quitar registro")).on_hover_text("Quita el registro elegido").clicked() && st.at < st.rows.len() {
+                        if ui.add_enabled(!st.rows.is_empty(), egui::Button::new("Quitar registro")).tip("Quita el registro elegido").clicked() && st.at < st.rows.len() {
                             st.rows.remove(st.at);
                             st.at = st.at.min(st.rows.len().saturating_sub(1));
                         }
                     });
                     ui.add_space(6.0);
-                    if crate::dialogs_ui::primary(ui, &pal, "Combinar en un documento nuevo") {
+                    if crate::dialogs_ui::primary_tip(ui, &pal, "Combinar en un documento nuevo", "Un Lienzo por registro, con sus campos rellenos, sus imágenes en sus marcos y sus códigos; luego imprímelo o expórtalo a PDF.") {
                         make = true;
                     }
-                    ui.label(RichText::new("Una página por registro, con sus campos rellenos, sus imágenes en sus marcos y sus códigos; luego imprímelo o expórtalo a PDF.").size(11.0).color(pal.muted));
                 }
                 ui.add_space(4.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -633,7 +632,7 @@ impl App {
                         }
                     }
                 });
-                self.notify(format!("La forma elegida es el marco de {token}: en cada página llevará la imagen de su registro."), now);
+                self.notify(format!("La forma elegida es el marco de {token}: en cada Lienzo llevará la imagen de su registro."), now);
             }
             FieldKind::Qr => {
                 let value = self.merge.record(self.merge.at).get(i).cloned().filter(|v| !v.is_empty()).unwrap_or_else(|| f.clone());
@@ -782,9 +781,9 @@ impl App {
         self.active = self.docs.len() - 1;
         let now = self.graph.now;
         if missing > 0 {
-            self.notify(format!("Documento combinado: {n} páginas; {missing} imágenes no se encontraron en la carpeta."), now);
+            self.notify(format!("Documento combinado: {n} Lienzos; {missing} imágenes no se encontraron en la carpeta."), now);
         } else {
-            self.notify(format!("Documento combinado: {n} páginas, una por registro."), now);
+            self.notify(format!("Documento combinado: {n} Lienzos, uno por registro."), now);
         }
     }
 }

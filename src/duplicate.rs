@@ -182,11 +182,7 @@ impl App {
                 self.dup_track = Some((made, step.inverse() * cur));
             }
         }
-        ui.label(
-            RichText::new(crate::keys::os("Cada copia suma el mismo cambio a la anterior, desde el punto de referencia. En el Lienzo: duplica (⌘J), mueve, gira o escala la copia y vuelve a duplicar: cada copia nueva repite ese cambio."))
-                .size(11.0)
-                .color(pal.muted),
-        );
+        crate::theme::note(ui, "Cada copia suma el mismo cambio a la anterior, desde el punto de referencia. Duplica (⌘J), mueve, gira o escala la copia y vuelve a duplicar: cada copia nueva repite ese cambio.");
         let _ = Vec2::ZERO;
     }
 }

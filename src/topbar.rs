@@ -14,6 +14,7 @@ use crate::model::{Paint, Rgba, ShapeKind};
 use crate::theme::{capsule_divider, capsule_knob, capsule_track, chevron, Dir, Pal};
 use crate::tools::Tool;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Vec2};
+use crate::theme::Tip;
 
 pub const TOP_H: f32 = 32.0;
 /// The tab bar under the top bar (two or more documents).
@@ -65,7 +66,7 @@ fn cap_button(ui: &mut egui::Ui, pal: &Pal, r: Rect, id: &str, icon: &str, tip: 
     if open || tip.is_empty() {
         resp
     } else {
-        resp.on_hover_text(tip)
+        resp.tip(tip)
     }
 }
 
@@ -77,32 +78,32 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
     ui.horizontal(|ui| {
         crate::icons::paint(ui, "magnet", Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(15.0)), pal.accent);
         ui.add_space(20.0);
-        ui.label(egui::RichText::new("Ajuste").font(crate::theme::semibold(13.0)).color(pal.ink));
+        ui.label(egui::RichText::new("Ajuste").font(crate::theme::semibold(13.0)).color(pal.ink)).tip(crate::keys::os("Mantén ⌘ mientras arrastras para no ajustar en ese momento."));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             crate::theme::toggle(ui, pal, &mut st.snap);
         });
     });
     ui.add_enabled_ui(st.snap, |ui| {
-        let groups: [(&str, std::ops::Range<usize>); 3] = [("La página", 0..4), ("Los objetos", 4..7), ("Precisión", 7..9)];
+        let groups: [(&str, std::ops::Range<usize>); 3] = [("El Lienzo", 0..4), ("Los objetos", 4..7), ("Precisión", 7..9)];
         for (title, range) in groups {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(title).font(crate::theme::semibold(11.5)).color(pal.muted));
             for i in range {
                 let (name, help) = crate::tools::SnapOpts::NAMES[i];
                 let mut v = st.snap_to.get(i);
-                if ui.checkbox(&mut v, name).on_hover_text(help).changed() {
+                if ui.checkbox(&mut v, name).tip(help).changed() {
                     st.snap_to.flip(i);
                 }
             }
         }
         ui.add_space(4.0);
-        crate::theme::pslider(ui, "Distancia", &mut st.snap_to.radius, 2.0..=30.0, " pt", 0, false).on_hover_text("Lo cerca que tiene que llegar, en puntos de la pantalla");
+        crate::theme::pslider(ui, "Distancia", &mut st.snap_to.radius, 2.0..=30.0, " pt", 0, false).tip("Lo cerca que tiene que llegar, en puntos de la pantalla");
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            if ui.button("Todo").on_hover_text("Se ajusta a todo").clicked() {
+            if ui.button("Todo").tip("Se ajusta a todo").clicked() {
                 st.snap_to = crate::tools::SnapOpts { pixels: st.snap_to.pixels, radius: st.snap_to.radius, ..Default::default() };
             }
-            if ui.button("Solo página y guías").on_hover_text("Como Affinity con las guías y la página: ni objetos ni nodos").clicked() {
+            if ui.button("Solo Lienzo y guías").tip("Solo el Lienzo, sus márgenes y las guías: ni objetos ni nodos").clicked() {
                 st.snap_to.bounds = false;
                 st.snap_to.centers = false;
                 st.snap_to.nodes = false;
@@ -111,7 +112,6 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
                 st.snap_to.guides = true;
             }
         });
-        ui.label(egui::RichText::new(crate::keys::os("Mantén ⌘ mientras arrastras para no ajustar en ese momento.")).size(11.0).color(pal.muted));
     });
     if (st.snap, st.snap_to) != before {
         st.save();
@@ -151,7 +151,7 @@ fn zoom_items(zoom: f64) -> Vec<MItem> {
         a("Acercar", Action::ZoomIn, Some("Cmd+=")),
         a("Alejar", Action::ZoomOut, Some("Cmd+-")),
         S(),
-        a("Encajar página en la ventana", Action::FitPage, Some("Cmd+0")),
+        a("Encajar Lienzo en la ventana", Action::FitPage, Some("Cmd+0")),
         a("Encajar pliego en la ventana", Action::FitSpread, Some("Alt+Cmd+0")),
         S(),
         a("50 %", Action::ZoomTo(50), None),
@@ -228,7 +228,7 @@ fn zoom_slider(ui: &mut egui::Ui, pal: &Pal, r: Rect, zoom: f64) -> Option<f64> 
         }
     }
     if !resp.dragged() {
-        resp.on_hover_text(format!("Zoom: {:.0} % (el deslizador llega al 500 %; los atajos y el menú, más allá)", zoom * 100.0));
+        resp.tip(format!("Zoom: {:.0} % (el deslizador llega al 500 %; los atajos y el menú, más allá)", zoom * 100.0));
     }
     out
 }
@@ -275,7 +275,7 @@ impl App {
         capsule_track(ui.painter(), drawer, &pal);
         let split = drawer.left() + 33.0;
         let dr = inner(Rect::from_min_max(drawer.min, egui::pos2(split, drawer.bottom())));
-        if cap_button(ui, &pal, dr, "drawer", "panel-left", "Mostrar u ocultar los paneles de opciones y capas (⇧⇥); la página se encaja en la ventana", false).clicked() {
+        if cap_button(ui, &pal, dr, "drawer", "panel-left", "Mostrar u ocultar los paneles de opciones y capas (⇧⇥); el Lienzo se encaja en la ventana", false).clicked() {
             act = Some(Action::TogglePanels);
         }
         capsule_divider(ui.painter(), split, drawer, &pal);
@@ -286,15 +286,25 @@ impl App {
             ui.painter().rect_filled(vr, CornerRadius::same((vr.height() / 2.0) as u8), if vopen { pal.sel } else { pal.hover });
         }
         chevron(ui.painter(), vr.center() + Vec2::new(0.0, 0.5), 8.0, Dir::Down, if vopen || vresp.hovered() { pal.ink } else { pal.muted });
-        let vresp = if vopen { vresp } else { vresp.on_hover_text("Mostrar u ocultar: barra de herramientas, capas, opciones, reglas, guías, cuadrícula…") };
+        let vresp = if vopen { vresp } else { vresp.tip("Mostrar u ocultar: barra de herramientas, capas, opciones, reglas, guías, cuadrícula…") };
         // Scripted checks (PRESSCRAFT_TEST): open this list, the zoom list, print, a second
         // document.
         let test = std::env::var("PRESSCRAFT_TEST").ok();
         match (test.as_deref(), self.frame_no) {
             (Some("view"), 215) => egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&vresp)),
-            (Some("print" | "printscreens" | "printimpose" | "printbig" | "printgrid" | "printgridgap" | "printtools" | "printspots" | "printspotplate"), 200) => act = Some(Action::Print),
+            (Some("print" | "printscreens" | "printimpose" | "printbig" | "printgrid" | "printgridgap" | "printtools" | "printspots" | "printspotplate" | "printbiginks"), 200) => act = Some(Action::Print),
             // A spot ink in Muestras, on the page's first shapes, before Imprimir opens.
-            (Some("printspots" | "printspotplate" | "swatchspot"), 190) => self.test_spot_ink(),
+            (Some("printspots" | "printspotplate" | "swatchspot" | "printbiginks"), 190) => self.test_spot_ink(),
+            // «Ajuste avanzado» on its Salida tab with the inks and their screens (a check that
+            // they fit its column).
+            (Some("printbiginks"), 205) => {
+                if let Some(crate::dialogs::Dialog::Print(ps)) = &mut self.dialog {
+                    ps.big = true;
+                    ps.tab = 1;
+                    ps.color = 3;
+                    ps.halftone = true;
+                }
+            }
             // Muestras with the spot ink and the card naming a new one.
             (Some("swatchspot"), 195) => self.open_palette(crate::studio::P_SWATCHES),
             (Some("swatchspot"), 198) => {
@@ -522,7 +532,7 @@ impl App {
         for (i, m) in modes.iter().enumerate() {
             let r = Rect::from_min_size(egui::pos2(track.left() + 2.0 + seg * i as f32, track.top() + 2.0), Vec2::new(seg, CH - 4.0));
             let key = Persona::ALL.iter().position(|p| p == m).unwrap_or(0) + 1;
-            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).on_hover_text(crate::keys::os(&format!("{} (⌃{key})\n{}", m.name(), m.description())));
+            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).tip(crate::keys::os(&format!("{} (⌃{key})\n{}", m.name(), m.description())));
             let on = self.persona == *m;
             if on {
                 capsule_knob(ui.painter(), r, &pal, true);
@@ -541,7 +551,7 @@ impl App {
         }
         // The modes manager (the modes to come), after the modes as Affinity puts its own.
         let bar = Rect::from_min_size(egui::pos2(track.right() + 3.0, cy - (CH - 4.0) / 2.0), Vec2::new(14.0, CH - 4.0));
-        let bresp = ui.interact(bar, ui.id().with("modes-bar"), Sense::click()).on_hover_text("Modos: elige cuáles aparecen (y los que vienen)");
+        let bresp = ui.interact(bar, ui.id().with("modes-bar"), Sense::click()).tip("Modos: elige cuáles aparecen (y los que vienen)");
         let bon = self.modes_open || bresp.hovered();
         if bon {
             ui.painter().rect_filled(bar, CornerRadius::same(5), pal.hover);
@@ -554,6 +564,98 @@ impl App {
         }
         ui.data_mut(|d| d.insert_temp(egui::Id::new("modes-bar-rect"), bar));
         x = bar.right() + 10.0;
+
+        // The Lienzos: a new one and deleting this one; the first, the previous, which one (typed,
+        // or chosen from the list), the next and the last.
+        if let Some((cur, n, names)) = self.tab().map(|t| (t.page, t.pages().len(), t.pages().iter().map(|p| p.name.clone()).collect::<Vec<_>>())) {
+            let lc = capsule(x, 232.0);
+            capsule_track(ui.painter(), lc, &pal);
+            let mut go: Option<usize> = None;
+            let slot = |i: f32, w: f32| inner(Rect::from_min_size(egui::pos2(lc.left() + 2.0 + i, lc.top()), Vec2::new(w, CH)));
+            // A round button: hovered, it lights up; `draw` paints its sign.
+            let mut button = |ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, enabled: bool, draw: &dyn Fn(&egui::Painter, Rect, Color32)| -> bool {
+                let resp = ui.interact(r, ui.id().with(("lienzo-bar", id)), if enabled { Sense::click() } else { Sense::hover() });
+                if enabled && resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), pal.hover);
+                }
+                let c = if !enabled { pal.faint } else if resp.hovered() { pal.ink } else { pal.muted };
+                draw(ui.painter(), r, c);
+                enabled && resp.tip(tip).clicked()
+            };
+            let ctx_i = ctx.clone();
+            let icon = |name: &'static str| { let cx = ctx_i.clone(); move |pt: &egui::Painter, r: Rect, c: Color32| crate::icons::paint_with(pt, &cx, name, Rect::from_center_size(r.center(), Vec2::splat(13.0)), c) };
+            if button(ui, slot(0.0, 24.0), "add", "Nuevo Lienzo", true, &icon("plus")) {
+                act = Some(Action::AddPage);
+            }
+            if button(ui, slot(24.0, 24.0), "del", "Borrar este Lienzo", n > 1, &icon("trash-2")) {
+                act = Some(Action::DeletePage);
+            }
+            capsule_divider(ui.painter(), lc.left() + 52.0, lc, &pal);
+            let chev = |dir: Dir, double: bool| move |pt: &egui::Painter, r: Rect, c: Color32| {
+                let dx = if double { 3.0 } else { 0.0 };
+                chevron(pt, r.center() - Vec2::new(dx, 0.0), 8.0, dir, c);
+                if double {
+                    chevron(pt, r.center() + Vec2::new(dx, 0.0), 8.0, dir, c);
+                }
+            };
+            if button(ui, slot(54.0, 24.0), "first", "Primer Lienzo", cur > 0, &chev(Dir::Left, true)) {
+                go = Some(0);
+            }
+            if button(ui, slot(78.0, 24.0), "prev", "Lienzo anterior", cur > 0, &chev(Dir::Left, false)) {
+                go = Some(cur.saturating_sub(1));
+            }
+            // Which one: typed (Intro goes there) or chosen from the list.
+            let fr = Rect::from_min_size(egui::pos2(lc.left() + 104.0, lc.top() + 3.0), Vec2::new(56.0, CH - 6.0));
+            let key = egui::Id::new("lienzo-field");
+            let mut text: String = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| format!("{} / {n}", cur + 1));
+            let te = ui.put(fr, egui::TextEdit::singleline(&mut text).horizontal_align(egui::Align::Center).font(egui::FontId::proportional(12.0)).frame(egui::Frame::NONE));
+            let te = te.tip("El Lienzo que se ve: escribe su número y pulsa Intro, o elígelo en la lista");
+            if te.gained_focus() {
+                text = format!("{}", cur + 1);
+            }
+            if te.has_focus() {
+                ui.data_mut(|d| d.insert_temp(key, text.clone()));
+            } else {
+                if te.lost_focus() {
+                    if let Some(k) = text.split(|c: char| !c.is_ascii_digit()).find(|w| !w.is_empty()).and_then(|w| w.parse::<usize>().ok()) {
+                        go = Some(k.clamp(1, n) - 1);
+                    }
+                }
+                ui.data_mut(|d| d.remove::<String>(key));
+            }
+            let lr = slot(160.0, 18.0);
+            let lresp = ui.interact(lr, ui.id().with("lienzo-list"), Sense::click());
+            let lopen = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&lresp));
+            if lopen || lresp.hovered() {
+                ui.painter().rect_filled(lr, CornerRadius::same((lr.height() / 2.0) as u8), if lopen { pal.sel } else { pal.hover });
+            }
+            chevron(ui.painter(), lr.center() + Vec2::new(0.0, 0.5), 7.0, Dir::Down, if lopen || lresp.hovered() { pal.ink } else { pal.muted });
+            let lresp = if lopen { lresp } else { lresp.tip("La lista de los Lienzos") };
+            egui::Popup::menu(&lresp).show(|ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        let label = if name.trim().is_empty() { format!("Lienzo {}", i + 1) } else { format!("Lienzo {} · {}", i + 1, name) };
+                        if ui.selectable_label(i == cur, label).clicked() {
+                            go = Some(i);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if button(ui, slot(180.0, 24.0), "next", "Lienzo siguiente", cur + 1 < n, &chev(Dir::Right, false)) {
+                go = Some((cur + 1).min(n - 1));
+            }
+            if button(ui, slot(204.0, 24.0), "last", "Último Lienzo", cur + 1 < n, &chev(Dir::Right, true)) {
+                go = Some(n - 1);
+            }
+            if let Some(i) = go {
+                if let Some(t) = self.tab_mut() {
+                    t.page = i.min(n.saturating_sub(1));
+                    t.need_fit = true;
+                }
+            }
+            x = lc.right() + 10.0;
+        }
 
         // The zoom slider and its chevron.
         if let Some(zoom) = self.tab().map(|t| t.zoom) {
@@ -573,7 +675,7 @@ impl App {
                 if !out {
                     ui.painter().line_segment([p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)], Stroke::new(1.4, c));
                 }
-                if resp.on_hover_text(crate::keys::os(tip)).clicked() {
+                if resp.tip(crate::keys::os(tip)).clicked() {
                     act = Some(if out { Action::ZoomOut } else { Action::ZoomIn });
                 }
             }
@@ -591,7 +693,7 @@ impl App {
                 ui.painter().rect_filled(zr, CornerRadius::same((zr.height() / 2.0) as u8), if zopen { pal.sel } else { pal.hover });
             }
             chevron(ui.painter(), zr.center() + Vec2::new(0.0, 0.5), 8.0, Dir::Down, if zopen || zresp.hovered() { pal.ink } else { pal.muted });
-            let zresp = if zopen { zresp } else { zresp.on_hover_text("Opciones de zoom y sus atajos") };
+            let zresp = if zopen { zresp } else { zresp.tip("Opciones de zoom y sus atajos") };
             if test.as_deref() == Some("zoom") && self.frame_no == 215 {
                 egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&zresp));
             }
@@ -613,7 +715,7 @@ impl App {
                 ui.painter().rect_filled(mr, CornerRadius::same((mr.height() / 2.0) as u8), pal.hover);
             }
             crate::icons::paint(ui, "magnet", Rect::from_center_size(mr.center(), Vec2::splat(15.0)), if on { pal.accent } else if mresp.hovered() { pal.ink } else { pal.muted });
-            if mresp.on_hover_text(crate::keys::os(if on { "Ajuste activado: los objetos se ajustan a lo que eliges en la lista (⇧⌘;). Mantén ⌘ al arrastrar para no ajustar" } else { "Ajuste desactivado (⇧⌘;)" })).clicked() {
+            if mresp.tip(crate::keys::os(if on { "Ajuste activado: los objetos se ajustan a lo que eliges en la lista (⇧⌘;). Mantén ⌘ al arrastrar para no ajustar" } else { "Ajuste desactivado (⇧⌘;)" })).clicked() {
                 act = Some(Action::ToggleSnap);
             }
             capsule_divider(ui.painter(), split, sc, &pal);
@@ -624,7 +726,7 @@ impl App {
                 ui.painter().rect_filled(cr, CornerRadius::same((cr.height() / 2.0) as u8), if sopen { pal.sel } else { pal.hover });
             }
             chevron(ui.painter(), cr.center() + Vec2::new(0.0, 0.5), 8.0, Dir::Down, if sopen || cresp.hovered() { pal.ink } else { pal.muted });
-            let cresp = if sopen { cresp } else { cresp.on_hover_text("Qué se ajusta y a qué distancia") };
+            let cresp = if sopen { cresp } else { cresp.tip("Qué se ajusta y a qué distancia") };
             if test.as_deref() == Some("snap") && self.frame_no == 215 {
                 egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&cresp));
             }
@@ -677,7 +779,7 @@ impl App {
             .enumerate()
             {
                 let r = Rect::from_min_size(egui::pos2(vc.left() + 2.0 + 32.0 * i as f32, vc.top() + 2.0), Vec2::new(32.0, CH - 4.0));
-                let resp = ui.interact(r, ui.id().with(("vm", i)), Sense::click()).on_hover_text(crate::keys::os(tip));
+                let resp = ui.interact(r, ui.id().with(("vm", i)), Sense::click()).tip(crate::keys::os(tip));
                 let on = self.view_mode == *m || (*m == ViewMode::Pixel && self.view_mode == ViewMode::Retina);
                 if on {
                     capsule_knob(ui.painter(), r, &pal, false);
@@ -743,7 +845,7 @@ impl App {
                 }
                 crate::icons::paint(ui, "x", xr.shrink(4.0), if xresp.hovered() { pal.ink } else { pal.muted });
             }
-            if xresp.on_hover_text(crate::keys::os("Cerrar (⌘W)")).clicked() {
+            if xresp.tip(crate::keys::os("Cerrar (⌘W)")).clicked() {
                 close = Some(i);
             } else if resp.clicked() {
                 activate = Some(i);
@@ -754,7 +856,7 @@ impl App {
             ui.painter().circle_filled(plus.center(), 11.0, pal.hover);
         }
         crate::icons::paint(ui, "plus", plus.shrink(5.0), if presp.hovered() { pal.ink } else { pal.muted });
-        if presp.on_hover_text(crate::keys::os("Nuevo documento (⌘N)")).clicked() {
+        if presp.tip(crate::keys::os("Nuevo documento (⌘N)")).clicked() {
             self.dialog = Some(crate::dialogs::Dialog::new_document(self.persona));
         }
         if let Some(i) = activate {
@@ -823,7 +925,7 @@ impl App {
         let p = ui.painter();
         if self.settings.info_bar {
             let k = tab.doc.unit.pts(tab.doc.dpi);
-            let mut text = if tab.masters_view { "Maestras".to_string() } else { format!("Página {} de {}", tab.page + 1, tab.pages().len()) };
+            let mut text = if tab.masters_view { "Maestras".to_string() } else { format!("Lienzo {} de {}", tab.page + 1, tab.pages().len()) };
             text.push_str(&format!("  ·  {:.0} %", tab.zoom * 100.0));
             if let Some((pg, p)) = self.cursor_pt {
                 let z = tab.zero_of(pg);

@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::theme::{num_field, pslider, section, segmented};
 use eframe::egui::{self, RichText};
 use kurbo::{BezPath, Point, Rect, Shape as _};
+use crate::theme::Tip;
 
 /// A closed path of points.
 fn polygon(pts: &[Point]) -> BezPath {
@@ -516,7 +517,7 @@ impl App {
         section(ui, &pal, "Cuchilla", None, |ui| {
             let w = ui.available_width();
             segmented(ui, &pal, &mut self.knife_free, &[(false, "Recta"), (true, "Libre")], w);
-            ui.add(egui::Label::new(RichText::new(if self.knife_free { "Arrastra una línea a mano alzada a través de los objetos para cortarlos a lo largo de ella." } else { "Arrastra una línea recta entre dos puntos a través de los objetos para cortarlos en dos. Un clic sobre una curva la corta ahí." }).size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, if self.knife_free { "Arrastra una línea a mano alzada a través de los objetos para cortarlos a lo largo de ella." } else { "Arrastra una línea recta entre dos puntos a través de los objetos para cortarlos en dos. Un clic sobre una curva la corta ahí." });
         });
     }
 
@@ -534,14 +535,14 @@ impl App {
             segmented(ui, &pal, &mut self.eraser_square, &[(false, "Redonda"), (true, "Cuadrada")], w);
             ui.label(RichText::new("En imágenes").size(11.5).color(pal.muted));
             let mut hd = self.eraser_hardness * 100.0;
-            if pslider(ui, "Dureza", &mut hd, 0.0..=100.0, " %", 0, false).on_hover_text("Cuánto de la punta borra del todo antes de que su borde se desvanezca (0 %: todo borde suave)").changed() {
+            if pslider(ui, "Dureza", &mut hd, 0.0..=100.0, " %", 0, false).tip("Cuánto de la punta borra del todo antes de que su borde se desvanezca (0 %: todo borde suave)").changed() {
                 self.eraser_hardness = hd / 100.0;
             }
             let mut st = self.eraser_strength * 100.0;
-            if pslider(ui, "Intensidad", &mut st, 0.0..=100.0, " %", 0, false).on_hover_text("Cuánto de cada píxel se lleva como mucho (100 %: lo deja transparente)").changed() {
+            if pslider(ui, "Intensidad", &mut st, 0.0..=100.0, " %", 0, false).tip("Cuánto de cada píxel se lleva como mucho (100 %: lo deja transparente)").changed() {
                 self.eraser_strength = st / 100.0;
             }
-            ui.add(egui::Label::new(RichText::new("Arrastra sobre un objeto para borrar lo que cruzas; un clic borra un punto; doble clic elimina el objeto entero.").size(11.0).color(pal.muted)).wrap());
+            crate::theme::note(ui, "Arrastra sobre un objeto para borrar lo que cruzas; un clic borra un punto y doble clic elimina el objeto entero.");
         });
     }
 }

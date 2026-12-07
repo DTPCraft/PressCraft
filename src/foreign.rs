@@ -140,7 +140,7 @@ fn text_node(doc: &mut Document, t: &pr::TextItem) -> Option<Node> {
 /// A PDF or Illustrator file as a document: each page with its layers.
 pub fn import_pdf(bytes: &[u8], title: &str) -> Result<Document, String> {
     let pdf = pr::parse(bytes)?;
-    let first = pdf.pages.first().ok_or("el PDF no tiene páginas")?;
+    let first = pdf.pages.first().ok_or("el PDF no tiene Lienzos")?;
     let many = pdf.pages.len() > 1;
     let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
         title: title.into(),

@@ -42,7 +42,10 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         let (a, b) = s.split_once(',')?;
         Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
     }) {
-        if frame >= 150 && frame % 5 == 0 {
+        // PRESSCRAFT_HOVER_STILL=1 moves it there once and leaves it still (pop-up help shows
+        // only while the pointer rests).
+        let still = std::env::var_os("PRESSCRAFT_HOVER_STILL").is_some();
+        if (still && frame == 150) || (!still && frame >= 150 && frame % 5 == 0) {
             ev.push(Event::PointerMoved(p(x, y)));
         }
     }
@@ -87,7 +90,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         Ok("flyout" | "flyoutall") => {
             // A right click on the Shapes button of the tools bar (frames don't measure the time a
             // long press needs).
-            let shape = p(31.0, 253.0);
+            let shape = p(31.0, 152.0);
             let right = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
             match frame {
                 20 => ev.push(Event::PointerMoved(shape)),
@@ -152,7 +155,7 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         Ok("tip") => {
             // The pointer rests on the Rectangle button: its help appears beside the bar.
             if frame == 200 {
-                ev.push(Event::PointerMoved(p(31.0, 253.0)));
+                ev.push(Event::PointerMoved(p(31.0, 152.0)));
             }
             return;
         }
@@ -456,7 +459,7 @@ pub fn run() -> bool {
         let ctx = crate::render::Ctx { doc: &tab.doc, fonts: &fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
         for p in &tab.doc.pages {
             let pm = crate::render::render_page_image(&ctx, p, 0.5, false);
-            check("dibujar página", pm.map(|pm| pm.pixels().iter().any(|c| c.red() < 200)).unwrap_or(false), &mut r);
+            check("dibujar Lienzo", pm.map(|pm| pm.pixels().iter().any(|c| c.red() < 200)).unwrap_or(false), &mut r);
         }
     }
     // Save and open: PressCraft's own format is a PDF carrying the editable document.
@@ -466,7 +469,7 @@ pub fn run() -> bool {
     let saved = crate::export::save_native(&tab, &fonts, &f).is_ok();
     let bytes = std::fs::read(&f).unwrap_or_default();
     check("guardar como PDF de PressCraft", saved && bytes.starts_with(b"%PDF-") && bytes.ends_with(b"%%EOF\n"), &mut r);
-    check("el PDF lleva páginas y el documento adjunto", bytes.windows(10).filter(|w| w == b"/Type /Pag").count() > tab.doc.pages.len() && bytes.windows(13).any(|w| w == b"/EmbeddedFile"), &mut r);
+    check("el PDF lleva Lienzos y el documento adjunto", bytes.windows(10).filter(|w| w == b"/Type /Pag").count() > tab.doc.pages.len() && bytes.windows(13).any(|w| w == b"/EmbeddedFile"), &mut r);
     // A CMYK document carries its printing condition (a profile installed on the computer).
     let cmyk = crate::icc::cmyk();
     eprintln!("perfiles CMYK instalados: {} (por omisión: {})", cmyk.len(), crate::icc::default_cmyk().unwrap_or_else(|| "ninguno".into()));
@@ -823,7 +826,7 @@ pub fn run() -> bool {
         ps.imposition = 3;
         ps.crop_marks = true;
         let sheets = crate::print::compose(&fonts, &tab, &ps, 18.0);
-        check("imprimir: folleto en hojas de dos páginas", sheets.len() == 2 && sheets.iter().all(|s| s.0 > s.1), &mut r);
+        check("imprimir: folleto en hojas de dos Lienzos", sheets.len() == 2 && sheets.iter().all(|s| s.0 > s.1), &mut r);
         ps.imposition = 0;
         ps.color = 2;
         let seps = crate::print::compose(&fonts, &tab, &ps, 18.0);
@@ -852,14 +855,14 @@ pub fn run() -> bool {
         let apart = cells.iter().enumerate().all(|(i, a)| cells.iter().skip(i + 1).all(|b| a.show.intersect(b.show).area() < 1e-6));
         let off = pl.bleed * pl.s + ps.crop_off * crate::print::MM;
         let joined = crate::print::crop_segments(&cells, off, ps.crop_len * crate::print::MM).len();
-        check(&format!("imposición sin calle: las páginas se juntan y comparten las marcas de corte ({joined} de 12)"), meet && apart && joined == 12, &mut r);
+        check(&format!("imposición sin calle: los Lienzos se juntan y comparten las marcas de corte ({joined} de 12)"), meet && apart && joined == 12, &mut r);
         ps.gap_x = 30.0;
         ps.gap_y = 30.0;
         let pl = crate::print::plan(&tab, &ps);
         let cells = pl.sheets.first().map(|s| s.cells.clone()).unwrap_or_default();
         let own = crate::print::crop_segments(&cells, pl.bleed * pl.s + ps.crop_off * crate::print::MM, ps.crop_len * crate::print::MM).len();
         let gutter = cells.len() == 4 && ((cells[1].trim.x0 - cells[0].trim.x1) - 30.0 * crate::print::MM).abs() < 1e-6;
-        check(&format!("imposición con calle: cada página con sus marcas ({own} de 32)"), gutter && own == 32, &mut r);
+        check(&format!("imposición con calle: cada Lienzo con sus marcas ({own} de 32)"), gutter && own == 32, &mut r);
         // A page turned in its slot, and another page put in a slot by hand.
         let last = tab.doc.pages.len() - 1;
         ps.cell_rot.insert((crate::print::ALL_SHEETS, 0), 1);
@@ -868,9 +871,9 @@ pub fn run() -> bool {
         let c = &pl.sheets[0].cells;
         let p0 = &tab.doc.pages[c[0].page.unwrap_or(0)];
         let turned = ((c[0].trim.width() - p0.h * pl.s).abs() < 1e-6) && ((c[0].trim.height() - p0.w * pl.s).abs() < 1e-6);
-        check("imposición: girar una página en su casilla y elegir la página de otra", turned && c[1].page == Some(last) && c[1].rot == 0, &mut r);
+        check("imposición: girar un Lienzo en su casilla y elegir el Lienzo de otra", turned && c[1].page == Some(last) && c[1].rot == 0, &mut r);
         let turned_sheets = crate::print::compose(&fonts, &tab, &ps, 18.0);
-        check("imposición: las hojas se dibujan con las páginas giradas", !turned_sheets.is_empty(), &mut r);
+        check("imposición: las hojas se dibujan con los Lienzos girados", !turned_sheets.is_empty(), &mut r);
         ps.cell_rot.clear();
         ps.cell_page.clear();
         ps.gap_x = 0.0;
@@ -926,7 +929,7 @@ pub fn run() -> bool {
         t.doc.masters[mi].w = 600.0;
         t.touch();
         let own = t.doc.pages[0].w == 222.0;
-        check("maestras: pasan toda su configuración a sus páginas y la siguen", takes && follows && own, &mut r);
+        check("maestras: pasan toda su configuración a sus Lienzos y la siguen", takes && follows && own, &mut r);
     }
     // The box reaches the outline's outer edge (a centred 6 pt outline adds 3 pt), mitred star
     // points included; resizing by the box keeps the outline's width and lands exactly where
@@ -2054,7 +2057,7 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
         let moved = p.layers[0].children[0].box_page_bounds().map(|b| (b.x0 - 110.0).abs() < 1e-6 && (b.y0 - 60.0).abs() < 1e-6).unwrap_or(false);
         crate::actions::resize_page_content(&mut q, 200.0, 150.0, true, (1, 1));
         let scaled = q.layers[0].children[0].box_page_bounds().map(|b| (b.x0 - 20.0).abs() < 1e-6 && (b.width() - 20.0).abs() < 1e-6 && (b.height() - 15.0).abs() < 1e-6).unwrap_or(false);
-        check("configurar el documento: el contenido se ancla a un punto o escala con la página", moved && scaled, r);
+        check("configurar el documento: el contenido se ancla a un punto o escala con el Lienzo", moved && scaled, r);
     }
     // Colour modes: every mode has profiles; CIE L*a*b* both ways; a CMYK profile changes what an
     // RGB blue looks like (it can't print it) and turns CMYK values into colours.

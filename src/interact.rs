@@ -30,8 +30,15 @@ impl App {
         // Relleno and Trazado keep the chosen object in edit mode on the Lienzo: it moves,
         // scales, turns and has its centre point as with the selection, while the options show
         // only the tool's own.
+        let near_page_handle = |app: &App| -> bool {
+            let Some(pos) = resp.hover_pos().or_else(|| resp.interact_pointer_pos()) else { return false };
+            let Some(tab) = app.docs.get(app.active) else { return false };
+            let (page, p) = app.page_point(tab, pos);
+            app.page_handles(page).into_iter().any(|(_, q)| q.distance(p) <= 9.0 / tab.zoom)
+        };
         let tool = match tool {
             Tool::Gradient | Tool::Outline if self.persona != Persona::Pixel => Tool::Move,
+            Tool::PageTool if self.docs.get(self.active).is_some_and(|t| !t.sel.is_empty()) && !matches!(self.drag, Drag::PageResize { .. }) && !near_page_handle(self) => Tool::Move,
             t => t,
         };
         let mods = ctx.input(|i| i.modifiers);
@@ -72,6 +79,28 @@ impl App {
             self.drag = Drag::Pan { start_pan: tab.pan, start: resp.interact_pointer_pos().unwrap_or_default() };
         }
         let pos = resp.interact_pointer_pos().or(hover);
+        // ⌥ with a mesh node or a gradient colour chosen: the pointer is an eyedropper (the tool
+        // stays), and a click takes the colour under it for that node or colour.
+        if mods.alt && self.alt_pick_on() {
+            if let Some(h) = hover {
+                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                let r = egui::Rect::from_min_size(h + egui::vec2(7.0, -21.0), egui::vec2(16.0, 16.0));
+                ui.painter().circle_filled(r.center(), 11.0, egui::Color32::from_black_alpha(150));
+                crate::icons::paint(ui, "pipette", r, egui::Color32::WHITE);
+            }
+            if resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(p) = ctx.input(|i| i.pointer.press_origin()).or(pos) {
+                    let (page, pt) = self.page_point(&self.docs[self.active], p);
+                    if let Some(c) = self.sample_color(page, pt) {
+                        self.alt_pick_apply(c);
+                    }
+                }
+                return;
+            }
+            if resp.dragged() {
+                return;
+            }
+        }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             // Where the button went down: egui only calls it a drag once the pointer has moved a
             // few points, and from there small targets (nodes, handles, the page's edges) would
@@ -1545,6 +1574,8 @@ impl App {
         match tool {
             Tool::Move => {
                 let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, true));
+                // Inside a text used as a picture frame: the text itself.
+                let hit = hit.map(|id| text_holding(&tab.doc, id).unwrap_or(id));
                 if let Some(id) = hit {
                     match tab.doc.get(id).map(|n| &n.kind) {
                         Some(Kind::Text(t)) => {
@@ -1833,7 +1864,7 @@ impl App {
         Some(pm)
     }
 
-    fn sample_color(&mut self, page: usize, pt: Point) -> Option<Rgba> {
+    pub(crate) fn sample_color(&mut self, page: usize, pt: Point) -> Option<Rgba> {
         let comp = self.composite(page, 1.0)?;
         let (x, y) = (pt.x.floor() as i64, pt.y.floor() as i64);
         if x < 0 || y < 0 || x >= comp.width() as i64 || y >= comp.height() as i64 {
@@ -1972,4 +2003,55 @@ fn poly_path(pts: &[Point]) -> BezPath {
         b.close_path();
     }
     b
+}
+
+/// The text that holds `id` as its picture (a text used as a picture frame), if any.
+fn text_holding(doc: &Document, id: u64) -> Option<u64> {
+    fn find(n: &Node, id: u64, text: Option<u64>) -> Option<u64> {
+        let here = if matches!(n.kind, Kind::Text(_)) && !n.children.is_empty() { Some(n.id) } else { text };
+        for c in &n.children {
+            if c.id == id {
+                return here;
+            }
+            if let Some(t) = find(c, id, here) {
+                return Some(t);
+            }
+        }
+        None
+    }
+    for page in doc.pages.iter().chain(doc.masters.iter()) {
+        for l in &page.layers {
+            if let Some(t) = find(l, id, None) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+impl App {
+    /// Whether ⌥ makes the pointer an eyedropper: a mesh node or a gradient colour is chosen.
+    pub(crate) fn alt_pick_on(&self) -> bool {
+        let mesh = self.mesh_edit_on() && self.mesh_sel.is_some_and(|s| Some(s.0) == self.mesh_target());
+        mesh || self.grad_stop.is_some()
+    }
+
+    /// The colour taken with ⌥ goes to the chosen mesh node, or to the chosen gradient colour.
+    pub(crate) fn alt_pick_apply(&mut self, c: Rgba) {
+        if let Some((nid, cc, rr)) = self.mesh_sel.filter(|s| self.mesh_edit_on() && Some(s.0) == self.mesh_target()) {
+            self.live_edit("Color del nodo de malla", |t| {
+                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(nid) {
+                    if let Paint::Mesh(m) = &mut s.fill {
+                        let cols = m.cols;
+                        if let Some(k) = m.colors.get_mut(rr * cols + cc) {
+                            *k = c;
+                        }
+                    }
+                }
+            });
+            self.mesh_bind = true;
+        } else if let Some((id, extra, k)) = self.grad_stop {
+            self.set_grad_stop(id, extra, k, c);
+        }
+    }
 }

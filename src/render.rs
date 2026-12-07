@@ -557,7 +557,9 @@ fn mixed(target: &mut Pixmap, mix: crate::model::Mix, area: Rect, clip: Option<&
     if mix.opacity <= 0.001 {
         return;
     }
-    let area = area.intersect(Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64));
+    // A blur (device pixels here) spreads past the area: drawn over a bigger layer, then blurred.
+    let spread = if mix.blur > 0.0 { (mix.blur as f64 * 3.0).ceil() + 2.0 } else { 0.0 };
+    let area = area.inflate(spread, spread).intersect(Rect::new(-spread, -spread, target.width() as f64 + spread, target.height() as f64 + spread));
     if !(area.width() >= 1.0 && area.height() >= 1.0) {
         return;
     }
@@ -565,6 +567,9 @@ fn mixed(target: &mut Pixmap, mix: crate::model::Mix, area: Rect, clip: Option<&
     let (w, h) = ((area.x1.ceil() as i32 - x0).max(1) as u32, (area.y1.ceil() as i32 - y0).max(1) as u32);
     let Some(mut layer) = Pixmap::new(w, h) else { return };
     draw(&mut layer, Affine::translate((-(x0 as f64), -(y0 as f64))), None);
+    if mix.blur > 0.0 {
+        crate::filters::gaussian_blur(&mut layer, mix.blur);
+    }
     // The target's clip, cut to the layer's place.
     let cut = clip.and_then(|m| {
         let mut v = vec![0u8; (w * h) as usize];
@@ -655,7 +660,7 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
             // Its fill and its stroke each blend their own way when they say so.
             let dev = a.transform_rect_bbox(crate::strokes::stroke_bounds(&local, &s.stroke).union(bbox)).inflate(2.0, 2.0);
-            mixed(target, crate::model::Mix { opacity: n.fill_opacity, blend: n.fill_blend }, dev, clip, |pm, off, c| crate::paints::fill_path(pm, &path, &local, &s.fill, bbox, off * a, c));
+            mixed(target, crate::model::Mix { opacity: n.fill_opacity, blend: n.fill_blend, blur: 0.0 }, dev, clip, |pm, off, c| crate::paints::fill_path(pm, &path, &local, &s.fill, bbox, off * a, c));
             if !n.children.is_empty() {
                 // Content placed in the frame, clipped to its shape.
                 let mut sub = Pixmap::new(target.width(), target.height()).unwrap();
@@ -669,7 +674,7 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
             if s.stroke.visible() {
                 let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
-                mixed(target, crate::model::Mix { opacity: n.stroke_opacity, blend: n.stroke_blend }, dev, clip, |pm, off, c| crate::strokes::draw(pm, &local, &s.stroke, bbox, off * a, c, closed));
+                mixed(target, crate::model::Mix { opacity: n.stroke_opacity, blend: n.stroke_blend, blur: n.stroke_blur * avg_scale(a) as f32 }, dev, clip, |pm, off, c| crate::strokes::draw(pm, &local, &s.stroke, bbox, off * a, c, closed));
             }
             draw_appearance_mixed(target, n, &local, bbox, a, clip);
             // A contour's inside steps, over the object.
@@ -868,7 +873,8 @@ fn draw_appearance_mixed(target: &mut Pixmap, n: &Node, local: &kurbo::BezPath, 
     let Some(path) = to_skia_path(local) else { return };
     let closed = matches!(local.elements().last(), Some(PathEl::ClosePath));
     for (k, l) in n.appearance.iter().enumerate() {
-        let mix = n.mix_of(k);
+        let mut mix = n.mix_of(k);
+        mix.blur *= avg_scale(a) as f32;
         let reach = match l {
             crate::model::Appearance::Stroke(s) => crate::strokes::stroke_bounds(local, s).union(bbox),
             _ => bbox,

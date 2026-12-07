@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::arrowedit::{arrow_choices, centred, marker_preview};
 use crate::model::*;
 use eframe::egui::{self, RichText, Vec2};
+use crate::theme::Tip;
 
 /// What the panel asks for after drawing (it can't while the stroke is being edited).
 pub enum StrokeAsk {
@@ -59,7 +60,7 @@ impl App {
             let shown = current.as_ref().map(|m| if m.name.is_empty() { "Personalizada".to_string() } else { m.name.clone() }).unwrap_or_else(|| "Ninguna".into());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_sized(Vec2::new(44.0, 20.0), egui::Label::new(RichText::new(label).size(12.0))).on_hover_text(tip);
+                ui.add_sized(Vec2::new(44.0, 20.0), egui::Label::new(RichText::new(label).size(12.0))).tip(tip);
                 let (pr, _) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), egui::Sense::hover());
                 if let Some(m) = &current {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pr));
@@ -113,13 +114,13 @@ impl App {
                 });
                 let w = ui.available_width();
                 crate::theme::segmented(ui, &pal, &mut m.mode, &[(MotifMode::Repeat, "Repetir"), (MotifMode::Stretch, "Estirar"), (MotifMode::Scatter, "Dispersar")], w);
-                crate::theme::pslider(ui, "Tamaño", &mut m.size, 0.2..=30.0, "×", 1, false).on_hover_text("El alto del motivo, en grosores de línea");
+                crate::theme::pslider(ui, "Tamaño", &mut m.size, 0.2..=30.0, "×", 1, false).tip("El alto del motivo, en grosores de línea");
                 if m.mode != MotifMode::Stretch {
-                    crate::theme::pslider(ui, "Espaciado", &mut m.spacing, -0.6..=4.0, "", 2, false).on_hover_text("El hueco entre copias, en largos de copia");
+                    crate::theme::pslider(ui, "Espaciado", &mut m.spacing, -0.6..=4.0, "", 2, false).tip("El hueco entre copias, en largos de copia");
                 }
                 if m.mode == MotifMode::Scatter {
-                    crate::theme::pslider(ui, "Dispersión", &mut m.scatter, 0.0..=5.0, "", 2, false).on_hover_text("Lo lejos que se apartan las copias de la línea");
-                    crate::theme::pslider(ui, "Variación", &mut m.jitter, 0.0..=1.0, "", 2, false).on_hover_text("Cuánto cambian el tamaño y el giro de cada copia");
+                    crate::theme::pslider(ui, "Dispersión", &mut m.scatter, 0.0..=5.0, "", 2, false).tip("Lo lejos que se apartan las copias de la línea");
+                    crate::theme::pslider(ui, "Variación", &mut m.jitter, 0.0..=1.0, "", 2, false).tip("Cuánto cambian el tamaño y el giro de cada copia");
                     let mut seed = m.seed as f64;
                     if crate::theme::pslider(ui, "Semilla", &mut seed, 0.0..=99.0, "", 0, false).changed() {
                         m.seed = seed as u32;
@@ -136,7 +137,7 @@ impl App {
                     ui.label(RichText::new("Color del trazado").size(12.0));
                 });
             }
-            if ui.button("Crear motivo con la selección").on_hover_text("Los objetos elegidos se guardan en el documento como motivo para líneas").clicked() {
+            if ui.button("Crear motivo con la selección").tip("Los objetos elegidos se guardan en el documento como motivo para líneas").clicked() {
                 ask = Some(StrokeAsk::MotifFromSelection);
             }
         }

@@ -394,7 +394,7 @@ impl App {
     }
 
     /// The page's resize handles (right, bottom, bottom-right), in page units.
-    fn page_handles(&self, page: usize) -> Vec<(usize, Point)> {
+    pub(crate) fn page_handles(&self, page: usize) -> Vec<(usize, Point)> {
         let Some(tab) = self.tab() else { return vec![] };
         let Some(p) = tab.pages().get(page) else { return vec![] };
         vec![(3, Point::new(p.w, p.h / 2.0)), (4, Point::new(p.w, p.h)), (5, Point::new(p.w / 2.0, p.h))]
@@ -500,6 +500,13 @@ impl App {
             Tool::Pack => self.pack_press(page, p),
             // Cotas: the points measured, then where the line goes.
             Tool::Dimension => self.dim_press(page, p),
+            // Medir: from a point (taken on an object) to where it's dragged.
+            Tool::Measure => {
+                let (a, _) = self.dim_snap(page, p);
+                self.measure_last = None;
+                self.drag = Drag::Measure { page, a, b: a };
+                true
+            }
             // Silueta: dragged from an object's edge outward or inward.
             Tool::Contour => self.contour_press(page, p, tol),
             // The eraser: its trail, erased when the button is let go.
@@ -620,7 +627,7 @@ impl App {
                 tab.page = page;
                 tab.sel.clear();
                 if let (Some((handle, _)), Some(pg)) = (hit, tab.pages().get(page).cloned()) {
-                    tab.snapshot("Tamaño de página");
+                    tab.snapshot("Tamaño de Lienzo");
                     self.drag = Drag::PageResize { page, handle, start: p, w0: pg.w, h0: pg.h };
                 }
                 true
@@ -724,7 +731,19 @@ impl App {
                 } else if let Some((bx, own)) = crate::render::node_frame(&n) {
                     let l = own.inverse() * p;
                     let uv = [(l.x - bx.x0) / bx.width().max(1e-9), (l.y - bx.y0) / bx.height().max(1e-9)];
-                    if kind == 6 {
+                    if kind == 8 {
+                        // A mesh node's handle: the grid lines through the node curve after it.
+                        if let Kind::Shape(s) = &mut n.kind {
+                            if let Paint::Mesh(m) = &mut s.fill {
+                                let (node, dir) = (idx / 4, idx % 4);
+                                let (c, r) = (node % m.cols.max(1), node / m.cols.max(1));
+                                if r < m.rows {
+                                    let p0 = m.pos(c, r);
+                                    m.set_handle(c, r, dir, [uv[0] - p0[0], uv[1] - p0[1]]);
+                                }
+                            }
+                        }
+                    } else if kind == 6 {
                         // A mesh node: dragged to bend the flow of the colours.
                         if let Kind::Shape(s) = &mut n.kind {
                             if let Paint::Mesh(m) = &mut s.fill {
@@ -820,6 +839,11 @@ impl App {
                 *cur = self.to_page(*page, pos);
                 true
             }
+            Drag::Measure { page, b, .. } => {
+                let q = self.to_page(*page, pos);
+                *b = self.dim_snap(*page, q).0;
+                true
+            }
             Drag::KnifeFree { page, pts } | Drag::Erase { page, pts } => {
                 let q = self.to_page(*page, pos);
                 let zoom = self.docs[self.active].zoom;
@@ -906,10 +930,10 @@ impl App {
                 self.hint.clear();
                 true
             }
-            // A click on a mesh node only chooses it: no undo step.
-            Drag::FxHandle { node, kind: 6, orig, .. } => {
+            // A click on a mesh node (or a handle) only chooses it: no undo step.
+            Drag::FxHandle { node, kind: 6 | 8, orig, .. } => {
                 if let Some(t) = self.tab_mut() {
-                    if t.doc.get(node) == Some(&orig) && t.undo.last().is_some_and(|u| u.0 == "Nodo de malla") {
+                    if t.doc.get(node) == Some(&orig) && t.undo.last().is_some_and(|u| u.0 == "Nodo de malla" || u.0 == "Manejador de malla") {
                         t.undo.pop();
                     }
                 }
@@ -937,6 +961,11 @@ impl App {
             }
             Drag::Erase { page, pts } => {
                 self.erase_along(page, &pts);
+                true
+            }
+            // The measure stays shown until the next one.
+            Drag::Measure { page, a, b } => {
+                self.measure_last = Some((page, a, b));
                 true
             }
             Drag::KnifeLine { page, start, .. } => {
@@ -1035,6 +1064,32 @@ impl App {
         }
         let Some(id) = self.mesh_target() else { return false };
         let zoom = self.docs[self.active].zoom;
+        // The chosen node's handles first: dragged, they curve the grid lines through it.
+        if let Some((sid, c, r)) = self.mesh_sel.filter(|s| s.0 == id) {
+            if let Some(Kind::Shape(s)) = self.tab().and_then(|t| t.doc.get(sid)).map(|n| &n.kind) {
+                if let Paint::Mesh(m) = &s.fill {
+                    if c < m.cols && r < m.rows {
+                        let bx = s.local_bounds();
+                        let a = s.xf.a();
+                        let node = m.pos(c, r);
+                        let hit = (0..4).filter(|d| m.has_handle(c, r, *d)).find(|d| {
+                            let h = m.handle(c, r, *d);
+                            let q = a * Point::new(bx.x0 + bx.width() * (node[0] + h[0]), bx.y0 + bx.height() * (node[1] + h[1]));
+                            q.distance(pt) <= 7.0 / zoom
+                        });
+                        if let Some(dir) = hit {
+                            let idx = (r * m.cols + c) * 4 + dir;
+                            let tab = &mut self.docs[self.active];
+                            if let Some(orig) = tab.doc.get(id).cloned() {
+                                tab.snapshot("Manejador de malla");
+                                self.drag = Drag::FxHandle { node: id, kind: 8, idx, orig };
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         let Some((c, r)) = self.mesh_node_at(id, pt, 8.0 / zoom) else { return false };
         let cols = match self.tab().and_then(|t| t.doc.get(id)).map(|n| &n.kind) {
             Some(Kind::Shape(ShapeData { fill: Paint::Mesh(m), .. })) => m.cols,
@@ -1337,11 +1392,44 @@ impl App {
                     painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.5, Color32::from_black_alpha(70))));
                     painter.add(egui::Shape::line(pts, Stroke::new(1.0, accent)));
                 };
+                let to_screen = |uv: [f64; 2]| pt(a * Point::new(bx.x0 + bx.width() * uv[0], bx.y0 + bx.height() * uv[1]));
+                const STEPS: usize = 12;
                 for r in 0..m.rows {
-                    line((0..m.cols).map(|c| at(c, r)).collect());
+                    let (r0, t) = if r + 1 < m.rows { (r, 0.0) } else { (r - 1, 1.0) };
+                    let mut pts = vec![];
+                    for c0 in 0..m.cols - 1 {
+                        for k in 0..=STEPS {
+                            if k == 0 && c0 > 0 {
+                                continue;
+                            }
+                            pts.push(to_screen(m.patch(c0, r0, k as f64 / STEPS as f64, t)));
+                        }
+                    }
+                    line(pts);
                 }
                 for c in 0..m.cols {
-                    line((0..m.rows).map(|r| at(c, r)).collect());
+                    let (c0, s) = if c + 1 < m.cols { (c, 0.0) } else { (c - 1, 1.0) };
+                    let mut pts = vec![];
+                    for r0 in 0..m.rows - 1 {
+                        for k in 0..=STEPS {
+                            if k == 0 && r0 > 0 {
+                                continue;
+                            }
+                            pts.push(to_screen(m.patch(c0, r0, s, k as f64 / STEPS as f64)));
+                        }
+                    }
+                    line(pts);
+                }
+                // The chosen node's handles (towards each neighbour).
+                if let Some((_, c, r)) = self.mesh_sel.filter(|x| x.0 == *id && x.1 < m.cols && x.2 < m.rows) {
+                    let node = m.pos(c, r);
+                    for dir in (0..4).filter(|d| m.has_handle(c, r, *d)) {
+                        let h = m.handle(c, r, dir);
+                        let q = to_screen([node[0] + h[0], node[1] + h[1]]);
+                        painter.line_segment([at(c, r), q], Stroke::new(1.0, accent));
+                        painter.circle_filled(q, 4.0, Color32::WHITE);
+                        painter.circle_stroke(q, 4.0, Stroke::new(1.5, accent));
+                    }
                 }
                 for r in 0..m.rows {
                     for c in 0..m.cols {

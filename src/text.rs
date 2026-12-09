@@ -129,6 +129,13 @@ pub fn scan_file(path: &Path, out: &mut Vec<FaceInfo>) {
     }
 }
 
+/// A sans-serif family this system has, for labels, codes' text and graphs' numbers: the
+/// interface's own when present, else the system's (Roboto, Noto Sans... on Android).
+pub fn sans_family(fonts: &FontDb) -> String {
+    const SANS: [&str; 9] = [DEFAULT_FAMILY, "Helvetica", "Arial", "Roboto", "Noto Sans", "Google Sans", "Droid Sans", "DejaVu Sans", "Liberation Sans"];
+    SANS.iter().find(|f| fonts.has_family(f)).map(|f| f.to_string()).unwrap_or_else(|| DEFAULT_FAMILY.to_string())
+}
+
 pub fn font_dirs() -> Vec<PathBuf> {
     let mut v = vec![];
     if cfg!(target_os = "macos") {
@@ -138,6 +145,15 @@ pub fn font_dirs() -> Vec<PathBuf> {
         if let Some(h) = std::env::var_os("HOME") {
             v.push(PathBuf::from(h).join("Library/Fonts"));
         }
+    } else if cfg!(target_os = "android") {
+        // Android's own fonts (Roboto, Noto: serif, sans, maths and symbols), and the ones a
+        // maker or the person added.
+        v.push(PathBuf::from("/system/fonts"));
+        v.push(PathBuf::from("/product/fonts"));
+        v.push(PathBuf::from("/system_ext/fonts"));
+        v.push(PathBuf::from("/data/fonts/files"));
+    } else if cfg!(target_os = "ios") {
+        v.push(PathBuf::from("/System/Library/Fonts"));
     } else if cfg!(windows) {
         v.push(PathBuf::from("C:\\Windows\\Fonts"));
         if let Some(l) = std::env::var_os("LOCALAPPDATA") {

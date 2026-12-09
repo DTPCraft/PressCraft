@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::codes::{content_data, CodeKind, CONTENTS, GROUPS};
 use crate::mathobj::Formula;
 use crate::model::*;
-use crate::theme::{fold_section, num_field, pslider, section, segmented};
+use crate::theme::{num_field, pslider, section, segmented};
 use crate::tools::Tool;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use kurbo::{Affine, BezPath, Point};
@@ -211,9 +211,9 @@ impl App {
                 CodeKind::Pdf417 => {
                     ui.horizontal(|ui| {
                         ui.label("Columnas");
-                        num_field!(ui, &mut code.columns, 0..=30, ui.add(egui::DragValue::new(&mut code.columns).range(0..=30).custom_formatter(|v, _| if v < 0.5 { "Auto".into() } else { format!("{v:.0}") })));
+                        num_field!(ui, &mut code.columns, 0..=30, ui.add(crate::units::Num::new(&mut code.columns).range(0..=30).custom_formatter(|v, _| if v < 0.5 { "Auto".into() } else { format!("{v:.0}") })));
                         ui.label("Corrección");
-                        num_field!(ui, &mut code.ecc, 0..=8, ui.add(egui::DragValue::new(&mut code.ecc).range(0..=8)));
+                        num_field!(ui, &mut code.ecc, 0..=8, ui.add(crate::units::Num::new(&mut code.ecc).range(0..=8)));
                     });
                 }
                 CodeKind::Aztec => {
@@ -242,11 +242,11 @@ impl App {
         section(ui, &pal, "Aspecto", None, |ui| {
             egui::Grid::new("code-look").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label(if code.kind.is_2d() { "Módulo" } else { "Barra estrecha" });
-                num_field!(ui, &mut code.module, 0.1..=50.0, ui.add(egui::DragValue::new(&mut code.module).range(0.1..=50.0).speed(0.05).max_decimals(2).suffix(" pt")));
+                num_field!(ui, &mut code.module, 0.1..=50.0, ui.add(crate::units::Num::new(&mut code.module).range(0.1..=50.0).speed(0.05).max_decimals(2).suffix(" pt")));
                 ui.end_row();
                 if !code.kind.is_2d() {
                     ui.label("Altura");
-                    num_field!(ui, &mut code.height, 2.0..=2000.0, ui.add(egui::DragValue::new(&mut code.height).range(2.0..=2000.0).speed(0.5).max_decimals(1).suffix(" pt")));
+                    num_field!(ui, &mut code.height, 2.0..=2000.0, ui.add(crate::units::Num::new(&mut code.height).range(2.0..=2000.0).speed(0.5).max_decimals(1).suffix(" pt")));
                     ui.end_row();
                 }
                 ui.label("Color");
@@ -372,134 +372,6 @@ impl App {
     }
 
     /// Math's cards: the formula's source with its preview, templates and symbols, and its look.
-    pub(crate) fn formula_options(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        let target = self.formula_target();
-        let (mut f, mut ink) = match target {
-            Some(id) => {
-                let c = self.tab().and_then(|t| t.doc.get(id)).and_then(|n| match &n.kind {
-                    Kind::Shape(ShapeData { geom: Geom::Math(f), .. }) => Some((**f).clone()),
-                    _ => None,
-                });
-                (c.unwrap_or_default(), self.shape_ink(id))
-            }
-            None => (self.formula_draft.clone(), self.formula_ink),
-        };
-        f.built = None;
-        if f.family.is_empty() {
-            f.family = crate::mathobj::default_family(&self.fonts);
-        }
-        let (before, ink_before) = (f.clone(), ink);
-        let built = f.outline(&self.fonts);
-        let w = ui.available_width();
-        let edit_id = egui::Id::new("formula-source");
-        let mut insert: Option<(String, usize)> = None;
-        section(ui, &pal, "Fórmula", None, |ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 8.0, if pal.dark { Color32::from_gray(58) } else { Color32::WHITE });
-            let key = format!("{}|{}|{}", f.src, f.size, f.family);
-            preview(ui, &key, r.shrink(4.0), &built.path, built.w, built.h, if pal.dark && ink.r + ink.g + ink.b < 0.3 { Rgba::WHITE } else { ink }, None);
-            ui.add(egui::TextEdit::multiline(&mut f.src).id(edit_id).font(egui::TextStyle::Monospace).desired_rows(3).desired_width(f32::INFINITY).hint_text("x^2 + \\frac{a}{b}"));
-            if let Some(e) = &built.error {
-                ui.add(egui::Label::new(RichText::new(e).size(11.5).color(pal.warn)).wrap());
-            } else {
-                crate::theme::note(ui, "^ y _ para índices; \\frac, \\sqrt, \\sum, \\int y \\begin{pmatrix}… para fracciones, raíces, sumas, integrales y matrices.");
-            }
-        });
-        section(ui, &pal, "Plantillas", None, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                for (label, snippet, caret) in crate::mathlayout::templates() {
-                    if ui.small_button(label).tip(snippet).clicked() {
-                        insert = Some((snippet.to_string(), caret));
-                    }
-                }
-            });
-        });
-        fold_section(ui, &pal, "formula-symbols", "Símbolos", true, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
-                for (shown, src) in SYMBOLS {
-                    if ui.add(egui::Button::new(RichText::new(shown).size(14.0)).min_size(Vec2::new(26.0, 24.0))).tip(src.trim()).clicked() {
-                        insert = Some((src.to_string(), src.chars().count()));
-                    }
-                }
-            });
-        });
-        section(ui, &pal, "Aspecto", None, |ui| {
-            egui::Grid::new("formula-look").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                ui.label("Tamaño");
-                num_field!(ui, &mut f.size, 4.0..=500.0, ui.add(egui::DragValue::new(&mut f.size).range(4.0..=500.0).speed(0.5).max_decimals(1).suffix(" pt")));
-                ui.end_row();
-                ui.label("Letra");
-                let fams: Vec<String> = {
-                    let mut v: Vec<String> = ["STIX Two Text", "Times New Roman", "Cambria", "Georgia", "Palatino", "Baskerville", "New York", crate::text::DEFAULT_FAMILY].iter().filter(|n| self.fonts.has_family(n)).map(|s| s.to_string()).collect();
-                    if !v.contains(&f.family) {
-                        v.push(f.family.clone());
-                    }
-                    v
-                };
-                crate::theme::combo("formula-family").width((w - 90.0).max(100.0)).selected_text(f.family.clone()).show_ui(ui, |ui| {
-                    for fam in &fams {
-                        ui.selectable_value(&mut f.family, fam.clone(), fam);
-                    }
-                });
-                ui.end_row();
-                ui.label("Color");
-                crate::colorui::edit(ui, &mut ink);
-                ui.end_row();
-            });
-        });
-        // A template or a symbol goes where the caret is.
-        if let Some((snippet, caret)) = insert {
-            let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-            let chars: Vec<char> = f.src.chars().collect();
-            let at = state.cursor.char_range().map(|r| r.primary.index.0).unwrap_or(chars.len()).min(chars.len());
-            let mut s: String = chars[..at].iter().collect();
-            s.push_str(&snippet);
-            s.extend(chars[at..].iter());
-            f.src = s;
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + caret))));
-            state.store(ui.ctx(), edit_id);
-            ui.ctx().memory_mut(|m| m.request_focus(edit_id));
-        }
-        ui.add_space(4.0);
-        let mut place = false;
-        let mut curves = false;
-        ui.horizontal(|ui| {
-            if target.is_none() {
-                place = crate::dialogs_ui::primary(ui, &pal, "Insertar en el Lienzo");
-            } else {
-                curves = crate::dialogs_ui::secondary(ui, "Convertir en curvas");
-            }
-        });
-        if f != before || ink != ink_before {
-            match target {
-                Some(id) => {
-                    let c = f.clone();
-                    self.live_edit("Fórmula", |t| {
-                        if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
-                            s.geom = Geom::Math(Box::new(c));
-                            if ink != ink_before {
-                                s.fill = Paint::Solid(ink);
-                            }
-                        }
-                    });
-                }
-                None => {
-                    self.formula_draft = f.clone();
-                    self.formula_ink = ink;
-                }
-            }
-        }
-        if place {
-            self.insert_formula(None);
-        }
-        if let (true, Some(id)) = (curves, target) {
-            self.shape_to_curves(id, "Fórmula");
-        }
-    }
-
     /// Places the next formula centred on `at`, or in the middle of the view.
     pub(crate) fn insert_formula(&mut self, at: Option<(usize, Point)>) {
         let mut f: Formula = self.formula_draft.clone();
@@ -537,7 +409,7 @@ impl App {
         if tool == Tool::Code {
             self.insert_code(Some((page, p)));
         } else {
-            self.insert_formula(Some((page, p)));
+            return self.math_click(page, p, tol);
         }
         true
     }

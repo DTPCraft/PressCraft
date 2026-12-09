@@ -16,6 +16,40 @@ pub fn primary_tip(ui: &mut egui::Ui, pal: &crate::theme::Pal, text: &str, tip: 
     ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(86.0, 24.0))).tip(tip).clicked()
 }
 
+/// The document's three units in one row: General (the Lienzo, positions and sizes), Trazo and
+/// Texto, each a list of every unit.
+pub fn units_row(ui: &mut egui::Ui, pal: &crate::theme::Pal, id: &str, general: &mut Unit, units: &mut crate::model::DocUnits, width: f32) {
+    let gap = 6.0;
+    let w = ((width - gap * 2.0) / 3.0).max(64.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (k, (title, tip)) in [
+            ("General", "El Lienzo, las posiciones y los tamaños de los objetos"),
+            ("Trazo", "Los grosores, guiones y desplazamientos de los trazados"),
+            ("Texto", "El tamaño, el interlineado, las sangrías y los espacios del texto"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(title).size(11.0).color(pal.muted)).tip(tip);
+                let u = match k {
+                    0 => &mut *general,
+                    1 => &mut units.stroke,
+                    _ => &mut units.text,
+                };
+                crate::theme::combo((id, k)).width(w).wrap_mode(egui::TextWrapMode::Truncate).selected_text(u.name()).show_ui(ui, |ui| {
+                    for v in Unit::ALL {
+                        ui.selectable_value(u, v, v.name());
+                    }
+                }).response.tip(format!("{title}: {}", u.name()));
+            });
+        }
+    });
+}
+
 pub fn secondary(ui: &mut egui::Ui, text: &str) -> bool {
     ui.add(egui::Button::new(text).min_size(Vec2::new(86.0, 24.0))).clicked()
 }
@@ -23,7 +57,7 @@ pub fn secondary(ui: &mut egui::Ui, text: &str) -> bool {
 pub fn unit_field(ui: &mut egui::Ui, v: &mut f64, unit: Unit, dpi: f64) -> bool {
     let k = unit.pts(dpi);
     let mut x = *v / k;
-    let r = crate::theme::num_field!(ui, &mut x, 0.01..=100000.0, ui.add(egui::DragValue::new(&mut x).speed(0.5).range(0.01..=100000.0).max_decimals(2).suffix(format!(" {}", unit.short()))));
+    let r = crate::theme::num_field!(ui, &mut x, 0.01..=100000.0, ui.add(crate::units::Num::new(&mut x).speed(0.5).range(0.01..=100000.0).max_decimals(2).suffix(format!(" {}", unit.short()))));
     if r.changed() {
         *v = x * k;
     }
@@ -90,7 +124,7 @@ impl App {
                                     st.dpi = v;
                                 }
                             }
-                            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).suffix(" ppp")));
+                            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(crate::units::Num::new(&mut st.dpi).range(36.0..=1200.0).suffix(" ppp")));
                         });
                         ui.end_row();
                     }
@@ -128,22 +162,20 @@ impl App {
                     }
                 });
             }
-            Dialog::DocSetup { unit, dpi, w, h, facing, bleed, color, profile, scale, anchor, mgmt } => {
+            Dialog::DocSetup { unit, units, dpi, w, h, facing, bleed, color, profile, scale, anchor, mgmt } => {
                 close = escape;
+                // The document's units (General, Trazo, Texto) in a row of their own.
+                ui.label("Unidades");
+                units_row(ui, &pal, "ds-units", unit, units, ui.available_width().min(420.0));
+                ui.add_space(6.0);
                 egui::Grid::new("docsetup").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Ancho");
                     unit_field(ui, w, *unit, *dpi);
                     ui.label("Alto");
                     unit_field(ui, h, *unit, *dpi);
                     ui.end_row();
-                    ui.label("Unidades");
-                    crate::theme::combo("ds-unit").selected_text(unit.name()).show_ui(ui, |ui| {
-                        for u in Unit::ALL {
-                            ui.selectable_value(unit, u, u.name());
-                        }
-                    });
                     ui.label("Resolución");
-                    crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
+                    crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(crate::units::Num::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
                     ui.end_row();
                     ui.label("Sangrado");
                     unit_field(ui, bleed, *unit, *dpi);
@@ -221,10 +253,11 @@ impl App {
                         close = true;
                     }
                     if primary(ui, &pal, "Aplicar") {
-                        let (u, r, ww, hh, f, b, c, pr, sc, (ax, ay)) = (*unit, *dpi, *w, *h, *facing, *bleed, *color, profile.clone(), *scale, *anchor);
+                        let (u, us, r, ww, hh, f, b, c, pr, sc, (ax, ay)) = (*unit, *units, *dpi, *w, *h, *facing, *bleed, *color, profile.clone(), *scale, *anchor);
                         let cm = mgmt.clone();
                         self.edit("Configuración del documento", |t| {
                             t.doc.unit = u;
+                            t.doc.units = us;
                             t.doc.dpi = r;
                             t.doc.facing = f;
                             t.doc.bleed = b;
@@ -245,17 +278,17 @@ impl App {
                 close = escape;
                 egui::Grid::new("imgsize").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Ancho");
-                    if crate::theme::num_field!(ui, w, 1.0..=30000.0, ui.add(egui::DragValue::new(w).range(1.0..=30000.0).suffix(" px"))).changed() && *keep {
+                    if crate::theme::num_field!(ui, w, 1.0..=30000.0, ui.add(crate::units::Num::new(w).range(1.0..=30000.0).suffix(" px"))).changed() && *keep {
                         *h = (*w * *h0 / *w0).round();
                     }
                     ui.end_row();
                     ui.label("Alto");
-                    if crate::theme::num_field!(ui, h, 1.0..=30000.0, ui.add(egui::DragValue::new(h).range(1.0..=30000.0).suffix(" px"))).changed() && *keep {
+                    if crate::theme::num_field!(ui, h, 1.0..=30000.0, ui.add(crate::units::Num::new(h).range(1.0..=30000.0).suffix(" px"))).changed() && *keep {
                         *w = (*h * *w0 / *h0).round();
                     }
                     ui.end_row();
                     ui.label("Resolución");
-                    crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
+                    crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(crate::units::Num::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
                     ui.end_row();
                     ui.label("");
                     ui.vertical(|ui| {
@@ -330,12 +363,12 @@ impl App {
                     unit_field(ui, &mut m[3], unit, rdpi);
                     ui.end_row();
                     ui.label("Columnas");
-                    crate::theme::num_field!(ui, columns, 1..=12, ui.add(egui::DragValue::new(columns).range(1..=12)));
+                    crate::theme::num_field!(ui, columns, 1..=12, ui.add(crate::units::Num::new(columns).range(1..=12)));
                     ui.label("Medianil");
                     unit_field(ui, gutter, unit, rdpi);
                     ui.end_row();
                 });
-                ui.checkbox(all, "Todos los Lienzos y maestras");
+                ui.checkbox(all, "Todos los Lienzos y maestros");
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary(ui, "Cancelar") {
@@ -366,13 +399,13 @@ impl App {
                 close = escape;
                 egui::Grid::new("guides").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Filas");
-                    crate::theme::num_field!(ui, rows, 1..=50, ui.add(egui::DragValue::new(rows).range(1..=50)));
+                    crate::theme::num_field!(ui, rows, 1..=50, ui.add(crate::units::Num::new(rows).range(1..=50)));
                     ui.end_row();
                     ui.label("Columnas");
-                    crate::theme::num_field!(ui, cols, 1..=50, ui.add(egui::DragValue::new(cols).range(1..=50)));
+                    crate::theme::num_field!(ui, cols, 1..=50, ui.add(crate::units::Num::new(cols).range(1..=50)));
                     ui.end_row();
                     ui.label("Medianil");
-                    crate::theme::num_field!(ui, gutter, 0.0..=500.0, ui.add(egui::DragValue::new(gutter).range(0.0..=500.0).suffix(" pt")));
+                    crate::theme::num_field!(ui, gutter, 0.0..=500.0, ui.add(crate::units::Num::new(gutter).range(0.0..=500.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Ajustar a");
                     ui.horizontal(|ui| {

@@ -68,7 +68,7 @@ pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     });
     section(ui, pal, "Copias", None, |ui| {
         ui.horizontal(|ui| {
-            crate::theme::num_field!(ui, &mut st.copies, 1..=999, ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)));
+            crate::theme::num_field!(ui, &mut st.copies, 1..=999, ui.add(crate::units::Num::new(&mut st.copies).range(1..=999)));
             ui.checkbox(&mut st.collate, "Intercalar");
         });
     });
@@ -130,72 +130,54 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             });
         });
         ui.add_space(2.0);
-        // One row per ink: plate, colour, name, lineature, angle, dot.
+        // One row per ink (the four process inks, then the spot inks the document uses), in this
+        // order: its plate, the ink, its lineature, the angle of its screen and its dot. The
+        // columns share the width left, so the rows never run past the card.
         let spots_shown = st.color == 3;
         let rows = 4 + if spots_shown { st.spots.len() } else { 0 };
-        if ui.available_width() < 430.0 {
-            for i in 0..rows {
-                let (name, rgb) = if i < 4 { (INKS[i].0.to_string(), INKS[i].1) } else { (st.spots[i - 4].name.clone(), st.spots[i - 4].rgb()) };
-                egui::Frame::NONE.fill(pal.field).corner_radius(6.0).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        {
-                            let print = if i < 4 { &mut st.plates[i] } else { &mut st.spots[i - 4].print };
-                            ui.add_enabled(separated, egui::Checkbox::without_text(print)).tip("Imprimir su plancha");
-                        }
-                        swatch(ui, rgb);
-                        let dot_w = 92.0;
-                        let name_w = (ui.available_width() - dot_w - 8.0).max(30.0);
-                        ui.allocate_ui_with_layout(Vec2::new(name_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).tip(&name);
-                        });
-                        let dot = if i < 4 { &mut st.dots[i] } else { &mut st.spots[i - 4].dot };
-                        crate::theme::combo(("print-dot", i)).width(dot_w - 6.0).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
-                            for (k, d) in DOTS.iter().enumerate() {
-                                ui.selectable_value(dot, k as u8, *d);
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        let (lpi, angle) = if i < 4 { (&mut st.lpis[i], &mut st.angles[i]) } else {
-                            let s = &mut st.spots[i - 4];
-                            (&mut s.lpi, &mut s.angle)
-                        };
-                        crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp"))).tip("Lineatura de esta tinta (desde 1 lpp)");
-                        crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).tip("Ángulo de su trama");
-                    });
+        let gap = 5.0;
+        let (chk_w, lpi_w, ang_w, dot_w) = (18.0, 56.0, 56.0, 84.0);
+        let name_w = (ui.available_width() - chk_w - lpi_w - ang_w - dot_w - gap * 4.0).max(36.0);
+        let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.allocate_ui_with_layout(Vec2::new(w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(w);
+                ui.set_max_width(w);
+                add(ui);
+            });
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (w, title) in [(chk_w, ""), (name_w, "Tinta"), (lpi_w, "Lineatura"), (ang_w, "Ángulo"), (dot_w, "Trama")] {
+                cell(ui, w, &mut |ui| {
+                    ui.label(RichText::new(title).size(11.0).color(pal.muted));
                 });
-                ui.add_space(3.0);
             }
-        } else {
-        egui::Grid::new("print-inks").num_columns(6).spacing([6.0, 5.0]).show(ui, |ui| {
-            for i in 0..rows {
-                let (name, rgb) = if i < 4 { (INKS[i].0.to_string(), INKS[i].1) } else { (st.spots[i - 4].name.clone(), st.spots[i - 4].rgb()) };
-                {
+        });
+        for i in 0..rows {
+            let (name, rgb) = if i < 4 { (INKS[i].0.to_string(), INKS[i].1) } else { (st.spots[i - 4].name.clone(), st.spots[i - 4].rgb()) };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                cell(ui, chk_w, &mut |ui| {
                     let print = if i < 4 { &mut st.plates[i] } else { &mut st.spots[i - 4].print };
                     ui.add_enabled(separated, egui::Checkbox::without_text(print)).tip("Imprimir su plancha");
-                }
-                ui.horizontal(|ui| {
+                });
+                cell(ui, name_w, &mut |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     swatch(ui, rgb);
-                    ui.allocate_ui_with_layout(Vec2::new(96.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_min_width(96.0);
-                        ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).tip(&name);
-                    });
+                    ui.add(egui::Label::new(RichText::new(&name).size(12.0)).truncate()).tip(&name);
                 });
                 let (lpi, angle, dot) = if i < 4 { (&mut st.lpis[i], &mut st.angles[i], &mut st.dots[i]) } else {
                     let s = &mut st.spots[i - 4];
                     (&mut s.lpi, &mut s.angle, &mut s.dot)
                 };
-                crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add(egui::DragValue::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0).suffix(" lpp"))).tip("Lineatura de esta tinta (desde 1 lpp)");
-                crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add(egui::DragValue::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).tip("Ángulo de su trama");
-                crate::theme::combo(("print-dot", i)).width(84.0).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
+                crate::theme::num_field!(ui, lpi, 1.0..=300.0, ui.add_sized([lpi_w, 20.0], crate::units::Num::new(lpi).range(1.0..=300.0).speed(0.5).max_decimals(0))).tip("Lineatura de esta tinta, en líneas por pulgada (de 1 a 300 lpp)");
+                crate::theme::num_field!(ui, angle, 0.0..=180.0, ui.add_sized([ang_w, 20.0], crate::units::Num::new(angle).range(0.0..=180.0).speed(0.5).max_decimals(1).suffix("°"))).tip("Ángulo de su trama");
+                crate::theme::combo(("print-dot", i)).width(dot_w).selected_text(DOTS[(*dot as usize) % DOTS.len()]).show_ui(ui, |ui| {
                     for (k, d) in DOTS.iter().enumerate() {
                         ui.selectable_value(dot, k as u8, *d);
                     }
-                });
-                ui.end_row();
-            }
-        });
+                }).response.tip("Forma del punto de su trama");
+            });
         }
         if st.color != 3 && !st.spots.is_empty() {
             note(ui, pal, &format!("El documento tiene {} tinta(s) plana(s): elige «Tintas planas» para darles su plancha y su trama.", st.spots.len()));
@@ -229,7 +211,7 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         });
         ui.horizontal(|ui| {
             ui.label("Escala");
-            ui.add_enabled(st.position != 1, egui::DragValue::new(&mut st.scale).range(5.0..=800.0).suffix(" %"));
+            ui.add_enabled(st.position != 1, crate::units::Num::new(&mut st.scale).range(5.0..=800.0).suffix(" %"));
         });
     });
     section(ui, pal, "Imposición", None, |ui| {
@@ -242,9 +224,9 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             if matches!(st.imposition, 4 | 5) {
                 ui.label("Columnas × filas");
                 ui.horizontal(|ui| {
-                    crate::theme::num_field!(ui, &mut st.cols, 1..=12, ui.add(egui::DragValue::new(&mut st.cols).range(1..=12)));
+                    crate::theme::num_field!(ui, &mut st.cols, 1..=12, ui.add(crate::units::Num::new(&mut st.cols).range(1..=12)));
                     ui.label("×");
-                    crate::theme::num_field!(ui, &mut st.rows, 1..=12, ui.add(egui::DragValue::new(&mut st.rows).range(1..=12)));
+                    crate::theme::num_field!(ui, &mut st.rows, 1..=12, ui.add(crate::units::Num::new(&mut st.rows).range(1..=12)));
                 });
                 ui.end_row();
             }
@@ -256,9 +238,9 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             if (1..=5).contains(&st.imposition) {
                 ui.label("Calles");
                 ui.horizontal(|ui| {
-                    crate::theme::num_field!(ui, &mut st.gap_x, 0.0..=50.0, ui.add(egui::DragValue::new(&mut st.gap_x).range(0.0..=50.0).speed(0.1).suffix(" mm")));
+                    crate::theme::num_field!(ui, &mut st.gap_x, 0.0..=50.0, ui.add(crate::units::Num::new(&mut st.gap_x).range(0.0..=50.0).speed(0.1).suffix(" mm")));
                     ui.label("↔");
-                    crate::theme::num_field!(ui, &mut st.gap_y, 0.0..=50.0, ui.add(egui::DragValue::new(&mut st.gap_y).range(0.0..=50.0).speed(0.1).suffix(" mm")));
+                    crate::theme::num_field!(ui, &mut st.gap_y, 0.0..=50.0, ui.add(crate::units::Num::new(&mut st.gap_y).range(0.0..=50.0).speed(0.1).suffix(" mm")));
                     ui.label("↕");
                 });
                 ui.end_row();
@@ -266,12 +248,12 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             if st.imposition == 3 {
                 ui.label("Hojas por firma");
                 ui.horizontal(|ui| {
-                    crate::theme::num_field!(ui, &mut st.signature, 0..=32, ui.add(egui::DragValue::new(&mut st.signature).range(0..=32)));
+                    crate::theme::num_field!(ui, &mut st.signature, 0..=32, ui.add(crate::units::Num::new(&mut st.signature).range(0..=32)));
                     ui.label(RichText::new(if st.signature == 0 { "(todas en una)" } else { "" }).size(11.0).color(pal.muted));
                 });
                 ui.end_row();
                 ui.label("Deslizamiento");
-                crate::theme::num_field!(ui, &mut st.creep, 0.0..=3.0, ui.add(egui::DragValue::new(&mut st.creep).range(0.0..=3.0).speed(0.01).max_decimals(2).suffix(" mm por hoja")));
+                crate::theme::num_field!(ui, &mut st.creep, 0.0..=3.0, ui.add(crate::units::Num::new(&mut st.creep).range(0.0..=3.0).speed(0.01).max_decimals(2).suffix(" mm por hoja")));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut st.fold_marks, "Marcas de plegado");
@@ -291,14 +273,14 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Mosaico", Some(&mut st.tile), |ui| {
         ui.horizontal(|ui| {
             ui.label("Superposición");
-            crate::theme::num_field!(ui, &mut st.overlap, 0.0..=100.0, ui.add(egui::DragValue::new(&mut st.overlap).range(0.0..=100.0).suffix(" mm")));
+            crate::theme::num_field!(ui, &mut st.overlap, 0.0..=100.0, ui.add(crate::units::Num::new(&mut st.overlap).range(0.0..=100.0).suffix(" mm")));
         });
         ui.checkbox(&mut st.tile_marks, "Marcas de mosaico");
     });
     section(ui, pal, "Sangrado", None, |ui| {
         ui.horizontal(|ui| {
             ui.label("Límite de sangrado");
-            crate::theme::num_field!(ui, &mut st.bleed, 0.0..=30.0, ui.add(egui::DragValue::new(&mut st.bleed).range(0.0..=30.0).speed(0.1).suffix(" mm")));
+            crate::theme::num_field!(ui, &mut st.bleed, 0.0..=30.0, ui.add(crate::units::Num::new(&mut st.bleed).range(0.0..=30.0).speed(0.1).suffix(" mm")));
         });
     });
 }
@@ -311,13 +293,13 @@ pub(crate) fn marks(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Marcas de corte", Some(&mut st.crop_marks), |ui| {
         grid(ui, "print-crop", |ui| {
             ui.label("Longitud");
-            crate::theme::num_field!(ui, &mut st.crop_len, 1.0..=20.0, ui.add(egui::DragValue::new(&mut st.crop_len).range(1.0..=20.0).speed(0.1).suffix(" mm")));
+            crate::theme::num_field!(ui, &mut st.crop_len, 1.0..=20.0, ui.add(crate::units::Num::new(&mut st.crop_len).range(1.0..=20.0).speed(0.1).suffix(" mm")));
             ui.end_row();
             ui.label("Separación del corte");
-            crate::theme::num_field!(ui, &mut st.crop_off, 0.0..=20.0, ui.add(egui::DragValue::new(&mut st.crop_off).range(0.0..=20.0).speed(0.1).suffix(" mm")));
+            crate::theme::num_field!(ui, &mut st.crop_off, 0.0..=20.0, ui.add(crate::units::Num::new(&mut st.crop_off).range(0.0..=20.0).speed(0.1).suffix(" mm")));
             ui.end_row();
             ui.label("Grosor");
-            crate::theme::num_field!(ui, &mut st.crop_w, 0.05..=2.0, ui.add(egui::DragValue::new(&mut st.crop_w).range(0.05..=2.0).speed(0.01).max_decimals(2).suffix(" pt")));
+            crate::theme::num_field!(ui, &mut st.crop_w, 0.05..=2.0, ui.add(crate::units::Num::new(&mut st.crop_w).range(0.05..=2.0).speed(0.01).max_decimals(2).suffix(" pt")));
             ui.end_row();
         });
     });

@@ -529,7 +529,7 @@ impl App {
             let w = ui.available_width();
             ui.horizontal(|ui| {
                 ui.label("Grosor");
-                num_field!(ui, &mut self.eraser_size, 0.5..=500.0, ui.add(egui::DragValue::new(&mut self.eraser_size).range(0.5..=500.0).speed(0.2).max_decimals(1).suffix(" pt")));
+                num_field!(ui, &mut self.eraser_size, 0.5..=500.0, ui.add(crate::units::Num::new(&mut self.eraser_size).range(0.5..=500.0).speed(0.2).max_decimals(1).suffix(" pt")));
             });
             ui.label(RichText::new("Punta").size(11.5).color(pal.muted));
             segmented(ui, &pal, &mut self.eraser_square, &[(false, "Redonda"), (true, "Cuadrada")], w);

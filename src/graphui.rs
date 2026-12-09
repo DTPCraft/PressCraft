@@ -1830,7 +1830,7 @@ impl App {
                         ui.horizontal(|ui| {
                             let mut sz = v.font_size.unwrap_or(d.size);
                             ui.label(RichText::new("Tamaño").size(12.0));
-                            if crate::theme::num_field!(ui, &mut sz, 2.0..=400.0, ui.add(egui::DragValue::new(&mut sz).range(2.0..=400.0).speed(0.2).max_decimals(1).suffix(" pt"))).changed() {
+                            if crate::theme::num_field!(ui, &mut sz, 2.0..=400.0, ui.add(crate::units::Num::new(&mut sz).range(2.0..=400.0).speed(0.2).max_decimals(1).suffix(" pt"))).changed() {
                                 v.font_size = Some(sz);
                                 changed = true;
                             }
@@ -1876,7 +1876,7 @@ impl App {
                                 st.paint = Paint::Solid(c);
                             }
                             ui.label(RichText::new("Grosor").size(12.0));
-                            crate::theme::num_field!(ui, &mut st.width, 0.0..=40.0, ui.add(egui::DragValue::new(&mut st.width).range(0.0..=40.0).speed(0.05).max_decimals(2).suffix(" pt")));
+                            crate::theme::num_field!(ui, &mut st.width, 0.0..=40.0, ui.add(crate::units::Num::new(&mut st.width).range(0.0..=40.0).speed(0.05).max_decimals(2).suffix(" pt")));
                         });
                         let dashes = builtin_dashes();
                         ui.horizontal(|ui| {
@@ -1925,12 +1925,12 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ch |= ui.checkbox(&mut auto, "Tras la anterior").tip("Empieza cuando acaba la tarea de antes o la que lleva a ella").changed();
                                     if !auto {
-                                        ch |= crate::theme::num_field!(ui, &mut start, 1.0..=3650.0, ui.add(egui::DragValue::new(&mut start).range(1.0..=3650.0).speed(0.2).max_decimals(0).prefix("día "))).changed();
+                                        ch |= crate::theme::num_field!(ui, &mut start, 1.0..=3650.0, ui.add(crate::units::Num::new(&mut start).range(1.0..=3650.0).speed(0.2).max_decimals(0).prefix("día "))).changed();
                                     }
                                 });
                                 ui.end_row();
                                 ui.label(RichText::new("Dura").size(12.0));
-                                ch |= crate::theme::num_field!(ui, &mut days, 0.0..=3650.0, ui.add(egui::DragValue::new(&mut days).range(0.0..=3650.0).speed(0.2).max_decimals(1).suffix(" días"))).tip("0 días: un hito (un rombo)").changed();
+                                ch |= crate::theme::num_field!(ui, &mut days, 0.0..=3650.0, ui.add(crate::units::Num::new(&mut days).range(0.0..=3650.0).speed(0.2).max_decimals(1).suffix(" días"))).tip("0 días: un hito (un rombo)").changed();
                                 ui.end_row();
                             });
                             ch |= pslider(ui, "Hecho", &mut done, 0.0..=100.0, " %", 0, false).changed();
@@ -1954,12 +1954,12 @@ impl App {
                         let mut ch = false;
                         egui::Grid::new("graph-node-geom-grid").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
                             ui.label(RichText::new("An").size(12.0));
-                            ch |= crate::theme::num_field!(ui, &mut wv, 6.0..=4000.0, ui.add(egui::DragValue::new(&mut wv).range(6.0..=4000.0).speed(0.5).max_decimals(1).suffix(" pt"))).changed();
+                            ch |= crate::theme::num_field!(ui, &mut wv, 6.0..=4000.0, ui.add(crate::units::Num::new(&mut wv).range(6.0..=4000.0).speed(0.5).max_decimals(1).suffix(" pt"))).changed();
                             ui.label(RichText::new("Al").size(12.0));
-                            ch |= crate::theme::num_field!(ui, &mut hv, 6.0..=4000.0, ui.add(egui::DragValue::new(&mut hv).range(6.0..=4000.0).speed(0.5).max_decimals(1).suffix(" pt"))).changed();
+                            ch |= crate::theme::num_field!(ui, &mut hv, 6.0..=4000.0, ui.add(crate::units::Num::new(&mut hv).range(6.0..=4000.0).speed(0.5).max_decimals(1).suffix(" pt"))).changed();
                             ui.end_row();
                             ui.label(RichText::new("Giro").size(12.0));
-                            ch |= crate::theme::num_field!(ui, &mut rot, -180.0..=180.0, ui.add(egui::DragValue::new(&mut rot).range(-180.0..=180.0).speed(0.5).suffix("°"))).changed();
+                            ch |= crate::theme::num_field!(ui, &mut rot, -180.0..=180.0, ui.add(crate::units::Num::new(&mut rot).range(-180.0..=180.0).speed(0.5).suffix("°"))).changed();
                             ui.end_row();
                         });
                         if ch {

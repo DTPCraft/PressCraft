@@ -359,7 +359,7 @@ pub(crate) fn corner_picker(ui: &mut egui::Ui, pal: &crate::theme::Pal, current:
         let w = ((ui.available_width() - 5.0 * 4.0) / 6.0).clamp(28.0, 40.0);
         for k in CornerKind::ALL {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
-            let on = current == Some(k);
+            let on = current.is_some_and(|c| c.same(k));
             let fill = if on {
                 pal.sel
             } else if resp.hovered() {
@@ -706,7 +706,7 @@ impl App {
                     ui.label("Color");
                     color_button(ui, c);
                     let mut a = c.a * 100.0;
-                    if crate::theme::num_field!(ui, &mut a, 0.0..=100.0, ui.add(egui::DragValue::new(&mut a).range(0.0..=100.0).suffix(" %"))).changed() {
+                    if crate::theme::num_field!(ui, &mut a, 0.0..=100.0, ui.add(crate::units::Num::new(&mut a).range(0.0..=100.0).suffix(" %"))).changed() {
                         c.a = a / 100.0;
                     }
                 });
@@ -716,7 +716,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (mut c, mut r) = (m.cols, m.rows);
                     ui.label("Nodos");
-                    let ch = crate::theme::num_field!(ui, &mut c, 2..=max, ui.add(egui::DragValue::new(&mut c).range(2..=max).prefix("↔ "))).changed() | crate::theme::num_field!(ui, &mut r, 2..=max, ui.add(egui::DragValue::new(&mut r).range(2..=max).prefix("↕ "))).changed();
+                    let ch = crate::theme::num_field!(ui, &mut c, 2..=max, ui.add(crate::units::Num::new(&mut c).range(2..=max).prefix("↔ "))).changed() | crate::theme::num_field!(ui, &mut r, 2..=max, ui.add(crate::units::Num::new(&mut r).range(2..=max).prefix("↕ "))).changed();
                     if ch {
                         *m = m.resized(c, r);
                     }
@@ -784,10 +784,10 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Tamaño");
-                    crate::theme::num_field!(ui, &mut pf.scale, 1.0..=1000.0, ui.add(egui::DragValue::new(&mut pf.scale).range(1.0..=1000.0).suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut pf.scale, 1.0..=1000.0, ui.add(crate::units::Num::new(&mut pf.scale).range(1.0..=1000.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Ángulo");
-                    crate::theme::num_field!(ui, &mut pf.angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°")));
+                    crate::theme::num_field!(ui, &mut pf.angle, -360.0..=360.0, ui.add(crate::units::Num::new(&mut pf.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                 });
             }
@@ -807,10 +807,10 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Grano");
-                    crate::theme::num_field!(ui, &mut tf.scale, 2.0..=2000.0, ui.add(egui::DragValue::new(&mut tf.scale).range(2.0..=2000.0).suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut tf.scale, 2.0..=2000.0, ui.add(crate::units::Num::new(&mut tf.scale).range(2.0..=2000.0).suffix(" pt")));
                     ui.end_row();
                     ui.label("Variante");
-                    crate::theme::num_field!(ui, &mut tf.seed, 0..=9999, ui.add(egui::DragValue::new(&mut tf.seed).range(0..=9999)));
+                    crate::theme::num_field!(ui, &mut tf.seed, 0..=9999, ui.add(crate::units::Num::new(&mut tf.seed).range(0..=9999)));
                     ui.end_row();
                 });
             }
@@ -830,13 +830,13 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Tamaño");
-                    crate::theme::num_field!(ui, &mut d.size, 0.1..=500.0, ui.add(egui::DragValue::new(&mut d.size).range(0.1..=500.0).speed(0.1).suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut d.size, 0.1..=500.0, ui.add(crate::units::Num::new(&mut d.size).range(0.1..=500.0).speed(0.1).suffix(" pt")));
                     ui.end_row();
                     ui.label("Separación");
-                    crate::theme::num_field!(ui, &mut d.spacing, 0.5..=500.0, ui.add(egui::DragValue::new(&mut d.spacing).range(0.5..=500.0).speed(0.1).suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut d.spacing, 0.5..=500.0, ui.add(crate::units::Num::new(&mut d.spacing).range(0.5..=500.0).speed(0.1).suffix(" pt")));
                     ui.end_row();
                     ui.label("Ángulo");
-                    crate::theme::num_field!(ui, &mut d.angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut d.angle).range(-360.0..=360.0).suffix("°")));
+                    crate::theme::num_field!(ui, &mut d.angle, -360.0..=360.0, ui.add(crate::units::Num::new(&mut d.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                 });
                 ui.checkbox(&mut d.stagger, "Filas alternas (al tresbolillo)");
@@ -847,7 +847,7 @@ impl App {
                 if d.fade > 0.0 {
                     ui.horizontal(|ui| {
                         ui.label("Dirección");
-                        crate::theme::num_field!(ui, &mut d.fade_angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut d.fade_angle).range(-360.0..=360.0).suffix("°")));
+                        crate::theme::num_field!(ui, &mut d.fade_angle, -360.0..=360.0, ui.add(crate::units::Num::new(&mut d.fade_angle).range(-360.0..=360.0).suffix("°")));
                     });
                 }
             }
@@ -861,16 +861,16 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Escala");
-                    crate::theme::num_field!(ui, &mut pf.scale, 2.0..=5000.0, ui.add(egui::DragValue::new(&mut pf.scale).range(2.0..=5000.0).speed(0.5).suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut pf.scale, 2.0..=5000.0, ui.add(crate::units::Num::new(&mut pf.scale).range(2.0..=5000.0).speed(0.5).suffix(" pt")));
                     ui.end_row();
                     ui.label("Detalle");
-                    crate::theme::num_field!(ui, &mut pf.detail, 1..=8, ui.add(egui::DragValue::new(&mut pf.detail).range(1..=8)));
+                    crate::theme::num_field!(ui, &mut pf.detail, 1..=8, ui.add(crate::units::Num::new(&mut pf.detail).range(1..=8)));
                     ui.end_row();
                     ui.label("Ángulo");
-                    crate::theme::num_field!(ui, &mut pf.angle, -360.0..=360.0, ui.add(egui::DragValue::new(&mut pf.angle).range(-360.0..=360.0).suffix("°")));
+                    crate::theme::num_field!(ui, &mut pf.angle, -360.0..=360.0, ui.add(crate::units::Num::new(&mut pf.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                     ui.label("Variante");
-                    crate::theme::num_field!(ui, &mut pf.seed, 0..=99999, ui.add(egui::DragValue::new(&mut pf.seed).range(0..=99999)));
+                    crate::theme::num_field!(ui, &mut pf.seed, 0..=99999, ui.add(crate::units::Num::new(&mut pf.seed).range(0..=99999)));
                     ui.end_row();
                 });
                 let mut c = pf.contrast * 100.0;
@@ -962,6 +962,12 @@ impl App {
     /// Outline: colour, width, style, corners, ends, position, arrowheads, calligraphy and
     /// variable width.
     pub(crate) fn panel_outline(&mut self, ui: &mut egui::Ui) {
+        // Stroke lengths show in the document's stroke unit.
+        let unit = self.tab().map(|t| t.doc.units.stroke).unwrap_or(crate::model::Unit::Pt);
+        crate::units::scope(unit, || self.panel_outline_body(ui))
+    }
+
+    fn panel_outline_body(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let (ids, st0) = self.current_stroke();
         let mut st = st0.clone();
@@ -988,7 +994,7 @@ impl App {
             });
             ui.end_row();
             ui.label("Grosor");
-            crate::theme::num_field!(ui, &mut st.width, 0.0..=500.0, ui.add(egui::DragValue::new(&mut st.width).range(0.0..=500.0).speed(0.1).max_decimals(2).suffix(" pt")));
+            crate::theme::num_field!(ui, &mut st.width, 0.0..=500.0, ui.add(crate::units::Num::new(&mut st.width).range(0.0..=500.0).speed(0.1).max_decimals(2).suffix(" pt")));
             ui.end_row();
             ui.label("Estilo");
             // Each style with a picture of it; the document's own ones can be taken away.
@@ -1041,7 +1047,7 @@ impl App {
             if rough {
                 ui.label("Rugosidad");
                 let mut r = st.rough * 100.0;
-                if crate::theme::num_field!(ui, &mut r, 1.0..=100.0, ui.add(egui::DragValue::new(&mut r).range(1.0..=100.0).speed(1.0).max_decimals(0).suffix(" %"))).changed() {
+                if crate::theme::num_field!(ui, &mut r, 1.0..=100.0, ui.add(crate::units::Num::new(&mut r).range(1.0..=100.0).speed(1.0).max_decimals(0).suffix(" %"))).changed() {
                     st.rough = r / 100.0;
                 }
                 ui.end_row();
@@ -1050,7 +1056,7 @@ impl App {
             if st.pattern != LinePattern::None {
                 ui.label("Altura");
                 let mut hp = if st.pattern_height > 0.0 { st.pattern_height * 100.0 } else { 100.0 };
-                if crate::theme::num_field!(ui, &mut hp, 10.0..=500.0, ui.add(egui::DragValue::new(&mut hp).range(10.0..=500.0).speed(1.0).max_decimals(0).suffix(" %"))).tip("Lo alto que suben y bajan las ondas, el zigzag, la sierra, los diamantes o las barras").changed() {
+                if crate::theme::num_field!(ui, &mut hp, 10.0..=500.0, ui.add(crate::units::Num::new(&mut hp).range(10.0..=500.0).speed(1.0).max_decimals(0).suffix(" %"))).tip("Lo alto que suben y bajan las ondas, el zigzag, la sierra, los diamantes o las barras").changed() {
                     st.pattern_height = (hp / 100.0).clamp(0.1, 5.0);
                 }
                 ui.end_row();
@@ -1059,7 +1065,7 @@ impl App {
             if st.dash.len() >= 2 || st.pattern != LinePattern::None {
                 ui.label("Espaciado");
                 let mut pc = st.spacing * 100.0;
-                if crate::theme::num_field!(ui, &mut pc, 10.0..=1000.0, ui.add(egui::DragValue::new(&mut pc).range(10.0..=1000.0).speed(1.0).max_decimals(0).suffix(" %"))).tip("La distancia entre puntos, guiones, ondas, diamantes o barras").changed() {
+                if crate::theme::num_field!(ui, &mut pc, 10.0..=1000.0, ui.add(crate::units::Num::new(&mut pc).range(10.0..=1000.0).speed(1.0).max_decimals(0).suffix(" %"))).tip("La distancia entre puntos, guiones, ondas, diamantes o barras").changed() {
                     st.spacing = (pc / 100.0).clamp(0.1, 10.0);
                 }
                 ui.end_row();
@@ -1105,7 +1111,7 @@ impl App {
             if !st.lines.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Línea 1 · separación").size(12.0));
-                    crate::theme::num_field!(ui, &mut st.line_gap, 0.0..=200.0, ui.add(egui::DragValue::new(&mut st.line_gap).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut st.line_gap, 0.0..=200.0, ui.add(crate::units::Num::new(&mut st.line_gap).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
                 });
             }
             let mut remove: Option<usize> = None;
@@ -1118,7 +1124,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("Línea {}", i + 2)).font(crate::theme::semibold(11.5)));
                         color_button(ui, &mut l.color);
-                        crate::theme::num_field!(ui, &mut l.width, 0.0..=200.0, ui.add(egui::DragValue::new(&mut l.width).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
+                        crate::theme::num_field!(ui, &mut l.width, 0.0..=200.0, ui.add(crate::units::Num::new(&mut l.width).range(0.0..=200.0).speed(0.1).max_decimals(2).suffix(" pt")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("×").tip("Quitar esta línea").clicked() {
                                 remove = Some(i);
@@ -1144,7 +1150,7 @@ impl App {
                             }
                         });
                         if i + 1 < n {
-                            crate::theme::num_field!(ui, &mut l.gap, 0.0..=200.0, ui.add(egui::DragValue::new(&mut l.gap).range(0.0..=200.0).speed(0.1).max_decimals(2).prefix("sep. ").suffix(" pt")));
+                            crate::theme::num_field!(ui, &mut l.gap, 0.0..=200.0, ui.add(crate::units::Num::new(&mut l.gap).range(0.0..=200.0).speed(0.1).max_decimals(2).prefix("sep. ").suffix(" pt")));
                         }
                     });
                     // Its own dashes, edited apart from the other lines'.
@@ -1294,12 +1300,12 @@ impl App {
                 ui.horizontal(|ui| {
                     crate::icons::paint(ui, "rotate-cw", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
                     ui.add_space(20.0);
-                    crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut nb.angle).range(-180.0..=180.0).suffix("°"))).tip("Ángulo de la plumilla (en el Lienzo, el tirador redondo la gira; ⇧ de 15° en 15°)");
+                    crate::theme::num_field!(ui, &mut nb.angle, -180.0..=180.0, ui.add(crate::units::Num::new(&mut nb.angle).range(-180.0..=180.0).suffix("°"))).tip("Ángulo de la plumilla (en el Lienzo, el tirador redondo la gira; ⇧ de 15° en 15°)");
                     ui.add_space(6.0);
                     crate::icons::paint(ui, "pen-line", egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), pal.muted);
                     ui.add_space(20.0);
                     let mut t = nb.thin * 100.0;
-                    if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(2.0..=100.0).suffix(" %"))).tip("Estiramiento: lo delgada que es la plumilla (en el Lienzo, el tirador cuadrado)").changed() {
+                    if crate::theme::num_field!(ui, &mut t, 2.0..=100.0, ui.add(crate::units::Num::new(&mut t).range(2.0..=100.0).suffix(" %"))).tip("Estiramiento: lo delgada que es la plumilla (en el Lienzo, el tirador cuadrado)").changed() {
                         nb.thin = t / 100.0;
                     }
                 });
@@ -1315,11 +1321,11 @@ impl App {
                         let mut t = pts[i].t * 100.0;
                         let mut w = pts[i].w * 100.0;
                         ui.label("Punto");
-                        if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(crate::units::Num::new(&mut t).range(0.0..=100.0).speed(0.2).max_decimals(1).prefix("en ").suffix(" %"))).changed() {
                             pts[i].t = t / 100.0;
                             edited = true;
                         }
-                        if crate::theme::num_field!(ui, &mut w, 0.0..=crate::widths::MAX_W * 100.0, ui.add(egui::DragValue::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut w, 0.0..=crate::widths::MAX_W * 100.0, ui.add(crate::units::Num::new(&mut w).range(0.0..=crate::widths::MAX_W * 100.0).speed(0.5).max_decimals(0).prefix("grosor ").suffix(" %"))).changed() {
                             pts[i].w = w / 100.0;
                             edited = true;
                         }
@@ -1455,7 +1461,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Opacidad");
                     let mut o = n.opacity * 100.0;
-                    if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
+                    if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(crate::units::Num::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                         n.opacity = o / 100.0;
                     }
                 });
@@ -1477,7 +1483,7 @@ impl App {
                         for (l, val) in [("Desde", &mut f.from), ("Hasta", &mut f.to)] {
                             ui.label(l);
                             let mut t = *val * 100.0;
-                            if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(egui::DragValue::new(&mut t).range(0.0..=100.0).suffix(" %"))).changed() {
+                            if crate::theme::num_field!(ui, &mut t, 0.0..=100.0, ui.add(crate::units::Num::new(&mut t).range(0.0..=100.0).suffix(" %"))).changed() {
                                 *val = t / 100.0;
                             }
                         }
@@ -1490,14 +1496,14 @@ impl App {
                     let s = &mut n.effects.drop_shadow;
                     ui.checkbox(&mut s.on, "");
                     color_button(ui, &mut s.color);
-                    crate::theme::num_field!(ui, &mut s.blur, 0.0..=200.0, ui.add(egui::DragValue::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut s.blur, 0.0..=200.0, ui.add(crate::units::Num::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt")));
                 });
                 ui.horizontal(|ui| {
                     let s = &mut n.effects.drop_shadow;
-                    crate::theme::num_field!(ui, &mut s.dx, -500.0..=500.0, ui.add(egui::DragValue::new(&mut s.dx).range(-500.0..=500.0).prefix("X ").suffix(" pt")));
-                    crate::theme::num_field!(ui, &mut s.dy, -500.0..=500.0, ui.add(egui::DragValue::new(&mut s.dy).range(-500.0..=500.0).prefix("Y ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut s.dx, -500.0..=500.0, ui.add(crate::units::Num::new(&mut s.dx).range(-500.0..=500.0).prefix("X ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut s.dy, -500.0..=500.0, ui.add(crate::units::Num::new(&mut s.dy).range(-500.0..=500.0).prefix("Y ").suffix(" pt")));
                     let mut o = s.opacity * 100.0;
-                    if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
+                    if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(crate::units::Num::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                         s.opacity = o / 100.0;
                     }
                 });
@@ -1556,6 +1562,21 @@ impl App {
                     }
                     *ck = if nk.iter().all(|x| *x == CornerKind::Rounded) { None } else { Some(nk) };
                 }
+                // An ornamental corner's shape (also dragged with its round handle on the Lienzo).
+                let now = ck.unwrap_or([CornerKind::Rounded; 4]);
+                let which: Vec<usize> = if each && !chosen_k.is_empty() { chosen_k.clone() } else { (0..4).collect() };
+                if let Some((k, v)) = which.first().map(|i| now[*i]).and_then(|k| k.shape().map(|v| (k, v))) {
+                    let mut f = v as f32;
+                    if crate::theme::pslider(ui, "Forma", &mut f, 0.0..=100.0, " %", 0, false).tip("Cuánto sale o entra el adorno de la esquina (en el Lienzo, su tirador redondo)").changed() {
+                        let mut nk = now;
+                        for i in &which {
+                            if nk[*i].same(k) {
+                                nk[*i] = nk[*i].with_shape(f.round() as u8);
+                            }
+                        }
+                        *ck = Some(nk);
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Esquinas").font(crate::theme::semibold(12.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1576,7 +1597,7 @@ impl App {
                                 let on = chosen.contains(&i);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(name).size(11.0).color(if on { pal.accent } else { pal.muted }));
-                                    crate::theme::num_field!(ui, &mut c[i], 0.0..=10000.0, ui.add(egui::DragValue::new(&mut c[i]).range(0.0..=10000.0).speed(0.5).max_decimals(1).suffix(" pt")));
+                                    crate::theme::num_field!(ui, &mut c[i], 0.0..=10000.0, ui.add(crate::units::Num::new(&mut c[i]).range(0.0..=10000.0).speed(0.5).max_decimals(1).suffix(" pt")));
                                 });
                             }
                             ui.end_row();
@@ -1692,7 +1713,7 @@ impl App {
             if let Some((nd, xf)) = node {
                 let pp = xf * kurbo::Point::new(nd.p[0], nd.p[1]);
                 let (mut x, mut y) = (pp.x, pp.y);
-                let ch = ui.horizontal(|ui| crate::theme::num_field!(ui, &mut x, ui.add(egui::DragValue::new(&mut x).prefix("X ").suffix(" pt"))).changed() | crate::theme::num_field!(ui, &mut y, ui.add(egui::DragValue::new(&mut y).prefix("Y ").suffix(" pt"))).changed()).inner;
+                let ch = ui.horizontal(|ui| crate::theme::num_field!(ui, &mut x, ui.add(crate::units::Num::new(&mut x).prefix("X ").suffix(" pt"))).changed() | crate::theme::num_field!(ui, &mut y, ui.add(crate::units::Num::new(&mut y).prefix("Y ").suffix(" pt"))).changed()).inner;
                 if ch {
                     let l = xf.inverse() * kurbo::Point::new(x, y);
                     let d = [l.x - nd.p[0], l.y - nd.p[1]];
@@ -1729,7 +1750,7 @@ impl App {
         let users = if masters_view { tab.doc.master_users(page) } else { 0 };
         let has_sel = !tab.sel.is_empty();
         let mut act = None;
-        let title = if masters_view { format!("Maestra «{}»", pg.name) } else if n_pages > 1 { format!("Lienzo {}", page + 1) } else { "Lienzo".to_string() };
+        let title = if masters_view { format!("Maestro «{}»", pg.name) } else if n_pages > 1 { format!("Lienzo {}", page + 1) } else { "Lienzo".to_string() };
         let follows = !masters_view && pg.master.is_some() && !pg.own_setup;
         section(ui, &pal, &title, None, |ui| {
             let (mut w, mut h) = (pg.w, pg.h);
@@ -1808,11 +1829,11 @@ impl App {
                 });
                 return;
             }
-            let current = pg.master.and_then(|m| master_names.get(m)).cloned().unwrap_or("Ninguna".into());
+            let current = pg.master.and_then(|m| master_names.get(m)).cloned().unwrap_or("Ninguno".into());
             ui.horizontal(|ui| {
-                ui.label("Maestra");
+                ui.label("Maestro");
                 crate::theme::combo("page-master").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
-                    if ui.selectable_label(pg.master.is_none(), "Ninguna").clicked() {
+                    if ui.selectable_label(pg.master.is_none(), "Ninguno").clicked() {
                         act = Some(A::ApplyMaster(None));
                     }
                     for (i, m) in master_names.iter().enumerate() {
@@ -1823,17 +1844,17 @@ impl App {
                 });
             });
             let mut follow = !pg.own_setup;
-            if ui.add_enabled(pg.master.is_some(), egui::Checkbox::new(&mut follow, "Toda la configuración de la maestra")).tip("Tamaño, márgenes, columnas, medianil y papel; sus guías y objetos se ven siempre").changed() {
+            if ui.add_enabled(pg.master.is_some(), egui::Checkbox::new(&mut follow, "Toda la configuración")).tip("Tamaño, márgenes, columnas, medianil y papel; sus guías y objetos se ven siempre").changed() {
                 act = Some(A::FollowMaster(follow));
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(pg.master.is_some(), egui::Button::new("Aplicar a todos los Lienzos")).clicked() {
                     act = Some(A::ApplyMasterAll(pg.master));
                 }
-                if ui.add_enabled(pg.master.is_some(), egui::Button::new("Editar la maestra")).clicked() {
+                if ui.add_enabled(pg.master.is_some(), egui::Button::new("Editar el Lienzo Maestro")).clicked() {
                     act = Some(A::EditMaster);
                 }
-                if ui.button("Nueva maestra desde este Lienzo").clicked() {
+                if ui.button("Tomar como Lienzo Maestro").clicked() {
                     act = Some(A::MasterFromPage);
                 }
             });
@@ -1844,9 +1865,9 @@ impl App {
             let (mut x, mut y) = (z.x / k, z.y / k);
             let changed = ui.horizontal(|ui| {
                 ui.label("X");
-                let a = crate::theme::num_field!(ui, &mut x, ui.add(egui::DragValue::new(&mut x).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short())))).changed();
+                let a = crate::theme::num_field!(ui, &mut x, ui.add(crate::units::Num::new(&mut x).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short())))).changed();
                 ui.label("Y");
-                a | crate::theme::num_field!(ui, &mut y, ui.add(egui::DragValue::new(&mut y).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short())))).changed()
+                a | crate::theme::num_field!(ui, &mut y, ui.add(crate::units::Num::new(&mut y).speed(0.5).max_decimals(2).suffix(format!(" {}", unit.short())))).changed()
             });
             if changed.inner {
                 self.live_edit("Punto cero", |t| {
@@ -1887,7 +1908,7 @@ impl App {
         };
         section(ui, &pal, "Guías", None, |ui| {
             color(ui, "Color de las guías", &mut look.guide);
-            ui.checkbox(&mut look.guides_all, "Las guías van a todos los Lienzos").tip(crate::keys::os("Las que crees, muevas o borres en un Lienzo lo hacen en todos (también con ⌥)"));
+            ui.checkbox(&mut look.guides_all, "Guías a todos los Lienzos").tip(crate::keys::os("Las que crees, muevas o borres en un Lienzo lo hacen en todos (también con ⌥)"));
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!pg.guides.is_empty() && n_pages > 1, egui::Button::new("Copiar a todos los Lienzos")).clicked() {
                     let guides = pg.guides.clone();
@@ -1929,17 +1950,17 @@ impl App {
                 for (i, name) in names.iter().enumerate() {
                     let ui = &mut c[i % 2];
                     ui.label(RichText::new(*name).size(11.0).color(muted));
-                    changed |= crate::theme::num_field!(ui, &mut m[i], 0.0..=10000.0, ui.add(egui::DragValue::new(&mut m[i]).range(0.0..=10000.0).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
+                    changed |= crate::theme::num_field!(ui, &mut m[i], 0.0..=10000.0, ui.add(crate::units::Num::new(&mut m[i]).range(0.0..=10000.0).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
                 }
                 {
                     let ui = &mut c[0];
                     ui.label(RichText::new("Columnas").size(11.0).color(muted));
-                    changed |= crate::theme::num_field!(ui, &mut cols, 1..=24, ui.add(egui::DragValue::new(&mut cols).range(1..=24))).changed();
+                    changed |= crate::theme::num_field!(ui, &mut cols, 1..=24, ui.add(crate::units::Num::new(&mut cols).range(1..=24))).changed();
                 }
                 {
                     let ui = &mut c[1];
                     ui.label(RichText::new("Medianil").size(11.0).color(muted));
-                    changed |= crate::theme::num_field!(ui, &mut gut, 0.0..=10000.0, ui.add(egui::DragValue::new(&mut gut).range(0.0..=10000.0).speed(0.2).max_decimals(2).suffix(suffix.clone()))).changed();
+                    changed |= crate::theme::num_field!(ui, &mut gut, 0.0..=10000.0, ui.add(crate::units::Num::new(&mut gut).range(0.0..=10000.0).speed(0.2).max_decimals(2).suffix(suffix.clone()))).changed();
                 }
             });
             if changed {
@@ -1966,12 +1987,12 @@ impl App {
             egui::Grid::new("grid-opts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("Tamaño");
                 let mut s = look.grid_size / k;
-                if crate::theme::num_field!(ui, &mut s, 0.01..=10000.0, ui.add(egui::DragValue::new(&mut s).range(0.01..=10000.0).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.short())))).changed() {
+                if crate::theme::num_field!(ui, &mut s, 0.01..=10000.0, ui.add(crate::units::Num::new(&mut s).range(0.01..=10000.0).speed(0.1).max_decimals(2).suffix(format!(" {}", unit.short())))).changed() {
                     look.grid_size = (s * k).max(0.5);
                 }
                 ui.end_row();
                 ui.label("Línea principal cada");
-                crate::theme::num_field!(ui, &mut look.grid_major, 0..=50, ui.add(egui::DragValue::new(&mut look.grid_major).range(0..=50).custom_formatter(|v, _| if v < 2.0 { "ninguna".into() } else { format!("{v:.0}") })));
+                crate::theme::num_field!(ui, &mut look.grid_major, 0..=50, ui.add(crate::units::Num::new(&mut look.grid_major).range(0..=50).custom_formatter(|v, _| if v < 2.0 { "ninguna".into() } else { format!("{v:.0}") })));
                 ui.end_row();
             });
             color(ui, "Color de la cuadrícula", &mut look.grid);
@@ -2007,6 +2028,12 @@ impl App {
         head.tip(help);
         crate::theme::notes_begin(ui, notes);
         ui.add_space(2.0);
+        if self.persona == crate::app::Persona::Font {
+            self.font_options(ui);
+        }
+        if self.persona == crate::app::Persona::Deck {
+            self.deck_options(ui);
+        }
         let Some(tab) = self.tab() else { return };
         let sel: Vec<Node> = tab.selected().into_iter().cloned().collect();
         let editing_text = tab.text.is_some();
@@ -2157,8 +2184,8 @@ fn dash_pairs(ui: &mut egui::Ui, salt: &str, dash: &mut Vec<f64>) -> bool {
     egui::Grid::new(salt).num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
         for (i, (d, g)) in pairs.iter_mut().enumerate() {
             ui.label(format!("{}", i + 1));
-            edited |= crate::theme::num_field!(ui, d, 0.0..=100.0, ui.add(egui::DragValue::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×"))).tip("En grosores de línea; «Guion 0» dibuja un punto redondo").changed();
-            edited |= crate::theme::num_field!(ui, g, 0.0..=100.0, ui.add(egui::DragValue::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×"))).changed();
+            edited |= crate::theme::num_field!(ui, d, 0.0..=100.0, ui.add(crate::units::Num::new(d).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Guion ").suffix(" ×"))).tip("En grosores de línea; «Guion 0» dibuja un punto redondo").changed();
+            edited |= crate::theme::num_field!(ui, g, 0.0..=100.0, ui.add(crate::units::Num::new(g).range(0.0..=100.0).speed(0.05).max_decimals(2).prefix("Hueco ").suffix(" ×"))).changed();
             ui.end_row();
         }
     });

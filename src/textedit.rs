@@ -91,10 +91,16 @@ impl App {
                 }
                 // Rich text on the clipboard (a glyph copied with its font, text from another
                 // app) comes in with its fonts; plain text in the caret's format.
-                egui::Event::Paste(t) => match crate::richtext::read_clipboard().filter(|r| crate::richtext::plain(r).replace("\r\n", "\n").trim() == t.replace("\r\n", "\n").trim()) {
-                    Some(runs) => self.paste_rich(&runs),
-                    None => self.type_text(&t.replace("\r\n", "\n")),
-                },
+                egui::Event::Paste(t) => {
+                    if let Some(tb) = self.table_from_paste(&t) {
+                        self.anchor_table_in_text(tb, "Tabla pegada");
+                        continue;
+                    }
+                    match crate::richtext::read_clipboard().filter(|r| crate::richtext::plain(r).replace("\r\n", "\n").trim() == t.replace("\r\n", "\n").trim()) {
+                        Some(runs) => self.paste_rich(&runs),
+                        None => self.type_text(&t.replace("\r\n", "\n")),
+                    }
+                }
                 egui::Event::Copy => self.text_copy(ctx, false),
                 egui::Event::Cut => self.text_copy(ctx, true),
                 egui::Event::Key { key, pressed: true, modifiers, .. } => self.text_key(key, modifiers),
@@ -102,6 +108,31 @@ impl App {
             }
         }
         true
+    }
+
+    /// A table to paste in the text being typed: the table copied in PressCraft (its cells on the
+    /// clipboard as text are `t`), or an HTML table from a spreadsheet or a web page. Only into a
+    /// text frame.
+    pub(crate) fn table_from_paste(&self, t: &str) -> Option<TableData> {
+        let tab = self.tab()?;
+        let te = tab.text.as_ref()?;
+        if !matches!(tab.doc.get(te.node).map(|n| &n.kind), Some(Kind::Text(td)) if td.kind == TextKind::Frame) {
+            return None;
+        }
+        let copied = match self.clipboard.as_slice() {
+            [Node { kind: Kind::Shape(ShapeData { geom: Geom::Table(tb), .. }), .. }] => Some((**tb).clone()),
+            _ => None,
+        };
+        if let Some(tb) = copied.filter(|tb| tb.to_tsv().trim() == t.replace("\r\n", "\n").trim()) {
+            return Some(tb);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let html = arboard::Clipboard::new().ok()?.get().html().ok()?;
+            return TableData::from_html(&html).filter(|tb| tb.rows * tb.cols >= 2);
+        }
+        #[allow(unreachable_code)]
+        None
     }
 
     fn snapshot_typing(&mut self) {

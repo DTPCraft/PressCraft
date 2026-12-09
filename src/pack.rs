@@ -67,10 +67,37 @@ pub enum PackKind {
     Curved,
     /// A star-shaped box: walls round a five-pointed star, a lid and a bottom.
     Star,
+    /// A folding carton with a crash-lock (auto-lock) bottom: glued triangles on the side flaps
+    /// pull the bottom into place when the box is opened. Tuck top.
+    AutoBottom,
+    /// A folding carton with a 1-2-3 (snap-lock) bottom: four flaps that lock without glue. Tuck
+    /// top.
+    SnapBottom,
+    /// A regular slotted container (FEFCO 0201): four flaps at the top and the bottom.
+    Slotted,
+    /// A roll-end tuck-front mailer: double side walls that roll in and lock, no glue.
+    RollMailer,
+    /// A carrier with a handle on top (FEFCO 0217): two handle panels with hand holes, 1-2-3
+    /// bottom.
+    Handle,
+    /// A tuck box with a double hang tab and a euro slot (and an optional window).
+    Hanging,
+    /// A counter display: a tray with sloping sides, a low front and a tall back with a header.
+    Display,
+    /// A cone or a frustum (a cup, a party hat), optionally closed at either end.
+    Cone,
+    /// A wedge for a slice of cake: a base tray and a lid slightly larger.
+    CakeSlice,
+    /// Two polygonal pyramids joined at their bases, like a gem.
+    Gem,
+    /// A polygonal tray whose walls aren't glued, held up by its lid.
+    Exploding,
+    /// A shopping bag: side gussets, a reinforced hem with holes for cord handles, a bottom.
+    ShoppingBag,
 }
 
 impl PackKind {
-    pub const ALL: [PackKind; 20] = [
+    pub const ALL: [PackKind; 32] = [
         PackKind::TuckReverse,
         PackKind::TuckStraight,
         PackKind::Mailer,
@@ -91,6 +118,18 @@ impl PackKind {
         PackKind::Oval,
         PackKind::Curved,
         PackKind::Star,
+        PackKind::AutoBottom,
+        PackKind::SnapBottom,
+        PackKind::Slotted,
+        PackKind::RollMailer,
+        PackKind::Handle,
+        PackKind::Hanging,
+        PackKind::Display,
+        PackKind::Cone,
+        PackKind::CakeSlice,
+        PackKind::Gem,
+        PackKind::Exploding,
+        PackKind::ShoppingBag,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -114,6 +153,18 @@ impl PackKind {
             PackKind::Oval => "Caja ovoide",
             PackKind::Curved => "Caja curva",
             PackKind::Star => "Estrella decorativa",
+            PackKind::AutoBottom => "Caja de fondo automático",
+            PackKind::SnapBottom => "Caja de fondo 1-2-3",
+            PackKind::Slotted => "Caja americana",
+            PackKind::RollMailer => "Caja de envío autoarmable",
+            PackKind::Handle => "Caja con asa",
+            PackKind::Hanging => "Caja con colgador",
+            PackKind::Display => "Expositor de mostrador",
+            PackKind::Cone => "Cono",
+            PackKind::CakeSlice => "Porción de tarta",
+            PackKind::Gem => "Caja gema",
+            PackKind::Exploding => "Caja explosiva",
+            PackKind::ShoppingBag => "Bolsa de compras",
         }
     }
     /// The name under its tile.
@@ -139,6 +190,18 @@ impl PackKind {
             PackKind::Oval => "Ovoide",
             PackKind::Curved => "Curva",
             PackKind::Star => "Estrella",
+            PackKind::AutoBottom => "Automático",
+            PackKind::SnapBottom => "Fondo 1-2-3",
+            PackKind::Slotted => "Americana",
+            PackKind::RollMailer => "Autoarmable",
+            PackKind::Handle => "Con asa",
+            PackKind::Hanging => "Colgador",
+            PackKind::Display => "Expositor",
+            PackKind::Cone => "Cono",
+            PackKind::CakeSlice => "Porción",
+            PackKind::Gem => "Gema",
+            PackKind::Exploding => "Explosiva",
+            PackKind::ShoppingBag => "Compras",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -163,6 +226,18 @@ impl PackKind {
             PackKind::Oval => "pack-oval",
             PackKind::Curved => "pack-curved",
             PackKind::Star => "pack-star",
+            PackKind::AutoBottom => "pack-autobottom",
+            PackKind::SnapBottom => "pack-snapbottom",
+            PackKind::Slotted => "pack-slotted",
+            PackKind::RollMailer => "pack-rollmailer",
+            PackKind::Handle => "pack-handle",
+            PackKind::Hanging => "pack-hanging",
+            PackKind::Display => "pack-display",
+            PackKind::Cone => "pack-cone",
+            PackKind::CakeSlice => "pack-cake",
+            PackKind::Gem => "pack-gem",
+            PackKind::Exploding => "pack-exploding",
+            PackKind::ShoppingBag => "pack-shopbag",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -187,6 +262,18 @@ impl PackKind {
             PackKind::Oval => "Caja con forma de huevo, de base y tapa: tubos con dientes de pegado entre dos tapas.",
             PackKind::Curved => "Caja de solapas con los laterales curvos (pliegues en arco), tapa con solapa y hueco para el pulgar.",
             PackKind::Star => "Caja estrella de las puntas que elijas, tapa y fondo con pestañas y un agujero para colgarla.",
+            PackKind::AutoBottom => "Caja de solapas cuyo fondo se arma solo al abrirla: triángulos pegados en las solapas laterales. Arriba, tapa con solapa.",
+            PackKind::SnapBottom => "Caja de solapas con fondo 1-2-3: cuatro solapas que encajan entre sí sin pegamento. Arriba, tapa con solapa.",
+            PackKind::Slotted => "Caja de cartón con cuatro solapas arriba y abajo que se juntan en el centro (o se solapan) y pegado lateral.",
+            PackKind::RollMailer => "Caja de envío sin pegamento: laterales dobles que se enrollan hacia dentro y se traban; tapa con orejas y solapa.",
+            PackKind::Handle => "Caja con asa: dos paneles con agujero que se juntan arriba, laterales triangulares y fondo 1-2-3.",
+            PackKind::Hanging => "Caja de solapas con colgador doble y agujero para gancho, y ventana opcional en el frente.",
+            PackKind::Display => "Bandeja de exposición: laterales en diagonal, frente bajo y trasera alta con cartel; solapas pegadas.",
+            PackKind::Cone => "Cono o tronco de cono (vaso, sombrero, pantalla); con diámetro de arriba 0 es un cono entero. Fondo y tapa opcionales.",
+            PackKind::CakeSlice => "Cuña para una porción de tarta: base sin pegamento y tapa algo mayor con huecos para los dedos.",
+            PackKind::Gem => "Dos pirámides unidas por la base, como una gema: corona y pabellón del alto que elijas, con pestañas.",
+            PackKind::Exploding => "Base poligonal con paredes sueltas que sujeta la tapa: al quitarla, las paredes se abren hacia fuera.",
+            PackKind::ShoppingBag => "Bolsa con fuelles, dobladillo reforzado con agujeros para asas de cordón y fondo cerrado con solapas.",
         }
     }
     /// The names of the measurements it uses (largo, ancho, alto), None when not used.
@@ -200,6 +287,9 @@ impl PackKind {
             PackKind::Polyhedron => [Some("Arista"), None, None],
             PackKind::Star => [Some("Diámetro"), None, Some("Alto")],
             PackKind::TrapezoidLid => [Some("Largo abajo"), Some("Ancho abajo"), Some("Alto")],
+            PackKind::Cone => [Some("Diámetro arriba"), Some("Diámetro abajo"), Some("Alto")],
+            PackKind::CakeSlice => [Some("Largo"), None, Some("Alto")],
+            PackKind::Gem | PackKind::Exploding => [Some("Diámetro"), None, Some("Alto")],
             _ => [Some("Largo"), Some("Ancho"), Some("Alto")],
         }
     }
@@ -210,13 +300,38 @@ impl PackKind {
             PackKind::LidBase => Some("Alto de la tapa"),
             PackKind::TrapezoidLid | PackKind::Curved => Some("Solapa"),
             PackKind::MilkCarton => Some("Aleta"),
-            PackKind::Bag => Some("Dobladillo"),
+            PackKind::Bag | PackKind::ShoppingBag => Some("Dobladillo"),
+            PackKind::AutoBottom | PackKind::SnapBottom | PackKind::Hanging => Some("Solapa"),
             _ => None,
         }
     }
     /// Whether it has a glue flap whose width can be set.
     pub fn has_glue(self) -> bool {
-        matches!(self, PackKind::TuckReverse | PackKind::TuckStraight | PackKind::Pillow | PackKind::Bag | PackKind::Matchbox | PackKind::Prism | PackKind::Cylinder | PackKind::Heart | PackKind::MilkCarton | PackKind::Oval | PackKind::Star | PackKind::Curved)
+        matches!(
+            self,
+            PackKind::TuckReverse
+                | PackKind::TuckStraight
+                | PackKind::Pillow
+                | PackKind::Bag
+                | PackKind::Matchbox
+                | PackKind::Prism
+                | PackKind::Cylinder
+                | PackKind::Heart
+                | PackKind::MilkCarton
+                | PackKind::Oval
+                | PackKind::Star
+                | PackKind::Curved
+                | PackKind::AutoBottom
+                | PackKind::SnapBottom
+                | PackKind::Slotted
+                | PackKind::Handle
+                | PackKind::Hanging
+                | PackKind::Cone
+                | PackKind::CakeSlice
+                | PackKind::Gem
+                | PackKind::Exploding
+                | PackKind::ShoppingBag
+        )
     }
     /// Its own settings beyond largo, ancho and alto: name, unit («mm», «%», «°» or none), the
     /// range and the value that suits it.
@@ -229,6 +344,18 @@ impl PackKind {
             PackKind::TrapezoidLid => [Some(("Largo arriba", "mm", 5.0, 2000.0, 120.0)), Some(("Ancho arriba", "mm", 5.0, 2000.0, 80.0)), Some(("Hueco para el pulgar", "mm", 0.0, 60.0, 15.0)), Some(("Guardapolvo", "mm", 0.0, 100.0, 15.0))],
             PackKind::Curved => [Some(("Curva", "mm", -30.0, 30.0, 5.0)), Some(("Hueco para el pulgar", "mm", 0.0, 60.0, 10.0)), None, None],
             PackKind::Star => [Some(("Puntas", "", 3.0, 12.0, 5.0)), Some(("Agujero para colgar", "mm", 0.0, 30.0, 7.0)), Some(("Hondo de las puntas", "%", 20.0, 80.0, 45.0)), None],
+            PackKind::AutoBottom | PackKind::SnapBottom => [Some(("Ventana", "%", 0.0, 85.0, 0.0)), None, None, None],
+            PackKind::Slotted => [Some(("Solape de las solapas", "%", 0.0, 100.0, 0.0)), None, None, None],
+            PackKind::RollMailer => [Some(("Hueco para el pulgar", "mm", 0.0, 60.0, 0.0)), None, None, None],
+            PackKind::Handle => [Some(("Alto del asa", "mm", 15.0, 300.0, 45.0)), Some(("Ancho del agujero", "mm", 0.0, 300.0, 70.0)), None, None],
+            PackKind::Hanging => [Some(("Alto del colgador", "mm", 10.0, 200.0, 35.0)), Some(("Ventana", "%", 0.0, 85.0, 0.0)), None, None],
+            PackKind::Display => [Some(("Alto del frente", "mm", 5.0, 1000.0, 35.0)), Some(("Cartel", "mm", 0.0, 600.0, 60.0)), None, None],
+            // «sel»: chosen with buttons, not typed (none, the bottom, both ends).
+            PackKind::Cone => [Some(("Tapas", "sel", 0.0, 2.0, 0.0)), None, None, None],
+            PackKind::CakeSlice => [Some(("Ángulo", "°", 10.0, 120.0, 30.0)), Some(("Holgura de la tapa", "%", 0.0, 20.0, 7.0)), Some(("Hueco para el pulgar", "mm", 0.0, 60.0, 15.0)), None],
+            PackKind::Gem => [Some(("Alto de la corona", "%", 10.0, 90.0, 50.0)), None, None, None],
+            PackKind::Exploding => [Some(("Alto de la tapa", "mm", 5.0, 300.0, 30.0)), Some(("Holgura de la tapa", "%", 0.0, 20.0, 5.0)), None, None],
+            PackKind::ShoppingBag => [Some(("Separación de las asas", "mm", 10.0, 1000.0, 110.0)), Some(("Agujeros", "mm", 0.0, 20.0, 6.0)), None, None],
             _ => [None; 4],
         }
     }
@@ -254,6 +381,18 @@ impl PackKind {
             PackKind::Oval => (110.0, 80.0, 45.0, 15.0),
             PackKind::Curved => (60.0, 40.0, 100.0, 20.0),
             PackKind::Star => (140.0, 0.0, 40.0, 15.0),
+            PackKind::AutoBottom => (70.0, 50.0, 120.0, 15.0),
+            PackKind::SnapBottom => (80.0, 40.0, 120.0, 15.0),
+            PackKind::Slotted => (300.0, 200.0, 200.0, 15.0),
+            PackKind::RollMailer => (220.0, 150.0, 60.0, 15.0),
+            PackKind::Handle => (160.0, 80.0, 100.0, 15.0),
+            PackKind::Hanging => (70.0, 30.0, 110.0, 15.0),
+            PackKind::Display => (160.0, 120.0, 90.0, 15.0),
+            PackKind::Cone => (40.0, 100.0, 120.0, 15.0),
+            PackKind::CakeSlice => (140.0, 0.0, 40.0, 15.0),
+            PackKind::Gem => (100.0, 0.0, 150.0, 15.0),
+            PackKind::Exploding => (100.0, 0.0, 80.0, 15.0),
+            PackKind::ShoppingBag => (250.0, 110.0, 320.0, 40.0),
         }
     }
 }
@@ -444,9 +583,13 @@ impl Package {
         if kind == PackKind::Pyramid {
             self.sides = 4;
         }
-        if kind == PackKind::Prism {
+        if matches!(kind, PackKind::Prism | PackKind::Gem | PackKind::Exploding) {
             self.sides = 6;
         }
+    }
+    /// Kinds measured exactly as drawn (no board thickness added or taken).
+    pub fn exact(&self) -> bool {
+        matches!(self.kind, PackKind::Polyhedron | PackKind::Pyramid | PackKind::Envelope | PackKind::Gem | PackKind::Cone)
     }
     pub fn content_key(&self) -> u64 {
         use std::hash::Hasher;
@@ -479,7 +622,7 @@ impl Package {
     /// The panel sizes from the measurements: the inside measures grow by the board's
     /// thickness, the outside ones shrink by it.
     fn eff(&self) -> (f64, f64, f64) {
-        let t = if matches!(self.kind, PackKind::Polyhedron | PackKind::Pyramid | PackKind::Envelope) { 0.0 } else { self.thickness.max(0.0) };
+        let t = if self.exact() { 0.0 } else { self.thickness.max(0.0) };
         let k = if self.inside { t } else { -t };
         ((self.l + k).max(2.0), (self.w + k).max(2.0), (self.h + k).max(2.0))
     }
@@ -489,7 +632,7 @@ impl Package {
         let vals: Vec<String> = [self.l, self.w, self.h].iter().zip(d.iter()).filter(|(_, n)| n.is_some()).map(|(v, _)| mm_text(*v)).collect();
         let what = match self.kind {
             PackKind::Polyhedron => format!("{} · arista {} mm", self.solid.name(), mm_text(self.l)),
-            _ => format!("{} mm{}", vals.join(" × "), if matches!(self.kind, PackKind::Polyhedron | PackKind::Pyramid | PackKind::Envelope) { "" } else if self.inside { " (interior)" } else { " (exterior)" }),
+            _ => format!("{} mm{}", vals.join(" × "), if self.exact() { "" } else if self.inside { " (interior)" } else { " (exterior)" }),
         };
         format!("{} · {what} · {} {} mm", self.kind.name(), self.material.name(), mm_text(self.thickness))
     }
@@ -522,6 +665,9 @@ pub struct Panel {
     pub soft: bool,
     /// A curved crease drawn instead of the straight hinge.
     pub crease: Option<BezPath>,
+    /// How many layers deep it lies once folded (0: outside; a tuck or a dust flap under a face
+    /// is 1, a flap under that 2...): the 3D view shows the faces over what they cover.
+    pub layer: u8,
 }
 
 /// Where a separate piece goes when folded: turned round `axis` through `pivot` by `angle`
@@ -690,8 +836,13 @@ struct Nb {
 impl Nb {
     fn push(&mut self, name: &str, outline: BezPath, parent: Option<usize>, hinge: (Point, Point), angle: f64, stage: u8) -> usize {
         let poly = poly_of(&outline);
-        self.panels.push(Panel { name: name.into(), outline, poly, parent, hinge, angle, stage, glue: false, soft: false, crease: None });
+        self.panels.push(Panel { name: name.into(), outline, poly, parent, hinge, angle, stage, glue: false, soft: false, crease: None, layer: 0 });
         self.panels.len() - 1
+    }
+    /// Panel `i` lies `k` layers inside once folded (under the faces it's tucked or glued behind).
+    fn layer(&mut self, i: usize, k: u8) -> usize {
+        self.panels[i].layer = k;
+        i
     }
     fn root(&mut self, name: &str, pts: &[Point]) -> usize {
         let i = self.push(name, poly(pts), None, (Point::ZERO, Point::ZERO), 0.0, 0);
@@ -813,17 +964,21 @@ fn tuck_box(b: &mut Nb, l: f64, w: f64, h: f64, tuck: f64, glue: f64, straight: 
     let (bx0, bx1, bot_on) = if straight { (x1, x2, back) } else { (x3, x4, front) };
     let lid = b.child("Tapa", &rect_pts(tx0, -w, tx1, 0.0), back, pt(tx0, 0.0), pt(tx1, 0.0), 90.0, 2);
     let inside = pt((tx0 + tx1) / 2.0, 0.0);
-    b.child_path("Solapa", flap(pt(tx0 + REL, -w), pt(tx1 - REL, -w), inside, d, 0.12, d * 0.55), lid, pt(tx0 + REL, -w), pt(tx1 - REL, -w), 90.0, 3);
+    let t = b.child_path("Solapa", flap(pt(tx0 + REL, -w), pt(tx1 - REL, -w), inside, d, 0.12, d * 0.55), lid, pt(tx0 + REL, -w), pt(tx1 - REL, -w), 90.0, 3);
+    b.layer(t, 1);
     let bottom = b.child("Fondo", &rect_pts(bx0, h, bx1, h + w), bot_on, pt(bx0, h), pt(bx1, h), 90.0, 2);
     let inside = pt((bx0 + bx1) / 2.0, h);
-    b.child_path("Solapa", flap(pt(bx0 + REL, h + w), pt(bx1 - REL, h + w), inside, d, 0.12, d * 0.55), bottom, pt(bx0 + REL, h + w), pt(bx1 - REL, h + w), 90.0, 3);
+    let t = b.child_path("Solapa", flap(pt(bx0 + REL, h + w), pt(bx1 - REL, h + w), inside, d, 0.12, d * 0.55), bottom, pt(bx0 + REL, h + w), pt(bx1 - REL, h + w), 90.0, 3);
+    b.layer(t, 1);
     // Dust flaps on the sides, top and bottom.
     let dd = (w * 0.62).max(4.0 * MM).min(h * 0.45);
     for (side, xs) in [(side1, x2), (side2, x4)] {
         let (a, c) = (pt(xs + REL, 0.0), pt(xs + w - REL, 0.0));
-        b.child_path("", flap(a, c, pt(xs + w / 2.0, h), dd, 0.35, dd * 0.5), side, a, c, 90.0, 1);
+        let f = b.child_path("", flap(a, c, pt(xs + w / 2.0, h), dd, 0.35, dd * 0.5), side, a, c, 90.0, 1);
+        b.layer(f, 1);
         let (a, c) = (pt(xs + REL, h), pt(xs + w - REL, h));
-        b.child_path("", flap(a, c, pt(xs + w / 2.0, 0.0), dd, 0.35, dd * 0.5), side, a, c, 90.0, 1);
+        let f = b.child_path("", flap(a, c, pt(xs + w / 2.0, 0.0), dd, 0.35, dd * 0.5), side, a, c, 90.0, 1);
+        b.layer(f, 1);
     }
 }
 
@@ -853,10 +1008,12 @@ fn mailer(b: &mut Nb, l: f64, w: f64, h: f64) {
     let d = (h - REL * 2.0).max(4.0 * MM);
     let mid = pt(l / 2.0, -h - w / 2.0);
     let (a, c) = (pt(REL, -h - w), pt(l - REL, -h - w));
-    b.child_path("Solapa", flap(a, c, mid, d, 0.1, d * 0.4), lid, a, c, 90.0, 4);
+    let t = b.child_path("Solapa", flap(a, c, mid, d, 0.1, d * 0.4), lid, a, c, 90.0, 4);
+    b.layer(t, 1);
     for xe in [0.0, l] {
         let (a, c) = (pt(xe, -h - w + REL), pt(xe, -h - REL));
-        b.child_path("", flap(a, c, mid, d * 0.9, 0.5, 0.0), lid, a, c, 90.0, 4);
+        let f = b.child_path("", flap(a, c, mid, d * 0.9, 0.5, 0.0), lid, a, c, 90.0, 4);
+        b.layer(f, 2);
     }
 }
 
@@ -936,7 +1093,9 @@ fn envelope(b: &mut Nb, l: f64, h: f64) {
     b.child_path("Cierre", top, front, pt(0.0, 0.0), pt(l, 0.0), 178.0, 2);
 }
 
-fn bag(b: &mut Nb, l: f64, w: f64, h: f64, hem: f64, glue: f64) {
+/// A paper bag. Returns its front and back, their hems, the hem's depth and where each panel
+/// starts along the strip.
+fn bag(b: &mut Nb, l: f64, w: f64, h: f64, hem: f64, glue: f64) -> ([usize; 2], [usize; 2], f64, [f64; 7]) {
     let hw = w / 2.0;
     let g = glue.clamp(5.0 * MM, w * 0.5);
     let xs = [0.0, l, l + hw, l + w, 2.0 * l + w, 2.0 * l + w + hw, 2.0 * l + 2.0 * w];
@@ -950,15 +1109,20 @@ fn bag(b: &mut Nb, l: f64, w: f64, h: f64, hem: f64, glue: f64) {
     b.glue(gl);
     let hem = hem.clamp(5.0 * MM, h * 0.25);
     let panels = [front, ga, gb, back, gc, gd];
+    let mut hems = [0; 2];
     for (k, p) in panels.iter().enumerate() {
         let (x0, x1) = (xs[k], xs[k + 1]);
-        b.child("", &rect_pts(x0, -hem, x1, 0.0), *p, pt(x0, 0.0), pt(x1, 0.0), 178.0, 2);
+        let hm = b.child("", &rect_pts(x0, -hem, x1, 0.0), *p, pt(x0, 0.0), pt(x1, 0.0), 178.0, 2);
+        if k == 0 || k == 3 {
+            hems[k / 3] = hm;
+        }
         let main = k == 0 || k == 3;
         let d = if main { hw + 8.0 * MM } else { hw * 0.96 };
         let mid = pt((x0 + x1) / 2.0, h / 2.0);
         let (a, c) = (pt(x0 + REL, h), pt(x1 - REL, h));
         b.child_path("", flap(a, c, mid, d, if main { 0.0 } else { 0.9 }, 0.0), *p, a, c, 90.0, 1);
     }
+    ([front, back], hems, hem, xs)
 }
 
 fn matchbox(b: &mut Nb, l: f64, w: f64, h: f64, glue: f64, t: f64) {
@@ -1189,7 +1353,8 @@ fn double_walled_tray(b: &mut Nb, name: &str, outline: &[Point], h: f64, t: f64)
         }
         let taper = (depth * 0.12).min(len * 0.3);
         let pts = [a1, e1, e1 + nrm * depth - u * taper, a1 + nrm * depth + u * taper];
-        b.child("", &pts, wall, a1, e1, 180.0, 1);
+        let inner = b.child("", &pts, wall, a1, e1, 180.0, 1);
+        b.layer(inner, 1);
     }
     base
 }
@@ -1502,14 +1667,16 @@ fn trapezoid_lid(b: &mut Nb, lb: f64, wb: f64, lt: f64, wt: f64, h: f64, tuck: f
     let dust = dust.clamp(0.0, wt.min(lt) * 0.5);
     if dust > 1.0 * MM {
         for (wall, a, c, inside) in [(left, pt(-hs, -dw + REL), pt(-hs, wb + dw - REL), pt(0.0, wb / 2.0)), (right, pt(lb + hs, -dw + REL), pt(lb + hs, wb + dw - REL), pt(lb, wb / 2.0))] {
-            b.child_path("", flap(a, c, inside, dust, 0.35, dust * 0.4), wall, a, c, 90.0, 3);
+            let f = b.child_path("", flap(a, c, inside, dust, 0.35, dust * 0.4), wall, a, c, 90.0, 3);
+            b.layer(f, 1);
         }
     }
     // The lid on the back wall's top edge, as large as the top, with its tuck.
     let lid = b.child("Tapa", &rect_pts(-dl, -hf - wt, lb + dl, -hf), back, pt(-dl, -hf), pt(lb + dl, -hf), 90.0 + lean_f, 4);
     let d = tuck.clamp(5.0 * MM, (hf * 0.6).max(5.0 * MM));
     let (a, c) = (pt(-dl + REL, -hf - wt), pt(lb + dl - REL, -hf - wt));
-    b.child_path("Solapa", flap(a, c, pt(lb / 2.0, -hf - wt / 2.0), d, 0.12, d * 0.5), lid, a, c, 90.0, 5);
+    let t = b.child_path("Solapa", flap(a, c, pt(lb / 2.0, -hf - wt / 2.0), d, 0.12, d * 0.5), lid, a, c, 90.0, 5);
+    b.layer(t, 1);
 }
 
 /// A tuck box whose side walls bulge out by `curve` (and the front and back pinch in to meet
@@ -1563,17 +1730,725 @@ fn curved_box(b: &mut Nb, l: f64, w: f64, h: f64, curve: f64, tuck: f64, glue: f
     let d = tuck.clamp(5.0 * MM, (h * 0.6).max(5.0 * MM));
     let lid = b.child("Tapa", &rect_pts(x1, -w, x2, 0.0), back, pt(x1, 0.0), pt(x2, 0.0), 90.0, 2);
     let inside = pt((x1 + x2) / 2.0, 0.0);
-    b.child_path("Solapa", flap(pt(x1 + REL, -w), pt(x2 - REL, -w), inside, d, 0.12, d * 0.55), lid, pt(x1 + REL, -w), pt(x2 - REL, -w), 90.0, 3);
+    let t = b.child_path("Solapa", flap(pt(x1 + REL, -w), pt(x2 - REL, -w), inside, d, 0.12, d * 0.55), lid, pt(x1 + REL, -w), pt(x2 - REL, -w), 90.0, 3);
+    b.layer(t, 1);
     let bottom = b.child("Fondo", &rect_pts(x3, h, x4, h + w), front, pt(x3, h), pt(x4, h), 90.0, 2);
     let inside = pt((x3 + x4) / 2.0, h);
-    b.child_path("Solapa", flap(pt(x3 + REL, h + w), pt(x4 - REL, h + w), inside, d, 0.12, d * 0.55), bottom, pt(x3 + REL, h + w), pt(x4 - REL, h + w), 90.0, 3);
+    let t = b.child_path("Solapa", flap(pt(x3 + REL, h + w), pt(x4 - REL, h + w), inside, d, 0.12, d * 0.55), bottom, pt(x3 + REL, h + w), pt(x4 - REL, h + w), 90.0, 3);
+    b.layer(t, 1);
     // Dust flaps on the sides, top and bottom.
     let dd = (w * 0.62).max(4.0 * MM).min(h * 0.45);
     for (side, xs) in [(side1, x2), (side2, x4)] {
         let (a, e) = (pt(xs + REL, 0.0), pt(xs + w - REL, 0.0));
-        b.child_path("", flap(a, e, pt(xs + w / 2.0, h), dd, 0.35, dd * 0.5), side, a, e, 90.0, 1);
+        let f = b.child_path("", flap(a, e, pt(xs + w / 2.0, h), dd, 0.35, dd * 0.5), side, a, e, 90.0, 1);
+        b.layer(f, 1);
         let (a, e) = (pt(xs + REL, h), pt(xs + w - REL, h));
-        b.child_path("", flap(a, e, pt(xs + w / 2.0, 0.0), dd, 0.35, dd * 0.5), side, a, e, 90.0, 1);
+        let f = b.child_path("", flap(a, e, pt(xs + w / 2.0, 0.0), dd, 0.35, dd * 0.5), side, a, e, 90.0, 1);
+        b.layer(f, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// More templates: crash-lock and 1-2-3 bottoms, a slotted box, a self-locking mailer, a carrier
+// with a handle, a hang tab, a counter display, a cone, a slice of cake, a gem, an exploding box
+// and a shopping bag.
+
+/// A folding carton's four walls in a strip, `h` high: the glue flap, the back (`back_top`
+/// higher: a hang tab), a side, the front (the root) and the other side. Returns the walls
+/// (back, side, front, side) and where each one starts along the strip (and where it ends).
+fn carton(b: &mut Nb, l: f64, w: f64, h: f64, glue: f64, back_top: f64) -> ([usize; 4], [f64; 5]) {
+    let g = glue.clamp(5.0 * MM, w.max(5.0 * MM));
+    let xs = [g, g + l, g + l + w, g + 2.0 * l + w, g + 2.0 * l + 2.0 * w];
+    let front = b.root("Frente", &rect_pts(xs[2], 0.0, xs[3], h));
+    let side1 = b.child("Lateral", &rect_pts(xs[1], 0.0, xs[2], h), front, pt(xs[2], 0.0), pt(xs[2], h), 90.0, 0);
+    let back = b.child("Trasera", &rect_pts(xs[0], -back_top.max(0.0), xs[1], h), side1, pt(xs[1], 0.0), pt(xs[1], h), 90.0, 0);
+    let taper = (g * 0.5).min(h * 0.12);
+    let gl = b.child("Pegado", &[pt(xs[0], 0.0), pt(0.0, taper), pt(0.0, h - taper), pt(xs[0], h)], back, pt(xs[0], 0.0), pt(xs[0], h), 90.0, 0);
+    b.glue(gl);
+    let side2 = b.child("Lateral", &rect_pts(xs[3], 0.0, xs[4], h), front, pt(xs[3], 0.0), pt(xs[3], h), 90.0, 0);
+    ([back, side1, front, side2], xs)
+}
+
+/// A tuck end at a carton's top (`top`) or bottom: the panel on wall `on` (the box's depth `w`)
+/// with its tuck, and dust flaps on both side walls. `stage`: when the dust flaps fold (the panel
+/// after them, its tuck last). Returns the panel.
+#[allow(clippy::too_many_arguments)]
+fn tuck_end(b: &mut Nb, walls: [usize; 4], xs: [f64; 5], on: usize, top: bool, w: f64, h: f64, tuck: f64, stage: u8) -> usize {
+    let (y, dir) = if top { (0.0, -1.0) } else { (h, 1.0) };
+    let (x0, x1) = (xs[on], xs[on + 1]);
+    let ye = y + dir * w;
+    let lid = b.child(if top { "Tapa" } else { "Fondo" }, &rect_pts(x0, y.min(ye), x1, y.max(ye)), walls[on], pt(x0, y), pt(x1, y), 90.0, stage + 1);
+    let d = tuck.clamp(5.0 * MM, (h * 0.6).max(5.0 * MM));
+    let (a, c) = (pt(x0 + REL, ye), pt(x1 - REL, ye));
+    let t = b.child_path("Solapa", flap(a, c, pt((x0 + x1) / 2.0, y), d, 0.12, d * 0.55), lid, a, c, 90.0, stage + 2);
+    b.layer(t, 1);
+    let dd = (w * 0.62).max(4.0 * MM).min(h * 0.45);
+    for k in [1, 3] {
+        let (a, c) = (pt(xs[k] + REL, y), pt(xs[k + 1] - REL, y));
+        let f = b.child_path("", flap(a, c, pt((xs[k] + xs[k + 1]) / 2.0, h / 2.0), dd, 0.35, dd * 0.5), walls[k], a, c, 90.0, stage);
+        b.layer(f, 1);
+    }
+    lid
+}
+
+/// A rounded rectangle `w` × `h` round `c` (its corners `r`), as a polygon.
+fn rounded_rect(c: Point, w: f64, h: f64, r: f64) -> Vec<Point> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let (x0, y0, x1, y1) = (c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
+    let mut out = vec![];
+    for (cx, cy, a0) in [(x1 - r, y0 + r, -90.0f64), (x1 - r, y1 - r, 0.0), (x0 + r, y1 - r, 90.0), (x0 + r, y0 + r, 180.0)] {
+        let steps = if r > 0.0 { 6 } else { 0 };
+        for k in 0..=steps {
+            let a = (a0 + 90.0 * k as f64 / steps.max(1) as f64).to_radians();
+            out.push(pt(cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    out
+}
+
+/// Cuts a hole in panel `i`: `pts` added to its outline, turning the other way from it so it
+/// stays open in the 3D view.
+fn hole(b: &mut Nb, i: usize, mut pts: Vec<Point>) {
+    if pts.len() < 3 {
+        return;
+    }
+    let face = flat(&b.panels[i].outline, 0.5).into_iter().next().unwrap_or_default();
+    if (signed_area(&face) >= 0.0) == (signed_area(&pts) >= 0.0) {
+        pts.reverse();
+    }
+    let o = &mut b.panels[i].outline;
+    o.move_to(pts[0]);
+    for p in &pts[1..] {
+        o.line_to(*p);
+    }
+    o.close_path();
+}
+
+/// A window in a carton's front (the panel `i`, its box `r`): `pct` % of its width across (none
+/// under 1 %), a little above its middle, its corners rounded.
+fn window(b: &mut Nb, i: usize, r: Rect, pct: f64) {
+    if pct < 1.0 {
+        return;
+    }
+    let k = (pct / 100.0).clamp(0.05, 0.9);
+    let (ww, wh) = (r.width() * k, r.height() * k * 0.6);
+    let c = pt(r.center().x, r.y0 + r.height() * 0.42);
+    hole(b, i, rounded_rect(c, ww, wh, (ww.min(wh) * 0.12).min(6.0 * MM)));
+}
+
+/// A euro slot (the hole a display hook goes through: a slot with a round head above its
+/// middle) `w` wide round (0, 0).
+fn euro_slot(w: f64) -> Vec<Point> {
+    use std::f64::consts::PI;
+    let a = w / 2.0;
+    let s = (w * 0.09).max(1.0 * MM);
+    let r = (w * 0.17).max(1.5 * MM).min(a - s - 0.5 * MM).max(0.5 * MM);
+    let mut out = vec![];
+    let mut arc = |c: Point, rad: f64, a0: f64, a1: f64, steps: usize| {
+        for k in 0..=steps {
+            let t = a0 + (a1 - a0) * k as f64 / steps as f64;
+            out.push(pt(c.x + rad * t.cos(), c.y + rad * t.sin()));
+        }
+    };
+    arc(pt(0.0, -s), r, PI, 2.0 * PI, 16);
+    arc(pt(a - s, 0.0), s, -PI / 2.0, PI / 2.0, 8);
+    arc(pt(-a + s, 0.0), s, PI / 2.0, 1.5 * PI, 8);
+    out
+}
+
+/// A crash-lock (auto-lock) bottom on a carton's bottom edge: the back's and the front's flaps
+/// meet in the middle with a step (a tongue into a notch), and each side flap carries a triangle
+/// behind a 45° crease that's glued onto the next flap, so the bottom opens out by itself.
+fn crash_bottom(b: &mut Nb, walls: [usize; 4], xs: [f64; 5], l: f64, w: f64, h: f64, stage: u8) {
+    let half = w / 2.0;
+    let e = (w * 0.12).clamp(1.0 * MM, half * 0.4);
+    let ds = (half - e).min(l / 2.0 - REL).max(2.0 * MM);
+    let q = l / 4.0;
+    for (k, tongue) in [(0, false), (2, true)] {
+        let (x0, x1) = (xs[k], xs[k + 1]);
+        // Their depth at the ends and in the middle.
+        let (de, dm) = if tongue { (half - e, half + e) } else { (half + e, half - e) };
+        let mut pts = vec![pt(x0, h), pt(x1, h), pt(x1, h + de), pt(x1 - q, h + de), pt(x1 - q, h + dm), pt(x0 + q, h + dm), pt(x0 + q, h + de), pt(x0, h + de)];
+        // The front's flap meets the glue triangle of the side before it along its left edge.
+        if tongue && ds < de {
+            pts.push(pt(x0, h + ds));
+        }
+        b.child("", &pts, walls[k], pt(x0, h), pt(x1, h), 90.0, stage);
+    }
+    for k in [1, 3] {
+        let (x0, x1) = (xs[k], xs[k + 1]);
+        let side = b.child("", &[pt(x0, h), pt(x1, h), pt(x1 - ds, h + ds), pt(x0 + ds, h + ds)], walls[k], pt(x0, h), pt(x1, h), 90.0, stage);
+        b.layer(side, 1);
+        let g = b.child("", &[pt(x1, h), pt(x1, h + ds), pt(x1 - ds, h + ds)], side, pt(x1, h), pt(x1 - ds, h + ds), 0.0, stage);
+        b.glue(g);
+    }
+}
+
+/// A 1-2-3 (snap-lock) bottom on a carton's bottom edge: the side flaps slant at 45° towards the
+/// back, the back's flap has a notch and the front's a tongue that tucks under it; no glue.
+fn snap_bottom(b: &mut Nb, walls: [usize; 4], xs: [f64; 5], l: f64, w: f64, h: f64, stage: u8) {
+    let u = w / 4.0;
+    let s = 2.0 * u;
+    let dd = s.min(l / 3.0);
+    let q = l / 4.0;
+    let (x0, x1) = (xs[0], xs[1]);
+    let back = b.child("", &[pt(x0, h), pt(x1, h), pt(x1, h + 3.0 * u), pt(x1 - q, h + 3.0 * u), pt(x1 - q, h + s), pt(x0 + q, h + s), pt(x0 + q, h + 3.0 * u), pt(x0, h + 3.0 * u)], walls[0], pt(x0, h), pt(x1, h), 90.0, stage + 1);
+    b.layer(back, 1);
+    let (x0, x1) = (xs[1], xs[2]);
+    let f = b.child("", &[pt(x0, h), pt(x1, h), pt(x1, h + 3.0 * u), pt(x0 + s, h + 3.0 * u), pt(x0 + s, h + s)], walls[1], pt(x0, h), pt(x1, h), 90.0, stage);
+    b.layer(f, 2);
+    let (x0, x1) = (xs[2], xs[3]);
+    b.child("", &[pt(x0, h), pt(x1, h), pt(x1 - dd, h + dd), pt(x1 - dd, h + dd + u), pt(x0 + dd, h + dd + u), pt(x0 + dd, h + dd)], walls[2], pt(x0, h), pt(x1, h), 90.0, stage + 2);
+    let (x0, x1) = (xs[3], xs[4]);
+    let f = b.child("", &[pt(x0, h), pt(x1, h), pt(x1 - s, h + s), pt(x1 - s, h + 3.0 * u), pt(x0, h + 3.0 * u)], walls[3], pt(x0, h), pt(x1, h), 90.0, stage);
+    b.layer(f, 2);
+}
+
+/// A carton with a crash-lock bottom and a tuck top (and a window in the front).
+#[allow(clippy::too_many_arguments)]
+fn auto_bottom(b: &mut Nb, l: f64, w: f64, h: f64, tuck: f64, glue: f64, window_pct: f64, snap: bool) {
+    let (walls, xs) = carton(b, l, w, h, glue, 0.0);
+    if snap {
+        snap_bottom(b, walls, xs, l, w, h, 1);
+    } else {
+        crash_bottom(b, walls, xs, l, w, h, 1);
+    }
+    tuck_end(b, walls, xs, 0, true, w, h, tuck, 4);
+    window(b, walls[2], Rect::new(xs[2], 0.0, xs[3], h), window_pct);
+}
+
+/// A regular slotted container: four flaps at the top and at the bottom, half the width deep
+/// (the long ones deeper by `overlap` % of that, to overlap), with slots between them.
+fn slotted(b: &mut Nb, l: f64, w: f64, h: f64, glue: f64, overlap: f64, t: f64) {
+    let (walls, xs) = carton(b, l, w, h, glue, 0.0);
+    let s = (2.0 * t).max(1.0 * MM).min(w * 0.08);
+    let major = w / 2.0 * (1.0 + overlap.clamp(0.0, 100.0) / 100.0);
+    for (top, first) in [(false, 1u8), (true, 3u8)] {
+        let (y, dir) = if top { (0.0, -1.0) } else { (h, 1.0) };
+        for k in 0..4 {
+            let (x0, x1) = (xs[k] + s / 2.0, xs[k + 1] - s / 2.0);
+            let long = k % 2 == 0;
+            let ye = y + dir * if long { major } else { w / 2.0 };
+            let f = b.child("", &rect_pts(x0, y.min(ye), x1, y.max(ye)), walls[k], pt(x0, y), pt(x1, y), 90.0, first + u8::from(long));
+            // The short flaps under the long ones; the back's under the front's.
+            b.layer(f, if !long { 2 } else if k == 0 { 1 } else { 0 });
+        }
+    }
+}
+
+/// A roll-end tuck-front mailer: the base; front and back walls with ears that fold in behind
+/// the side walls; double side walls (the inner layer rolls over the ears and its tabs lock into
+/// slots in the base); a lid on the back with side flaps and a front tuck with rounded ears; no
+/// glue. `thumb`: a notch in the front wall's top edge.
+fn roll_mailer(b: &mut Nb, l: f64, w: f64, h: f64, t: f64, thumb: f64) {
+    let base = b.root("Base", &rect_pts(0.0, 0.0, l, w));
+    let mut fp = vec![pt(0.0, w), pt(l, w), pt(l, w + h)];
+    fp.extend(thumb_notch(pt(l, w + h), pt(0.0, w + h), pt(l / 2.0, w), thumb));
+    fp.push(pt(0.0, w + h));
+    let front = b.child("Frente", &fp, base, pt(0.0, w), pt(l, w), 90.0, 0);
+    let back = b.child("Trasera", &rect_pts(0.0, -h, l, 0.0), base, pt(0.0, 0.0), pt(l, 0.0), 90.0, 0);
+    let e = (w * 0.4).min(h * 1.5).max(4.0 * MM);
+    for (wall, y0, y1) in [(front, w, w + h), (back, -h, 0.0)] {
+        let mid = pt(l / 2.0, (y0 + y1) / 2.0);
+        for xe in [0.0, l] {
+            let (a, c) = (pt(xe, y0 + REL), pt(xe, y1 - REL));
+            let ear = b.child_path("", flap(a, c, mid, e, 0.1, 0.0), wall, a, c, 90.0, 1);
+            b.layer(ear, 1);
+        }
+    }
+    // The side walls, each doubled by a layer that rolls in over the ears.
+    let hi = (h - t - 0.3 * MM).max(h * 0.5);
+    let (ya, yb) = (t + REL, w - t - REL);
+    let tab_w = ((yb - ya) / 6.0).clamp(2.0 * MM, 25.0 * MM);
+    let tab_d = t + 1.5 * MM;
+    for (xe, s) in [(0.0, -1.0), (l, 1.0)] {
+        let xo = xe + s * h;
+        let outer = b.child("Lateral", &rect_pts(xe.min(xo), 0.0, xe.max(xo), w), base, pt(xe, 0.0), pt(xe, w), 90.0, 2);
+        let xi = xo + s * hi;
+        let mut pts = vec![pt(xo, ya), pt(xi, ya)];
+        for frac in [0.25, 0.75] {
+            let yc = ya + (yb - ya) * frac;
+            let (y0, y1) = (yc - tab_w / 2.0, yc + tab_w / 2.0);
+            let sl = (tab_d * 0.5).min(tab_w * 0.25);
+            pts.extend([pt(xi, y0), pt(xi + s * tab_d, y0 + sl), pt(xi + s * tab_d, y1 - sl), pt(xi, y1)]);
+            // Its slot in the base, beside the fold.
+            let (sx, sw) = (xe - s * (t * 0.5 + 0.4 * MM), t * 0.5 + 0.3 * MM);
+            hole(b, base, rect_pts(sx - sw, y0 - 0.5 * MM, sx + sw, y1 + 0.5 * MM));
+        }
+        pts.extend([pt(xi, yb), pt(xo, yb)]);
+        let inner = b.child("", &pts, outer, pt(xo, ya), pt(xo, yb), 180.0, 3);
+        b.layer(inner, 2);
+    }
+    // The lid on the back (a board deeper than the base), its side flaps and the front tuck.
+    let wl = w + t;
+    let lid = b.child("Tapa", &rect_pts(0.0, -h - wl, l, -h), back, pt(0.0, -h), pt(l, -h), 90.0, 5);
+    let fd = (h - t - REL).max(4.0 * MM);
+    let mid = pt(l / 2.0, -h - wl / 2.0);
+    for xe in [0.0, l] {
+        let (a, c) = (pt(xe, -h - wl + REL), pt(xe, -h - REL));
+        let f = b.child_path("", flap(a, c, mid, fd, 0.45, fd * 0.3), lid, a, c, 90.0, 4);
+        b.layer(f, 3);
+    }
+    let yt = -h - wl;
+    let td = (h - t - REL).max(4.0 * MM);
+    let tuck = b.child("Solapa", &rect_pts(0.0, yt - td, l, yt), lid, pt(0.0, yt), pt(l, yt), 90.0, 4);
+    b.layer(tuck, 1);
+    let ear = (h * 0.85).min(w * 0.45).max(4.0 * MM);
+    let tm = pt(l / 2.0, yt - td / 2.0);
+    for xe in [0.0, l] {
+        let (a, c) = (pt(xe, yt - td + REL), pt(xe, yt - REL));
+        let f = b.child_path("", flap(a, c, tm, ear, 0.15, ear * 0.7), tuck, a, c, 90.0, 4);
+        b.layer(f, 3);
+    }
+}
+
+/// A carrier with a handle (FEFCO 0217): a 1-2-3 bottom; at the top the sides' triangles fold in
+/// and the front and back fold over them, half the depth each, their handle panels (`grip` high,
+/// a hand hole `hole_w` wide) standing up back to back.
+fn handle_box(b: &mut Nb, l: f64, w: f64, h: f64, glue: f64, grip: f64, hole_w: f64) {
+    let (walls, xs) = carton(b, l, w, h, glue, 0.0);
+    snap_bottom(b, walls, xs, l, w, h, 1);
+    let half = w / 2.0;
+    let rise = (w * 0.53).min(l * 0.45);
+    for k in [1, 3] {
+        let (x0, x1) = (xs[k], xs[k + 1]);
+        let xm = (x0 + x1) / 2.0;
+        let tri = b.child("", &[pt(x0 + REL, 0.0), pt(x1 - REL, 0.0), pt(xm, -rise)], walls[k], pt(x0 + REL, 0.0), pt(x1 - REL, 0.0), 90.0, 4);
+        b.layer(tri, 1);
+        let sw = (0.5 * MM).max(w * 0.008);
+        hole(b, tri, rect_pts(xm - sw, -rise * 0.6, xm + sw, -1.0 * MM));
+    }
+    let grip = grip.clamp(10.0 * MM, (l * 1.5).max(10.0 * MM));
+    for k in [0, 2] {
+        let (x0, x1) = (xs[k], xs[k + 1]);
+        let roof = b.child("Tapa", &rect_pts(x0, -half, x1, 0.0), walls[k], pt(x0, 0.0), pt(x1, 0.0), 90.0, 5);
+        let c = (grip * 0.3).min(l * 0.12);
+        let pts = [pt(x0, -half), pt(x1, -half), pt(x1, -half - grip + c), pt(x1 - c, -half - grip), pt(x0 + c, -half - grip), pt(x0, -half - grip + c)];
+        // Standing up (a hair past upright, so the two meet at their foot and part at the top).
+        let grip_panel = b.child("Asa", &pts, roof, pt(x0, -half), pt(x1, -half), -91.0, 6);
+        let hw = hole_w.min(l - 2.0 * c - 4.0 * MM);
+        if hw > 3.0 * MM {
+            let hh = (grip * 0.32).min(24.0 * MM).min(hw);
+            hole(b, grip_panel, rounded_rect(pt((x0 + x1) / 2.0, -half - grip * 0.55), hw, hh, hh / 2.0));
+        }
+    }
+}
+
+/// A tuck box with a hang tab: the back rises `tab` above the top, doubled by a flap folded down
+/// behind it (glued), both with a euro slot for a hook; the lid is on the front (its tuck goes in
+/// behind the back) and the bottom on the back; a window in the front.
+#[allow(clippy::too_many_arguments)]
+fn hanging_box(b: &mut Nb, l: f64, w: f64, h: f64, tuck: f64, glue: f64, tab: f64, window_pct: f64) {
+    let tab = tab.clamp(8.0 * MM, (h * 1.5).max(8.0 * MM));
+    let (walls, xs) = carton(b, l, w, h, glue, tab);
+    let (x0, x1) = (xs[0], xs[1]);
+    let backing = b.child("", &rect_pts(x0 + REL, -2.0 * tab + 1.0 * MM, x1 - REL, -tab), walls[0], pt(x0 + REL, -tab), pt(x1 - REL, -tab), 180.0, 0);
+    b.glue(backing);
+    // The hook's hole in both layers, mirrored about their fold so they meet.
+    let slot = euro_slot((l * 0.42).min(tab * 1.6).min(34.0 * MM));
+    let (xm, yc) = ((x0 + x1) / 2.0, -tab * 0.55);
+    hole(b, walls[0], slot.iter().map(|p| pt(xm + p.x, yc + p.y)).collect());
+    hole(b, backing, slot.iter().map(|p| pt(xm + p.x, -2.0 * tab - yc - p.y)).collect());
+    tuck_end(b, walls, xs, 2, true, w, h, tuck, 1);
+    tuck_end(b, walls, xs, 0, false, w, h, tuck, 1);
+    window(b, walls[2], Rect::new(xs[2], 0.0, xs[3], h), window_pct);
+}
+
+/// A counter display: a tray with a low front (`front` high), a tall back (`h` high and a header
+/// `header` above it, its corners rounded) and side walls sloping between them, each with flaps
+/// glued inside the front and the back (half their width).
+fn display_box(b: &mut Nb, l: f64, w: f64, h: f64, front: f64, header: f64) {
+    let f = front.clamp(3.0 * MM, h);
+    let base = b.root("Base", &rect_pts(0.0, 0.0, l, w));
+    let top = h + header.max(0.0);
+    let r = if header > 1.0 * MM { (header * 0.5).min(l * 0.12) } else { 0.0 };
+    let mut back = BezPath::new();
+    back.move_to(pt(0.0, 0.0));
+    back.line_to(pt(l, 0.0));
+    back.line_to(pt(l, -top + r));
+    if r > 0.0 {
+        back.quad_to(pt(l, -top), pt(l - r, -top));
+    }
+    back.line_to(pt(r, -top));
+    if r > 0.0 {
+        back.quad_to(pt(0.0, -top), pt(0.0, -top + r));
+    }
+    back.close_path();
+    b.child_path("Trasera", back, base, pt(0.0, 0.0), pt(l, 0.0), 90.0, 0);
+    b.child("Frente", &rect_pts(0.0, w, l, w + f), base, pt(0.0, w), pt(l, w), 90.0, 0);
+    let depth = (l / 2.0 - REL).max(3.0 * MM);
+    for (xe, s) in [(0.0, -1.0), (l, 1.0)] {
+        let side = b.child("Lateral", &[pt(xe, 0.0), pt(xe, w), pt(xe + s * f, w), pt(xe + s * h, 0.0)], base, pt(xe, 0.0), pt(xe, w), 90.0, 1);
+        for (y, hh) in [(0.0, h), (w, f)] {
+            let (a, c) = (pt(xe + s * REL, y), pt(xe + s * (hh - REL), y));
+            let g = b.child_path("", flap(a, c, pt(xe + s * hh / 2.0, w / 2.0), depth, 0.08, 0.0), side, a, c, 90.0, 2);
+            b.glue(g);
+        }
+    }
+}
+
+/// Turns a folded piece (the panels from `root`) so that the line from `bottom` to `top` (where
+/// they are once folded, before turning) points up.
+fn stand_up(b: &mut Nb, root: usize, top: V3, bottom: V3) {
+    let a = top.sub(bottom).norm();
+    let up = V3::new(0.0, -1.0, 0.0);
+    let mut axis = a.cross(up);
+    let (s, c) = (axis.len(), a.dot(up));
+    if s < 1e-9 {
+        if c > 0.0 {
+            return;
+        }
+        axis = V3::new(1.0, 0.0, 0.0);
+    }
+    let pivot = V3::from(centroid(&b.panels[root].outline));
+    if let Some(r) = b.roots.iter_mut().find(|r| r.panel == root) {
+        r.axis = axis.norm();
+        r.angle = s.atan2(c).to_degrees();
+        r.pivot = pivot;
+        r.shift = V3::ZERO;
+    }
+}
+
+/// A cone (a frustum when both diameters, `top` and `bottom`, are more than 0), `h` high: a fan
+/// of facets round its point with a glue flap, closed at the bottom (`caps` 1) or at both ends
+/// (2) by polygons glued to teeth on the facets.
+fn cone(b: &mut Nb, top: f64, bottom: f64, h: f64, caps: u8, glue: f64) {
+    use std::f64::consts::{PI, TAU};
+    let n = 48usize;
+    let wide_top = top > bottom;
+    let rw = (top.max(bottom) / 2.0).max(2.0 * MM);
+    let mut rn = (top.min(bottom) / 2.0).clamp(0.0, rw - 0.2 * MM);
+    if rn < 0.3 * MM {
+        rn = 0.0;
+    }
+    let h = h.max(2.0 * MM);
+    // Its point (where the slant lines meet), the slant edges and each facet's angle in the net.
+    let full = h * rw / (rw - rn);
+    let ew = (full * full + rw * rw).sqrt();
+    let en = ew * rn / rw;
+    let side = 2.0 * rw * (PI / n as f64).sin();
+    let beta = 2.0 * (side / (2.0 * ew)).clamp(-1.0, 1.0).asin();
+    // The fold between neighbouring facets, from their normals.
+    let corner = |k: usize| {
+        let a = TAU * k as f64 / n as f64;
+        V3::new(rw * a.cos(), rw * a.sin(), 0.0)
+    };
+    let apex = V3::new(0.0, 0.0, full);
+    let normal = |k: usize| corner(k).sub(apex).cross(corner(k + 1).sub(apex)).norm();
+    let fold = normal(0).dot(normal(1)).clamp(-1.0, 1.0).acos().to_degrees();
+    // The facets fan round the point, the middle one hanging straight down.
+    let m = n / 2;
+    let rayf = |k: f64, r: f64| {
+        let a = PI / 2.0 + (k - m as f64 - 0.5) * beta;
+        pt(r * a.cos(), r * a.sin())
+    };
+    let ray = |k: usize, r: f64| rayf(k as f64, r);
+    let facet = |k: usize| -> Vec<Point> {
+        if rn > 0.0 {
+            vec![ray(k, en), ray(k, ew), ray(k + 1, ew), ray(k + 1, en)]
+        } else {
+            vec![Point::ZERO, ray(k, ew), ray(k + 1, ew)]
+        }
+    };
+    let mut ids = vec![0usize; n];
+    ids[m] = b.root("Cuerpo", &facet(m));
+    b.panels[ids[m]].soft = true;
+    for k in m + 1..n {
+        ids[k] = b.child("", &facet(k), ids[k - 1], ray(k, en), ray(k, ew), fold, 0);
+        b.panels[ids[k]].soft = true;
+    }
+    for k in (0..m).rev() {
+        ids[k] = b.child("", &facet(k), ids[k + 1], ray(k + 1, en), ray(k + 1, ew), fold, 0);
+        b.panels[ids[k]].soft = true;
+    }
+    // The glue flap: the fan carried on past its last facet, `glue` wide at the wide end (less
+    // towards the point) and a little short of both ends, in slivers that follow the curve.
+    let g = glue.clamp(3.0 * MM, 15.0 * MM);
+    let span = (g / ew).min(PI / 3.0) / beta;
+    let inset = (1.5 * MM).min((ew - en) * 0.1);
+    let (r0, r1) = (en + inset, ew - inset);
+    let mut prev = ids[n - 1];
+    let mut done = 0.0;
+    while done < span - 1e-9 {
+        let step = (span - done).min(1.0);
+        let (k0, k1) = (n as f64 + done, n as f64 + done + step);
+        let pts = [rayf(k0, r0), rayf(k0, r1), rayf(k1, r1), rayf(k1, r0)];
+        let i = b.child(if done == 0.0 { "Pegado" } else { "" }, &pts, prev, pts[0], pts[1], fold, 0);
+        b.glue(i);
+        b.panels[i].soft = done > 0.0;
+        // Not an edge to find a partner for (the caps' teeth).
+        b.panels[i].poly = None;
+        prev = i;
+        done += step;
+    }
+    // The ends closed by polygons on the middle facet: the bottom, and the top too.
+    let alpha = full.atan2(rw * (PI / n as f64).cos()).to_degrees();
+    let mid = centroid_pts(&facet(m));
+    let mut capped = false;
+    for (want, at_top) in [(caps >= 1, false), (caps >= 2, true)] {
+        let wide = at_top == wide_top;
+        if !want || (!wide && rn <= 0.0) {
+            continue;
+        }
+        let r = if wide { ew } else { en };
+        let (a, c) = (ray(m, r), ray(m + 1, r));
+        b.child(if at_top { "Tapa" } else { "Fondo" }, &ngon_on_edge(c, a, n, mid), ids[m], a, c, if wide { 180.0 - alpha } else { alpha }, 1);
+        capped = true;
+    }
+    if capped {
+        add_tabs(b, (glue * 0.4).clamp(2.0 * MM, 6.0 * MM));
+    }
+    // Standing up: the end with the top diameter up.
+    let xf = fold_all(&b.panels, &b.roots, 1.0);
+    let ring = |r: f64| (0..n).fold(V3::ZERO, |s, k| s.add(xf[ids[k]].apply(V3::from(ray(k, r))))).scale(1.0 / n as f64);
+    let (wide_c, narrow_c) = (ring(ew), ring(en));
+    let (up, down) = if wide_top { (wide_c, narrow_c) } else { (narrow_c, wide_c) };
+    stand_up(b, ids[m], up, down);
+}
+
+/// A wedge-shaped tray for a slice of cake, its point at `at`: a triangular base `l` long with an
+/// angle of `alpha`° at the point, walls `h` high round it, ears `ear` deep on the back wall's
+/// ends and a flap at the point (tucked in, or glued when `glued`), and thumb notches `thumb`
+/// across in the side walls. Returns the base.
+#[allow(clippy::too_many_arguments)]
+fn wedge_tray(b: &mut Nb, name: &str, at: Point, l: f64, alpha: f64, h: f64, ear: f64, glued: bool, thumb: f64) -> usize {
+    let hw = l * (alpha.to_radians() / 2.0).tan();
+    let (a, p1, p2) = (at, at + Vec2::new(-hw, l), at + Vec2::new(hw, l));
+    let base = b.root(name, &[a, p2, p1]);
+    let c = centroid_pts(&[a, p1, p2]);
+    let mut walls = vec![];
+    for (p, q, notch, wname) in [(a, p2, thumb, "Lateral"), (p2, p1, 0.0, "Trasera"), (p1, a, thumb, "Lateral")] {
+        let u = (q - p).normalize();
+        let mut nrm = Vec2::new(-u.y, u.x);
+        if (p.midpoint(q) - c).dot(nrm) < 0.0 {
+            nrm = -nrm;
+        }
+        let mut pts = vec![p, q, q + nrm * h];
+        pts.extend(thumb_notch(q + nrm * h, p + nrm * h, p.midpoint(q), notch));
+        pts.push(p + nrm * h);
+        walls.push((b.child(wname, &pts, base, p, q, 90.0, 0), p, q, nrm));
+    }
+    let set = |b: &mut Nb, i: usize| {
+        if glued {
+            b.glue(i);
+        } else {
+            b.layer(i, 1);
+        }
+    };
+    // Ears on the back wall's ends, folded in along the side walls.
+    let (wb, p, q, nrm) = walls[1];
+    let wc = p.midpoint(q) + nrm * (h / 2.0);
+    for e in [q, p] {
+        let (e0, e1) = (e + nrm * REL, e + nrm * (h - REL));
+        let f = b.child_path("", flap(e0, e1, wc, ear, 0.18, 0.0), wb, e0, e1, 90.0 + alpha / 2.0, 1);
+        set(b, f);
+    }
+    // A flap on the first side wall's end at the point, folded in along the other one.
+    let (ws, p, q, nrm) = walls[0];
+    let (e0, e1) = (p + nrm * REL, p + nrm * (h - REL));
+    let f = b.child_path("", flap(e0, e1, p.midpoint(q) + nrm * (h / 2.0), ear.min(l * 0.5), 0.25, 0.0), ws, e0, e1, 180.0 - alpha, 1);
+    set(b, f);
+    base
+}
+
+/// A box for a slice of cake: a wedge tray, and its lid (`clear` % larger, its ears and point's
+/// flap glued, thumb notches in its sides) which turns over onto it once folded.
+fn cake_slice(b: &mut Nb, l: f64, h: f64, alpha: f64, clear: f64, thumb: f64, glue: f64) {
+    let alpha = alpha.clamp(10.0, 120.0);
+    wedge_tray(b, "Base", Point::ZERO, l, alpha, h, h * 0.85, false, 0.0);
+    let k = 1.0 + clear.clamp(0.0, 30.0) / 100.0;
+    let (ll, lh) = (l * k, h * k);
+    let reach = |len: f64, hh: f64| len * (alpha.to_radians() / 2.0).tan() + hh * 1.2;
+    let dx = reach(l, h) + 12.0 * MM + reach(ll, lh);
+    let lid = wedge_tray(b, "Tapa", pt(dx, 0.0), ll, alpha, lh, glue.clamp(5.0 * MM, (lh * 0.9).max(5.0 * MM)), true, thumb);
+    // Folded, the lid turns over (about its middle line) and sits on the base, a little open.
+    let (cb, cl) = (pt(0.0, l * 2.0 / 3.0), pt(dx, ll * 2.0 / 3.0));
+    if let Some(r) = b.roots.iter_mut().find(|r| r.panel == lid) {
+        r.axis = V3::new(0.0, 1.0, 0.0);
+        r.angle = 180.0;
+        r.pivot = V3::new(cl.x, cl.y, -lh / 2.0);
+        r.shift = V3::new(cb.x - cl.x, cb.y - cl.y, -(h + 12.0 * MM));
+    }
+}
+
+/// A fan of triangles round `point`: the middle one (`first`, on the edge g0–g1) and `right` and
+/// `left` more turned round the point either way, each folded `fold`° on the one before. Returns
+/// the faces at its two ends.
+#[allow(clippy::too_many_arguments)]
+fn fan(b: &mut Nb, g0: Point, g1: Point, point: Point, first: usize, right: usize, left: usize, fold: f64) -> (usize, usize) {
+    let mut step = (g1 - point).atan2() - (g0 - point).atan2();
+    while step > std::f64::consts::PI {
+        step -= std::f64::consts::TAU;
+    }
+    while step < -std::f64::consts::PI {
+        step += std::f64::consts::TAU;
+    }
+    let turn = |p: Point, a: f64| {
+        let (sn, cs) = a.sin_cos();
+        let v = p - point;
+        point + Vec2::new(v.x * cs - v.y * sn, v.x * sn + v.y * cs)
+    };
+    let mut ends = [first; 2];
+    for (e, count, sign) in [(0, right, 1.0), (1, left, -1.0)] {
+        let mut prev = first;
+        for j in 1..=count {
+            let a = step * sign * j as f64;
+            let pts = [turn(g0, a), turn(g1, a), point];
+            // The edge it shares with the one before.
+            let shared = if sign > 0.0 { pts[0] } else { pts[1] };
+            prev = b.child("", &pts, prev, point, shared, fold, 0);
+        }
+        ends[e] = prev;
+    }
+    (ends[0], ends[1])
+}
+
+/// A gem: two pyramids of `n` sides joined at their bases (`d` across the corners), the crown
+/// `crown` % of the height `h` and the pavilion the rest. The two fans of faces share one girdle
+/// edge; glue tabs close the rest, and a tuck closes the crown.
+fn gem(b: &mut Nb, d: f64, h: f64, n: usize, crown: f64, glue: f64) {
+    use std::f64::consts::{PI, TAU};
+    let n = n.clamp(3, 12);
+    let r = (d / 2.0).max(2.0 * MM);
+    let hc = (h * crown.clamp(5.0, 95.0) / 100.0).max(1.0 * MM);
+    let hp = (h - hc).max(1.0 * MM);
+    let s = 2.0 * r * (PI / n as f64).sin();
+    let apo = r * (PI / n as f64).cos();
+    // The folds between neighbouring faces of each pyramid (from their normals), and at the girdle.
+    let corner = |k: usize| {
+        let a = TAU * k as f64 / n as f64;
+        V3::new(r * a.cos(), r * a.sin(), 0.0)
+    };
+    let between = |hh: f64| {
+        let apex = V3::new(0.0, 0.0, hh);
+        let nr = |k: usize| corner(k).sub(apex).cross(corner(k + 1).sub(apex)).norm();
+        nr(0).dot(nr(1)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let girdle = 180.0 - (hc.atan2(apo) + hp.atan2(apo)).to_degrees();
+    // The middle faces share the girdle edge g0–g1: the crown's point above it, the pavilion's below.
+    let (g0, g1) = (pt(-s / 2.0, 0.0), pt(s / 2.0, 0.0));
+    let (ec, ep) = ((hc * hc + r * r).sqrt(), (hp * hp + r * r).sqrt());
+    let pc = pt(0.0, -(ec * ec - s * s / 4.0).max(0.0).sqrt());
+    let pp = pt(0.0, (ep * ep - s * s / 4.0).max(0.0).sqrt());
+    let (right, left) = (n / 2, n - 1 - n / 2);
+    let pav = b.root("", &[g0, g1, pp]);
+    let cr = b.child("", &[g1, g0, pc], pav, g0, g1, girdle, 0);
+    let (pav_end, _) = fan(b, g0, g1, pp, pav, right, left, between(hp));
+    let (crown_end, _) = fan(b, g0, g1, pc, cr, right, left, between(hc));
+    // The seams: the crown's closes with a tuck (it opens there), the pavilion's with a glue
+    // flap; each tapers towards the point so it stays on the face it lies against.
+    for (end, slant, fold, tuck) in [(crown_end, 2.0 * (s / (2.0 * ec)).asin(), between(hc), true), (pav_end, 2.0 * (s / (2.0 * ep)).asin(), between(hp), false)] {
+        let Some(face) = b.panels[end].poly.clone() else { continue };
+        let (a, c) = (face[2], face[1]);
+        let len = a.distance(c).max(1e-6);
+        let u = (c - a) / len;
+        let mut nrm = Vec2::new(-u.y, u.x);
+        if (centroid_pts(&face) - a.midpoint(c)).dot(nrm) > 0.0 {
+            nrm = -nrm;
+        }
+        let cot = 1.0 / slant.tan().max(0.05);
+        let d = (glue * if tuck { 1.2 } else { 1.0 }).clamp(3.0 * MM, 15.0 * MM).min(0.8 * len / (cot * 1.1 + 0.35));
+        let pts = [a, a + u * (d * cot * 1.1) + nrm * d, c - u * (d * 0.35) + nrm * d, c];
+        let f = b.child("", &pts, end, a, c, fold, 1);
+        if tuck {
+            b.layer(f, 1);
+        } else {
+            b.glue(f);
+        }
+        // Not an edge to give a tab to.
+        b.panels[f].poly = None;
+    }
+    add_tabs(b, glue.clamp(3.0 * MM, 10.0 * MM));
+    let xf = fold_all(&b.panels, &b.roots, 1.0);
+    let (top, bottom) = (xf[cr].apply(V3::from(pc)), xf[pav].apply(V3::from(pp)));
+    stand_up(b, pav, top, bottom);
+}
+
+/// An exploding box: a regular polygon (`d` across its flats) with walls `h` high, not glued,
+/// and a lid (`clear` % larger, `lid_h` high, its walls glued at the corners) that holds them up;
+/// once folded the lid turns over onto the base.
+#[allow(clippy::too_many_arguments)]
+fn exploding(b: &mut Nb, d: f64, h: f64, n: usize, lid_h: f64, clear: f64, glue: f64, t: f64) {
+    use std::f64::consts::{PI, TAU};
+    let n = n.clamp(3, 12);
+    let ngon = |c: Point, apo: f64| -> Vec<Point> {
+        let r = apo / (PI / n as f64).cos();
+        let start = PI / 2.0 + PI / n as f64;
+        (0..n)
+            .map(|k| {
+                let a = start + TAU * k as f64 / n as f64;
+                c + Vec2::new(r * a.cos(), r * a.sin())
+            })
+            .collect()
+    };
+    // Walls `hh` high on every edge of the polygon `pts` (its panel `base`).
+    let walls = |b: &mut Nb, pts: &[Point], base: usize, hh: f64| -> Vec<(usize, Point, Point, Vec2)> {
+        let c = centroid_pts(pts);
+        (0..pts.len())
+            .map(|k| {
+                let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
+                let u = (q - p).normalize();
+                let mut nrm = Vec2::new(-u.y, u.x);
+                if (p.midpoint(q) - c).dot(nrm) < 0.0 {
+                    nrm = -nrm;
+                }
+                (b.child(if k == 0 { "Pared" } else { "" }, &[p, q, q + nrm * hh, p + nrm * hh], base, p, q, 90.0, 0), p, q, nrm)
+            })
+            .collect()
+    };
+    let apo = (d / 2.0).max(5.0 * MM);
+    let base_pts = ngon(Point::ZERO, apo);
+    let base = b.root("Base", &base_pts);
+    walls(b, &base_pts, base, h);
+    // The lid beside the base.
+    let k = 1.0 + clear.clamp(0.0, 30.0) / 100.0;
+    let apo2 = apo * k + t;
+    let lid_h = lid_h.clamp(5.0 * MM, h.max(5.0 * MM));
+    let cos = (PI / n as f64).cos();
+    let dx = apo / cos + h + 15.0 * MM + apo2 / cos + lid_h;
+    let lid_pts = ngon(pt(dx, 0.0), apo2);
+    let lid = b.root("Tapa", &lid_pts);
+    let g = glue.clamp(4.0 * MM, (lid_h * 0.9).max(4.0 * MM));
+    for (wi, p, q, nrm) in walls(b, &lid_pts, lid, lid_h) {
+        // A glue flap on its end, folded onto the next wall.
+        let (a, c) = (q + nrm * REL, q + nrm * (lid_h - REL));
+        let f = b.child_path("", flap(a, c, p.midpoint(q) + nrm * (lid_h / 2.0), g, 0.18, 0.0), wi, a, c, 360.0 / n as f64, 1);
+        b.glue(f);
+    }
+    // Folded, the lid turns over (about its upright middle line) and sits on the base, a little
+    // open.
+    if let Some(r) = b.roots.iter_mut().find(|r| r.panel == lid) {
+        r.axis = V3::new(0.0, 1.0, 0.0);
+        r.angle = 180.0;
+        r.pivot = V3::new(dx, 0.0, -lid_h / 2.0);
+        r.shift = V3::new(-dx, 0.0, -(h + 12.0 * MM));
+    }
+}
+
+/// A shopping bag: a paper bag whose faces and hem (`hem` deep, folded in) have two pairs of
+/// holes `hole_d` across for cord handles, `apart` apart, that meet when the hem is folded.
+#[allow(clippy::too_many_arguments)]
+fn shopping_bag(b: &mut Nb, l: f64, w: f64, h: f64, hem: f64, glue: f64, apart: f64, hole_d: f64) {
+    let (faces, hems, hem, xs) = bag(b, l, w, h, hem, glue);
+    if hole_d < 0.5 * MM {
+        return;
+    }
+    let r = hole_d / 2.0;
+    let apart = apart.clamp(hole_d * 2.0, (l - 2.0 * hole_d).max(hole_d * 2.0));
+    let circle = |c: Point| -> Vec<Point> {
+        (0..24)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 24.0;
+                pt(c.x + r * a.cos(), c.y + r * a.sin())
+            })
+            .collect()
+    };
+    for (face, hm, x0, x1) in [(faces[0], hems[0], xs[0], xs[1]), (faces[1], hems[1], xs[3], xs[4])] {
+        let xm = (x0 + x1) / 2.0;
+        for x in [xm - apart / 2.0, xm + apart / 2.0] {
+            hole(b, face, circle(pt(x, hem / 2.0)));
+            hole(b, hm, circle(pt(x, -hem / 2.0)));
+        }
     }
 }
 
@@ -1743,6 +2618,9 @@ impl V3 {
     fn dot(self, o: V3) -> f64 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
+    fn cross(self, o: V3) -> V3 {
+        V3::new(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+    }
     fn len(self) -> f64 {
         self.dot(self).sqrt()
     }
@@ -1884,15 +2762,36 @@ pub struct View3d {
 pub fn render_3d(net: &Net, view: &View3d, tex: Option<(&tiny_skia::Pixmap, Affine)>, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     use crate::render::{skia_color, to_skia_path};
     let mut pm = tiny_skia::Pixmap::new(w.max(8), h.max(8))?;
+    let (w, h) = (pm.width(), pm.height());
     let xfs = fold_all(&net.panels, &net.roots, view.fold);
     // Seen from above when `pitch` is positive (the top tilts towards the viewer).
     let cam = M3::rot(V3::new(1.0, 0.0, 0.0), -view.pitch.to_radians()).then(&M3::rot(V3::new(0.0, 1.0, 0.0), view.yaw.to_radians())).then(&net.up.matrix());
+    // Layers tucked or glued behind a face (tucks, dust flaps, glue flaps, inner walls) sit a hair
+    // further in, towards the middle of the package, so the faces over them hide them.
+    let mids: Vec<V3> = net.panels.iter().enumerate().map(|(i, p)| xfs[i].apply(V3::from(centroid(&p.outline)))).collect();
+    let middle = mids.iter().fold(V3::ZERO, |s, p| s.add(*p)).scale(1.0 / mids.len().max(1) as f64);
+    let size = mids.iter().map(|p| p.dist(middle)).fold(1.0, f64::max);
+    let lift: Vec<V3> = net
+        .panels
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let layer = p.layer.max(u8::from(p.glue));
+            if layer == 0 {
+                return V3::ZERO;
+            }
+            let n = xfs[i].r.mul(V3::new(0.0, 0.0, 1.0));
+            let inward = if n.dot(middle.sub(mids[i])) >= 0.0 { n } else { n.scale(-1.0) };
+            inward.scale(size * 0.004 * layer as f64)
+        })
+        .collect();
+    let place = |i: usize, p: Point| cam.mul(xfs[i].apply(V3::from(p)).add(lift[i]));
     // Every panel's outline in the camera's space.
     let outlines: Vec<Vec<Vec<Point>>> = net.panels.iter().map(|p| flat(&p.outline, 0.4)).collect();
     let mut cam_pts: Vec<Vec<Vec<V3>>> = vec![];
     let mut all: Vec<V3> = vec![];
     for (i, subs) in outlines.iter().enumerate() {
-        let v: Vec<Vec<V3>> = subs.iter().map(|s| s.iter().map(|p| cam.mul(xfs[i].apply(V3::from(*p)))).collect()).collect();
+        let v: Vec<Vec<V3>> = subs.iter().map(|s| s.iter().map(|p| place(i, *p)).collect()).collect();
         all.extend(v.iter().flatten().copied());
         cam_pts.push(v);
     }
@@ -1915,50 +2814,137 @@ pub fn render_3d(net: &Net, view: &View3d, tex: Option<(&tiny_skia::Pixmap, Affi
     order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let light = V3::new(-0.42, -0.62, 0.66).norm();
     let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    // How near each pixel's face is (a face shows only where nothing nearer has been drawn), and
+    // which face that is.
+    let mut depth = vec![f64::NEG_INFINITY; w as usize * h as usize];
+    let mut owner = vec![usize::MAX; w as usize * h as usize];
+    // What that face itself put in the pixel (with its coverage).
+    let mut front = vec![tiny_skia::PremultipliedColorU8::TRANSPARENT; w as usize * h as usize];
+    let tol = radius * 1e-4;
     for (_, i) in order {
         let p = &net.panels[i];
+        let pts: Vec<V3> = cam_pts[i].iter().flatten().copied().collect();
+        if pts.is_empty() {
+            continue;
+        }
+        // The pixels it covers: drawn on its own there, then put in the picture.
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        let (mut z0, mut z1) = (f64::MAX, f64::MIN);
+        for q in &pts {
+            let s = screen(*q);
+            (x0, y0, x1, y1) = (x0.min(s.x), y0.min(s.y), x1.max(s.x), y1.max(s.y));
+            (z0, z1) = (z0.min(q.z), z1.max(q.z));
+        }
+        let (tx0, ty0) = ((x0 - 2.0).floor().max(0.0) as u32, (y0 - 2.0).floor().max(0.0) as u32);
+        let (tx1, ty1) = ((x1 + 2.0).ceil().min(w as f64).max(0.0) as u32, (y1 + 2.0).ceil().min(h as f64).max(0.0) as u32);
+        if tx1 <= tx0 || ty1 <= ty0 {
+            continue;
+        }
+        let (tw, th) = (tx1 - tx0, ty1 - ty0);
+        let off = Vec2::new(-(tx0 as f64), -(ty0 as f64));
         let mut path = BezPath::new();
         for sub in &cam_pts[i] {
             for (j, q) in sub.iter().enumerate() {
                 if j == 0 {
-                    path.move_to(screen(*q));
+                    path.move_to(screen(*q) + off);
                 } else {
-                    path.line_to(screen(*q));
+                    path.line_to(screen(*q) + off);
                 }
             }
             path.close_path();
         }
         let Some(sp) = to_skia_path(&path) else { continue };
+        let Some(mut tile) = tiny_skia::Pixmap::new(tw, th) else { continue };
         let r = cam.then(&xfs[i].r);
         let normal = r.mul(V3::new(0.0, 0.0, 1.0));
-        let front = normal.z > 0.0;
-        // The map from the net's units to the screen for this panel.
-        let o = screen(cam.mul(xfs[i].apply(V3::ZERO)));
-        let ex = screen(cam.mul(xfs[i].apply(V3::new(1.0, 0.0, 0.0)))) - o;
-        let ey = screen(cam.mul(xfs[i].apply(V3::new(0.0, 1.0, 0.0)))) - o;
+        let facing = normal.z > 0.0;
+        // The map from the net's units to the tile for this panel.
+        let o = screen(place(i, Point::ZERO)) + off;
+        let ex = screen(place(i, Point::new(1.0, 0.0))) + off - o;
+        let ey = screen(place(i, Point::new(0.0, 1.0))) + off - o;
         let panel_xf = Affine::new([ex.x, ex.y, ey.x, ey.y, o.x, o.y]);
-        match (front, tex) {
+        match (facing, tex) {
             (true, Some((pic, to_tex))) => {
                 let t = crate::render::skia_xf(panel_xf * to_tex.inverse());
                 paint.shader = tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Bilinear, 1.0, t);
-                pm.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+                tile.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
             }
             _ => {
-                let col = if front { view.outside } else { view.inside };
+                let col = if facing { view.outside } else { view.inside };
                 paint.set_color(skia_color(col));
-                pm.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+                tile.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
             }
         }
         // Shading: the faces turned from the light get darker.
-        let nn = if front { normal } else { normal.scale(-1.0) };
+        let nn = if facing { normal } else { normal.scale(-1.0) };
         let lit = 0.58 + 0.42 * nn.norm().dot(light).max(0.0);
         let shade = ((1.0 - lit) * 0.9).clamp(0.0, 0.8);
         paint.set_color(tiny_skia::Color::from_rgba(0.0, 0.0, 0.0, shade as f32).unwrap_or(tiny_skia::Color::BLACK));
-        pm.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        tile.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
         if !p.soft {
             paint.set_color(tiny_skia::Color::from_rgba8(0, 0, 0, 60));
             let st = tiny_skia::Stroke { width: 0.9, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
-            pm.stroke_path(&sp, &paint, &st, tiny_skia::Transform::identity(), None);
+            tile.stroke_path(&sp, &paint, &st, tiny_skia::Transform::identity(), None);
+        }
+        // Each pixel's depth on the panel's plane.
+        let p0 = pts[0];
+        let depth_at = |sx: f64, sy: f64| -> f64 {
+            if normal.z.abs() < 1e-6 {
+                return (z0 + z1) / 2.0;
+            }
+            let (x, y) = ((sx - cx) / k + c.x, (sy - cy) / k + c.y);
+            (p0.z - (normal.x * (x - p0.x) + normal.y * (y - p0.y)) / normal.z).clamp(z0, z1)
+        };
+        let src = tile.pixels();
+        let dst = pm.pixels_mut();
+        for ty in 0..th {
+            for tx in 0..tw {
+                let s = src[(ty * tw + tx) as usize];
+                if s.alpha() == 0 {
+                    continue;
+                }
+                let (px, py) = (tx0 + tx, ty0 + ty);
+                let at = (py * w + px) as usize;
+                let z = depth_at(px as f64 + 0.5, py as f64 + 0.5);
+                let d = dst[at];
+                let j = owner[at];
+                let f = front[at];
+                let folded_on = j != usize::MAX && (net.panels[j].parent == Some(i) || p.parent == Some(j));
+                let nearer = z >= depth[at] - tol;
+                let px4 = |c: tiny_skia::PremultipliedColorU8| [c.red() as f32, c.green() as f32, c.blue() as f32, c.alpha() as f32];
+                let (sv, dv, fv) = (px4(s), px4(d), px4(f));
+                let (out, mine) = if folded_on && (s.alpha() < 255 || f.alpha() < 255) {
+                    // Two faces meeting at a fold share the pixels along it: this one covers what
+                    // the other leaves, hiding that share of what's behind (no seam between them).
+                    let (a, b) = (fv[3] / 255.0, sv[3] / 255.0);
+                    let b2 = b.min(1.0 - a).max(0.0);
+                    let ks = if b > 0.0 { b2 / b } else { 0.0 };
+                    let kr = if a < 1.0 { b2 / (1.0 - a) } else { 0.0 };
+                    (std::array::from_fn(|c| dv[c] - (dv[c] - fv[c]).max(0.0) * kr + sv[c] * ks), std::array::from_fn(|c| fv[c] + sv[c] * ks))
+                } else if nearer {
+                    // In front of what's there: over it.
+                    (std::array::from_fn(|c| sv[c] + dv[c] * (1.0 - sv[3] / 255.0)), sv)
+                } else {
+                    // Behind: under it, showing only where the nearer face leaves the pixel partly
+                    // uncovered (its anti-aliased edge).
+                    (std::array::from_fn(|c| dv[c] + sv[c] * (1.0 - dv[3] / 255.0)), fv)
+                };
+                let pm8 = |v: [f32; 4]| {
+                    let al = v[3].round().clamp(0.0, 255.0) as u8;
+                    let ch = |x: f32| (x.round().clamp(0.0, 255.0) as u8).min(al);
+                    tiny_skia::PremultipliedColorU8::from_rgba(ch(v[0]), ch(v[1]), ch(v[2]), al)
+                };
+                if let Some(cl) = pm8(out) {
+                    dst[at] = cl;
+                }
+                if folded_on || nearer {
+                    depth[at] = depth[at].max(z);
+                    owner[at] = i;
+                    if let Some(cl) = pm8(mine) {
+                        front[at] = cl;
+                    }
+                }
+            }
         }
     }
     Some(pm)
@@ -1990,7 +2976,9 @@ impl Package {
             }
             PackKind::Pillow => pillow(&mut b, l, w, h, self.glue),
             PackKind::Envelope => envelope(&mut b, self.l.max(10.0), self.h.max(10.0)),
-            PackKind::Bag => bag(&mut b, l, w, h, self.tuck, self.glue),
+            PackKind::Bag => {
+                bag(&mut b, l, w, h, self.tuck, self.glue);
+            }
             PackKind::Matchbox => {
                 matchbox(&mut b, l, w, h, self.glue, t);
                 up = Up::PosZ;
@@ -2037,6 +3025,30 @@ impl Package {
                 up = Up::NegZ;
             }
             PackKind::Curved => curved_box(&mut b, l, w, h, self.ex(0), self.tuck, self.glue, self.ex(1)),
+            PackKind::AutoBottom => auto_bottom(&mut b, l, w, h, self.tuck, self.glue, self.ex(0), false),
+            PackKind::SnapBottom => auto_bottom(&mut b, l, w, h, self.tuck, self.glue, self.ex(0), true),
+            PackKind::Slotted => slotted(&mut b, l, w, h, self.glue, self.ex(0), t),
+            PackKind::RollMailer => {
+                roll_mailer(&mut b, l, w, h, t, self.ex(0));
+                up = Up::NegZ;
+            }
+            PackKind::Handle => handle_box(&mut b, l, w, h, self.glue, self.ex(0), self.ex(1)),
+            PackKind::Hanging => hanging_box(&mut b, l, w, h, self.tuck, self.glue, self.ex(0), self.ex(1)),
+            PackKind::Display => {
+                display_box(&mut b, l, w, h, self.ex(0), self.ex(1));
+                up = Up::NegZ;
+            }
+            PackKind::Cone => cone(&mut b, self.l.max(0.0), self.w.max(0.0), self.h.max(1.0), self.ex(0).round().clamp(0.0, 2.0) as u8, self.glue),
+            PackKind::CakeSlice => {
+                cake_slice(&mut b, l, h, self.ex(0), self.ex(1), self.ex(2), self.glue);
+                up = Up::NegZ;
+            }
+            PackKind::Gem => gem(&mut b, self.l.max(5.0), self.h.max(5.0), self.sides as usize, self.ex(0), self.glue),
+            PackKind::Exploding => {
+                exploding(&mut b, l, h, self.sides as usize, self.ex(0), self.ex(1), self.glue, t);
+                up = Up::NegZ;
+            }
+            PackKind::ShoppingBag => shopping_bag(&mut b, l, w, h, self.tuck, self.glue, self.ex(0), self.ex(1)),
         }
         self.finish(b, up, fonts)
     }
@@ -2566,4 +3578,85 @@ pub fn folds_shut(net: &Net) -> bool {
         return false;
     }
     closes(&net.panels[..n], &net.roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dieline drawn plainly (glue tints, creases dashed, cuts), `px` wide.
+    fn net_picture(net: &Net, px: u32) -> Option<tiny_skia::Pixmap> {
+        use crate::render::to_skia_path;
+        let b = net.bounds;
+        let k = px as f64 / b.width().max(1.0);
+        let (w, h) = (px.max(8), ((b.height() * k).ceil() as u32).max(8));
+        let mut pm = tiny_skia::Pixmap::new(w, h)?;
+        pm.fill(tiny_skia::Color::WHITE);
+        let xf = crate::render::skia_xf(Affine::scale(k) * Affine::translate((-b.x0, -b.y0)));
+        let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+        for p in net.panels.iter().filter(|p| p.glue) {
+            if let Some(sp) = to_skia_path(&p.outline) {
+                paint.set_color_rgba8(0, 140, 220, 40);
+                pm.fill_path(&sp, &paint, tiny_skia::FillRule::Winding, xf, None);
+            }
+        }
+        let mut st = tiny_skia::Stroke { width: (1.2 / k) as f32, ..Default::default() };
+        st.dash = tiny_skia::StrokeDash::new(vec![(4.0 / k) as f32, (3.0 / k) as f32], 0.0);
+        paint.set_color_rgba8(0, 159, 227, 255);
+        for c in &net.creases {
+            if let Some(sp) = to_skia_path(c) {
+                pm.stroke_path(&sp, &paint, &st, xf, None);
+            }
+        }
+        st.dash = None;
+        paint.set_color_rgba8(230, 0, 126, 255);
+        for c in &net.cuts {
+            if let Some(sp) = to_skia_path(c) {
+                pm.stroke_path(&sp, &paint, &st, xf, None);
+            }
+        }
+        Some(pm)
+    }
+
+    /// Every kind builds a dieline (faces, a cut, folds), folds up in 3D and exports.
+    /// PRESSCRAFT_PACK_PREVIEW=<folder> also writes each kind's net and folded views there.
+    #[test]
+    fn every_kind_folds_and_renders() {
+        let fonts = FontDb::quick();
+        let dir = std::env::var_os("PRESSCRAFT_PACK_PREVIEW").map(std::path::PathBuf::from);
+        if let Some(d) = &dir {
+            let _ = std::fs::create_dir_all(d);
+        }
+        for kind in PackKind::ALL {
+            assert!(crate::icons::exists(kind.icon()), "{}: no icon {}", kind.name(), kind.icon());
+        }
+        if let Some(d) = &dir {
+            for (name, svg) in crate::icons::PACK_ICONS {
+                if let Some(pm) = crate::icons::rasterize(&svg.replace("currentColor", "#202020"), 96) {
+                    let _ = pm.save_png(d.join(format!("icon-{name}.png")));
+                }
+            }
+        }
+        for (n, kind) in PackKind::ALL.iter().enumerate() {
+            let p = Package::new(*kind);
+            let net = p.build(&fonts);
+            assert!(!net.panels.is_empty() && !net.cuts.is_empty() && !net.creases.is_empty(), "{}: no dieline", kind.name());
+            assert!(net.bounds.width() > 0.0 && net.bounds.height() > 0.0, "{}: no box", kind.name());
+            let view = View3d { fold: 1.0, yaw: -34.0, pitch: 22.0, outside: Rgba::hex(0xF2D16B), inside: Rgba::hex(0x8A7A5A) };
+            let pm = render_3d(&net, &view, None, 160, 120).expect("3D");
+            assert!(pm.pixels().iter().filter(|c| c.alpha() > 0).count() > 1500, "{}: nothing drawn in 3D", kind.name());
+            assert!(svg_file(&net, &p).contains("id=\"Corte\"") && dxf(&net).contains("CORTE") && pdf(&net, &p).starts_with(b"%PDF-"), "{}: exports", kind.name());
+            let Some(d) = &dir else { continue };
+            let stem = format!("{n:02}-{:?}", kind);
+            if let Some(pm) = net_picture(&net, 1400) {
+                let _ = pm.save_png(d.join(format!("{stem}-net.png")));
+            }
+            for (tag, fold, yaw, pitch) in [("a", 1.0, -34.0, 22.0), ("b", 1.0, 146.0, 30.0), ("c", 0.55, -34.0, 22.0), ("d", 1.0, -34.0, -40.0)] {
+                let v = View3d { fold, yaw, pitch, ..view };
+                if let Some(pm) = render_3d(&net, &v, None, 700, 560) {
+                    let _ = pm.save_png(d.join(format!("{stem}-3d{tag}.png")));
+                }
+            }
+        }
+    }
 }

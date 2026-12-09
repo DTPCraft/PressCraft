@@ -97,6 +97,8 @@ pub enum Tool {
     Code,
     /// Math: a formula where clicked (or the one clicked chosen).
     Formula,
+    /// Deck: the views of a presentation, drawn and chosen on the Lienzo.
+    Deck,
 }
 
 pub struct ToolInfo {
@@ -129,7 +131,7 @@ pub fn info(t: Tool) -> ToolInfo {
         // drag makes a text frame for paragraphs.
         Tool::ArtText => i("Texto", "type", 'T'),
         Tool::FrameText => i("Marco de texto", "text-cursor-input", 'T'),
-        Tool::Gradient => i("Relleno", "blend", 'G'),
+        Tool::Gradient => i("Relleno", "paint-bucket", 'G'),
         Tool::Fill => i("Aplicar relleno", "paint-bucket", 'K'),
         Tool::Knife => i("Cuchilla", "knife", 'C'),
         Tool::RectFrame => i("Marco rectangular de imagen", "frame", 'F'),
@@ -158,7 +160,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Stitch => i("Puntadas", "stitch-needle", 'U'),
         Tool::Calligraphic => i("Línea caligráfica", "calligraphy", 'B'),
         Tool::Mesh => i("Relleno de malla", "mesh", ' '),
-        Tool::Outline => i("Trazado", "outline-pen", 'Q'),
+        Tool::Outline => i("Trazado", "stroke-ribbon", 'Q'),
         Tool::Transparency => i("Transparencia", "transparency", ' '),
         Tool::Shadow => i("Sombra", "shadow", ' '),
         Tool::Extrude => i("Extrusión", "extrude", ' '),
@@ -177,6 +179,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Measure => i("Medir", "ruler", ' '),
         Tool::Code => i("Código", "code-tool", 'Q'),
         Tool::Formula => i("Fórmula", "formula", 'F'),
+        Tool::Deck => i("Vistas", "deck-frame", ' '),
     }
 }
 
@@ -219,7 +222,9 @@ pub const FLOW: &[Tool] = &[
 ];
 // 4 — Fill, outline and the eyedropper (each on its own button). Effects (transparency, shadow,
 // extrusion, envelope) have no tool: they're set in the options and edited on the chosen object.
-const FILLS: Group = Group { name: "Relleno", tools: &[Tool::Gradient, Tool::Fill] };
+// «Aplicar relleno» was removed (2026-12-08): Relleno keeps all its options, with that tool's icon.
+const FILLS: Group = Group { name: "Relleno", tools: &[Tool::Gradient] };
+const DECK: Group = Group { name: "Vistas", tools: &[Tool::Deck] };
 const OUTLINE: Group = Group { name: "Trazado", tools: &[Tool::Outline] };
 const EYEDROPPER: Group = Group { name: "Cuentagotas", tools: &[Tool::Eyedropper] };
 // 6 — Pages, and cutting: crop, knife, eraser and silhouette (contour).
@@ -367,6 +372,12 @@ pub fn groups_for(p: Persona) -> Vec<Option<&'static Group>> {
         // Math: the selection, the formula tool, text, the view.
         Persona::Math => vec![Some(&MOVE), None, Some(&FORMULA), None, Some(&ART_TEXT), None, Some(&VIEW)],
         Persona::Ai => vec![Some(&MOVE), None, Some(&ART_TEXT), None, Some(&VIEW)],
+        // Font: the selection, the pen and the shapes that draw the glyphs, cutting, the view and
+        // the Lienzo (a glyph's advance).
+        Persona::Font => vec![Some(&MOVE), None, Some(&DRAW), Some(&*FORMS), None, Some(&CUT), Some(&DIMENSION), None, Some(&VIEW), None, Some(&PAGES)],
+        // Deck: the selection, what makes the content (text, shapes, the pen, fills and strokes),
+        // the views, and the view.
+        Persona::Deck => vec![Some(&MOVE), None, Some(&ART_TEXT), Some(&*FORMS), Some(&DRAW), None, Some(&FILLS), Some(&OUTLINE), None, Some(&DECK), None, Some(&VIEW)],
     }
 }
 
@@ -432,7 +443,8 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Measure => "Arrastra de un punto a otro: la distancia y el ángulo se ven al momento, y dónde cruza los objetos.",
         Tool::Dimension => "Clic en dos puntos y donde va la línea para medir; los puntos se anclan a los objetos y la cota los sigue. Angular: vértice, cada lado y el arco. Segmento: clic en un segmento.",
         Tool::Code => "Clic en el Lienzo: el código elegido, con los datos y el aspecto de las opciones (su vista previa está en ellas). Clic en un código lo elige para cambiarlo.",
-        Tool::Formula => "Clic en el Lienzo: la fórmula escrita en las opciones (su vista previa está en ellas). Clic en una fórmula la elige para cambiarla."
+        Tool::Formula => "Clic en el Lienzo: una fórmula nueva, escrita ahí mismo. Clic en una fórmula: la editas en el Lienzo (las flechas y Tab la recorren; Esc termina).",
+        Tool::Deck => "Arrastra en el Lienzo para marcar una vista de la presentación; clic en una para elegirla y arrástrala para moverla."
     }
 }
 
@@ -509,6 +521,9 @@ pub enum NodePart {
 
 pub enum Drag {
     None,
+    /// Deck: a new view being drawn, and a view being moved.
+    DeckNew { page: usize, start: Point, cur: Point },
+    DeckMove { page: usize, index: usize, start: Point },
     Pan { start_pan: Vec2, start: Pos2 },
     Marquee { page: usize, start: Point, cur: Point, add: bool },
     MoveSel { page: usize, start: Point, orig: Vec<(u64, Node)>, bounds: kurbo::Rect, moved: bool, was_dirty: bool },
@@ -711,6 +726,8 @@ pub enum ShapeHandle {
     Apex,
     /// A gear's pitch (0), clearance (1) and root (2) circles.
     Gear(u8),
+    /// The shape of an ornamental rectangle corner (how far it reaches or cuts in).
+    CornerShape(usize),
 }
 
 /// The handles of a live shape (its own units), `min_off` the least they sit from a corner.
@@ -726,6 +743,19 @@ pub fn shape_handles(s: &ShapeData, min_off: f64) -> Vec<(ShapeHandle, Point)> {
                 .map(|(i, (cx, cy, dx, dy))| {
                     let off = radii[i].max(min_off);
                     (ShapeHandle::Corner(i), Point::new(cx + dx * off, cy + dy * off))
+                })
+                .chain({
+                    // Ornamental corners: a round handle shapes each one.
+                    let kinds = match &s.geom {
+                        Geom::Rect { ck: Some(k), .. } => *k,
+                        _ => [CornerKind::Rounded; 4],
+                    };
+                    let frames = crate::model_ext::corner_frames(kurbo::Rect::new(0.0, 0.0, w, h));
+                    (0..4).filter_map(move |i| {
+                        let (hx, hy) = kinds[i].shape_handle().filter(|_| radii[i] > 0.0)?;
+                        let (p, u, v) = frames[i];
+                        Some((ShapeHandle::CornerShape(i), p + u * (hx * radii[i]) + v * (hy * radii[i])))
+                    })
                 })
                 .collect()
         }
@@ -772,6 +802,26 @@ pub fn has_shape_handles(g: &Geom) -> bool {
 pub fn drag_shape_handle(geom: &mut Geom, handle: ShapeHandle, start: Point, p: Point, corners: &[usize], xf: &mut Xf) {
     let radii = geom.rect_radii();
     match (handle, geom) {
+        (ShapeHandle::CornerShape(i), Geom::Rect { w, h, ck: Some(kinds), .. }) => {
+            // The shape where the pointer is, along the corner's diagonal: for this corner, the
+            // chosen ones, or every corner cut the same way.
+            let i = i % 4;
+            let rad = radii.map(|r| r[i]).unwrap_or(0.0);
+            if rad <= 0.0 {
+                return;
+            }
+            let (c, u, v) = crate::model_ext::corner_frames(kurbo::Rect::new(0.0, 0.0, *w, *h))[i];
+            let d = p - c;
+            let v_new = kinds[i].shape_at((d.dot(u) / rad, d.dot(v) / rad));
+            let k0 = kinds[i];
+            for j in 0..4 {
+                let wanted = if corners.is_empty() || corners.len() >= 4 { kinds[j].same(k0) } else { corners.contains(&j) && kinds[j].same(k0) };
+                if j == i || wanted {
+                    kinds[j] = kinds[j].with_shape(v_new);
+                }
+            }
+            let _ = start;
+        }
         (ShapeHandle::Corner(i), Geom::Rect { w, h, r, rc, .. }) => {
             let dirs = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
             let (dx, dy) = dirs[i % 4];
@@ -851,7 +901,7 @@ pub fn drag_shape_handle(geom: &mut Geom, handle: ShapeHandle, start: Point, p: 
 /// tools that draw shapes (what they just drew stays selected and can be resized, turned and
 /// flipped at once, as in Affinity).
 pub fn shows_handles(tool: Tool) -> bool {
-    matches!(tool, Tool::Move | Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Shape(_) | Tool::Line | Tool::RectFrame | Tool::EllipseFrame | Tool::Gradient | Tool::Outline | Tool::PageTool)
+    matches!(tool, Tool::Move | Tool::Rect | Tool::Ellipse | Tool::Polygon | Tool::Star | Tool::Shape(_) | Tool::Line | Tool::RectFrame | Tool::EllipseFrame | Tool::Gradient | Tool::Outline | Tool::PageTool | Tool::Eyedropper)
 }
 
 /// The node under `pt` on a page (top first). Picks the object inside its layer, or the deepest
@@ -1186,262 +1236,8 @@ pub fn snap_point(tab: &DocTab, page: usize, p: Point, tol: f64, skip: &[u64]) -
     (out, lines)
 }
 
-/// What snaps, as Inkscape's snap controls and Affinity's snapping manager let you choose (the
-/// magnet's list in the top bar and Visualización ▸ Ajuste); saved with the settings.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct SnapOpts {
-    /// The page's edges and middle.
-    pub page: bool,
-    /// Margins, columns and their gutters, and the bleed.
-    pub margins: bool,
-    /// Guides (the page's and its master's).
-    pub guides: bool,
-    /// The grid, while it shows.
-    pub grid: bool,
-    /// Other objects' edges (their boxes).
-    pub bounds: bool,
-    /// Other objects' middles.
-    pub centers: bool,
-    /// Other objects' nodes (the points of their outlines).
-    pub nodes: bool,
-    /// Whole points (the pixels of a Pixel document): what doesn't snap to anything lands on
-    /// them.
-    pub pixels: bool,
-    /// Show where it snapped.
-    pub show: bool,
-    /// How near it has to come to snap, in screen points.
-    pub radius: f32,
-}
-
-impl Default for SnapOpts {
-    fn default() -> Self {
-        SnapOpts { page: true, margins: true, guides: true, grid: true, bounds: true, centers: true, nodes: true, pixels: false, show: true, radius: 6.0 }
-    }
-}
-
-impl SnapOpts {
-    /// The options with their names, for the magnet's list and the menu (index, name, help).
-    pub const NAMES: [(&'static str, &'static str); 9] = [
-        ("Bordes y centro del Lienzo", "Los bordes del Lienzo y sus líneas centrales"),
-        ("Márgenes, columnas y sangrado", "Los márgenes, cada columna y su medianil, y el sangrado"),
-        ("Guías", "Las guías del Lienzo y las de su maestra"),
-        ("Cuadrícula", "Las líneas de la cuadrícula mientras se ve"),
-        ("Bordes de los objetos", "Los lados de la caja de cada objeto"),
-        ("Centros de los objetos", "El centro de cada objeto"),
-        ("Nodos de los trazados", "Los puntos de los trazados de los objetos"),
-        ("Puntos enteros (píxeles)", "Lo que no se ajusta a nada cae en puntos enteros, o en los píxeles de un documento de píxeles"),
-        ("Mostrar el ajuste", "Las líneas y puntos donde se ajusta"),
-    ];
-    pub fn get(&self, i: usize) -> bool {
-        [self.page, self.margins, self.guides, self.grid, self.bounds, self.centers, self.nodes, self.pixels, self.show].get(i).copied().unwrap_or(false)
-    }
-    pub fn flip(&mut self, i: usize) {
-        let v = match i {
-            0 => &mut self.page,
-            1 => &mut self.margins,
-            2 => &mut self.guides,
-            3 => &mut self.grid,
-            4 => &mut self.bounds,
-            5 => &mut self.centers,
-            6 => &mut self.nodes,
-            7 => &mut self.pixels,
-            _ => &mut self.show,
-        };
-        *v = !*v;
-    }
-}
-
-/// What can be snapped to on a page.
-pub struct SnapTargets {
-    pub xs: Vec<f64>,
-    pub ys: Vec<f64>,
-    pub pts: Vec<Point>,
-    /// The grid's step and origin (the page's rulers' zero), when it snaps.
-    pub grid: Option<(f64, Point)>,
-    /// What positions are rounded to (whole points or pixels), when asked.
-    pub unit: Option<f64>,
-}
-
-/// The points of an object's outline (its nodes), on the page.
-fn node_points(n: &Node, out: &mut Vec<Point>) {
-    match &n.kind {
-        Kind::Group => {
-            for c in &n.children {
-                if c.visible {
-                    node_points(c, out);
-                }
-            }
-        }
-        Kind::Shape(s) => {
-            let a = s.xf.a();
-            for el in s.geom.to_bez().elements() {
-                match el {
-                    kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) | kurbo::PathEl::QuadTo(_, p) | kurbo::PathEl::CurveTo(_, _, p) => out.push(a * *p),
-                    kurbo::PathEl::ClosePath => {}
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// What snaps on page `page` with the options `o` (the objects in `skip` left out); the grid
-/// only while it shows.
-pub fn snap_targets(tab: &DocTab, page: usize, skip: &[u64], o: &SnapOpts, grid_shown: bool) -> SnapTargets {
-    let Some(p) = tab.pages().get(page) else { return SnapTargets { xs: vec![], ys: vec![], pts: vec![], grid: None, unit: None } };
-    let (mut xs, mut ys) = (vec![], vec![]);
-    if o.page {
-        xs.extend([0.0, p.w / 2.0, p.w]);
-        ys.extend([0.0, p.h / 2.0, p.h]);
-    }
-    if o.margins {
-        let [t, l, b, r] = p.margins;
-        let (l, r) = if !tab.masters_view && tab.doc.is_left_page(page) { (r, l) } else { (l, r) };
-        xs.extend([l, p.w - r]);
-        ys.extend([t, p.h - b]);
-        if p.columns > 1 {
-            let n = p.columns as f64;
-            let cw = (p.w - l - r - p.gutter * (n - 1.0)) / n;
-            for c in 1..p.columns {
-                let x0 = l + c as f64 * (cw + p.gutter) - p.gutter;
-                xs.extend([x0, x0 + p.gutter]);
-            }
-        }
-        let bleed = tab.doc.bleed;
-        if bleed > 0.0 {
-            xs.extend([-bleed, p.w + bleed]);
-            ys.extend([-bleed, p.h + bleed]);
-        }
-    }
-    if o.guides {
-        let master = if tab.masters_view { None } else { p.master.and_then(|m| tab.doc.masters.get(m)) };
-        for g in p.guides.iter().chain(master.map(|m| m.guides.iter()).into_iter().flatten()) {
-            if g.vertical {
-                xs.push(g.pos);
-            } else {
-                ys.push(g.pos);
-            }
-        }
-    }
-    let mut pts = vec![];
-    if o.bounds || o.centers || o.nodes {
-        for layer in &p.layers {
-            let items: Vec<&Node> = if layer.is_group() { layer.children.iter().collect() } else { vec![layer] };
-            for c in items {
-                if skip.contains(&c.id) || !c.visible {
-                    continue;
-                }
-                if let Some(b) = c.page_bounds() {
-                    if o.bounds {
-                        xs.extend([b.x0, b.x1]);
-                        ys.extend([b.y0, b.y1]);
-                    }
-                    if o.centers {
-                        xs.push(b.center().x);
-                        ys.push(b.center().y);
-                    }
-                }
-                if o.nodes && pts.len() < 5000 {
-                    node_points(c, &mut pts);
-                }
-            }
-        }
-    }
-    let grid = (o.grid && grid_shown).then(|| (tab.doc.look.grid_size.max(0.25), p.zero()));
-    let unit = o.pixels.then(|| if tab.doc.kind == DocKind::Pixel { 72.0 / tab.doc.dpi.max(1.0) } else { 1.0 });
-    SnapTargets { xs, ys, pts, grid, unit }
-}
-
-impl SnapTargets {
-    /// The nearest line to `v` within `tol` on one axis (across: x), the grid's among them.
-    fn axis(&self, across: bool, v: f64, tol: f64) -> Option<f64> {
-        let cands = if across { &self.xs } else { &self.ys };
-        let mut best = cands.iter().copied().filter(|c| (c - v).abs() <= tol).min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()));
-        if let Some((step, z)) = self.grid {
-            let o = if across { z.x } else { z.y };
-            let g = o + ((v - o) / step).round() * step;
-            if (g - v).abs() <= tol && best.map(|b| (g - v).abs() < (b - v).abs()).unwrap_or(true) {
-                best = Some(g);
-            }
-        }
-        best
-    }
-    fn round(&self, v: f64) -> f64 {
-        self.unit.map(|u| (v / u).round() * u).unwrap_or(v)
-    }
-    /// A point snapped: onto a node when one is near, else each axis on its own (then onto
-    /// whole units when asked). Returns the point, the lines it landed on and the node.
-    pub fn point(&self, p: Point, tol: f64) -> (Point, Vec<(bool, f64)>, Option<Point>) {
-        if let Some(q) = self.pts.iter().copied().filter(|q| q.distance(p) <= tol).min_by(|a, b| a.distance(p).total_cmp(&b.distance(p))) {
-            return (q, vec![], Some(q));
-        }
-        let mut out = p;
-        let mut lines = vec![];
-        match self.axis(true, p.x, tol) {
-            Some(x) => {
-                out.x = x;
-                lines.push((true, x));
-            }
-            None => out.x = self.round(p.x),
-        }
-        match self.axis(false, p.y, tol) {
-            Some(y) => {
-                out.y = y;
-                lines.push((false, y));
-            }
-            None => out.y = self.round(p.y),
-        }
-        (out, lines, None)
-    }
-    /// A box (`moving`, moved by `delta`) snapped by its corners and middle onto nodes, else by
-    /// its edges and middle onto lines (then onto whole units when asked).
-    pub fn moved(&self, moving: kurbo::Rect, delta: kurbo::Vec2, tol: f64) -> (kurbo::Vec2, Vec<(bool, f64)>, Option<Point>) {
-        let m = moving + delta;
-        let refs = [Point::new(m.x0, m.y0), Point::new(m.x1, m.y0), Point::new(m.x1, m.y1), Point::new(m.x0, m.y1), m.center()];
-        let mut near: Option<(f64, kurbo::Vec2, Point)> = None;
-        for r in refs {
-            for q in &self.pts {
-                let d = q.distance(r);
-                if d <= tol && near.map(|b| d < b.0).unwrap_or(true) {
-                    near = Some((d, *q - r, *q));
-                }
-            }
-        }
-        if let Some((_, d, q)) = near {
-            return (delta + d, vec![], Some(q));
-        }
-        let best = |across: bool, edges: [f64; 3]| -> Option<(f64, f64)> {
-            let mut b: Option<(f64, f64)> = None;
-            for e in edges {
-                if let Some(c) = self.axis(across, e, tol) {
-                    let d = c - e;
-                    if b.map(|x| d.abs() < x.0.abs()).unwrap_or(true) {
-                        b = Some((d, c));
-                    }
-                }
-            }
-            b
-        };
-        let mut out = delta;
-        let mut lines = vec![];
-        match best(true, [m.x0, m.center().x, m.x1]) {
-            Some((d, c)) => {
-                out.x += d;
-                lines.push((true, c));
-            }
-            None => out.x += self.round(m.x0) - m.x0,
-        }
-        match best(false, [m.y0, m.center().y, m.y1]) {
-            Some((d, c)) => {
-                out.y += d;
-                lines.push((false, c));
-            }
-            None => out.y += self.round(m.y0) - m.y0,
-        }
-        (out, lines, None)
-    }
-}
+// Snapping lives in snapping.rs (every kind of target, chosen in the magnet's list).
+pub use crate::snapping::{snap_targets, SnapOpts};
 
 pub fn constrain(start: Point, p: Point, square: bool, center: bool) -> kurbo::Rect {
     let mut d = p - start;

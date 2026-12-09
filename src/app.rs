@@ -51,11 +51,15 @@ pub enum Persona {
     Math,
     /// An assistant (Claude, or any model) working on the document.
     Ai,
+    /// Fonts: a Lienzo per glyph, drawn with the drawing tools, exported as TTF, OTF or WOFF.
+    Font,
+    /// Zooming presentations: views of a large Lienzo the camera flies between.
+    Deck,
 }
 
 impl Persona {
     /// In the order the person set: Draw, Form, Pixel, Trace, Board, Chart, Graph, Pack, Stitch.
-    pub const ALL: [Persona; 12] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Table, Persona::Chart, Persona::Graph, Persona::Pack, Persona::Stitch, Persona::Code, Persona::Math, Persona::Ai];
+    pub const ALL: [Persona; 14] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Table, Persona::Chart, Persona::Graph, Persona::Pack, Persona::Stitch, Persona::Code, Persona::Math, Persona::Ai, Persona::Font, Persona::Deck];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -72,6 +76,8 @@ impl Persona {
             Persona::Code => "Code",
             Persona::Math => "Math",
             Persona::Ai => "AI",
+            Persona::Font => "Font",
+            Persona::Deck => "Deck",
         }
     }
     /// The studio's own icon (no tool uses it), also on the tabs of its documents.
@@ -89,6 +95,8 @@ impl Persona {
             Persona::Code => "mode-code",
             Persona::Math => "mode-math",
             Persona::Ai => "mode-ai",
+            Persona::Font => "mode-font",
+            Persona::Deck => "mode-deck",
         }
     }
     pub fn idx(self) -> usize {
@@ -105,6 +113,8 @@ impl Persona {
             Persona::Code => 9,
             Persona::Math => 10,
             Persona::Ai => 11,
+            Persona::Font => 12,
+            Persona::Deck => 13,
         }
     }
     pub fn description(self) -> &'static str {
@@ -121,6 +131,8 @@ impl Persona {
             Persona::Code => "Códigos de barras y bidimensionales (QR, Data Matrix, PDF417, Aztec, EAN, UPC, Code 128 y más) como objetos vectoriales editables, con vista previa.",
             Persona::Math => "Fórmulas y ecuaciones editables (fracciones, raíces, sumatorios, integrales, matrices, letras griegas…) para cualquier modo, con vista previa al momento.",
             Persona::Ai => "Un asistente de inteligencia artificial junto al documento: ve el Lienzo y lo cambia por ti (formas, textos, colores, códigos y fórmulas); cada cambio se puede deshacer.",
+            Persona::Font => "Fuentes tipográficas: un Lienzo por glifo dibujado con la pluma y las formas, sus métricas, interletrado y vista previa; importa fuentes y expórtalas en TTF, OTF o WOFF.",
+            Persona::Deck => "Presentaciones con zoom: el contenido en un Lienzo grande y vistas que la cámara recorre acercándose, girando y desplazándose; se proyectan desde aquí o se exportan a una página web.",
         }
     }
     pub fn for_kind(k: DocKind) -> Persona {
@@ -132,7 +144,7 @@ impl Persona {
     }
     pub fn doc_kind(self) -> DocKind {
         match self {
-            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai => DocKind::Vector,
+            Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai | Persona::Font | Persona::Deck => DocKind::Vector,
             Persona::Layout | Persona::Table | Persona::Pack => DocKind::Layout,
             Persona::Pixel => DocKind::Pixel,
         }
@@ -435,6 +447,18 @@ impl DocTab {
             let l = crate::text::layout_story(&self.doc, fonts, s);
             self.layouts.insert(s.id, l);
         }
+        // Form's automatic text frame: Lienzos are added for the text that doesn't fit, and the
+        // empty ones it added at its end go; then the text is laid out again.
+        let mut rounds = 0;
+        while rounds < 8 && crate::autoframe::reflow(&mut self.doc, &self.layouts) {
+            rounds += 1;
+            self.rev += 1;
+            self.layouts.clear();
+            for s in &self.doc.stories {
+                let l = crate::text::layout_story(&self.doc, fonts, s);
+                self.layouts.insert(s.id, l);
+            }
+        }
         // Objects anchored in text (tables) go where the text puts them, frame by frame; a table
         // that goes on in other frames shows its first rows and has a part in each of them.
         let mut anchored: Vec<(u64, u64, kurbo::Point)> = vec![];
@@ -679,6 +703,9 @@ pub struct Settings {
     pub align_group: bool,
     /// The Color section shows the harmonies (its wheel) instead of a colour system's sliders.
     pub color_harmony: bool,
+    /// Math: the formulas finished lately, and the person's own keys (LaTeX).
+    pub math_saved: Vec<String>,
+    pub math_keys: Vec<String>,
 }
 
 impl Settings {
@@ -692,6 +719,8 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            math_saved: vec![],
+            math_keys: vec![],
             dark: None,
             recent: vec![],
             rulers: true,
@@ -806,7 +835,7 @@ pub struct App {
     pub docs: Vec<DocTab>,
     pub active: usize,
     pub persona: Persona,
-    pub tools: [Tool; 12],
+    pub tools: [Tool; 14],
     /// The Trace mode: the picture being traced, its live preview and the Colours list.
     pub trace: crate::traceui::TraceState,
     /// Graph: the chosen node or line of a diagram, and the text typed into it.
@@ -871,6 +900,10 @@ pub struct App {
     /// The page the snap lines are on, and the node something snapped onto there.
     pub snap_at: Option<usize>,
     pub snap_node: Option<(usize, kurbo::Point)>,
+    /// What it snapped to (named beside the point).
+    pub snap_kind: Option<crate::snapping::SnapKind>,
+    /// The keys held now (snapping is off for the moment while ⌘ is down).
+    pub mods_now: egui::Modifiers,
     pub node_sel: Option<(u64, usize, usize)>,
     /// More nodes chosen with the node one (⇧ click, a box): they change and move together.
     pub node_more: Vec<(u64, usize, usize)>,
@@ -944,6 +977,16 @@ pub struct App {
     pub eraser_strength: f32,
     pub code_ink: crate::model::Rgba,
     pub formula_draft: crate::mathobj::Formula,
+    /// Deck: the view chosen, and the presentation being shown.
+    pub deck_sel: Option<usize>,
+    pub deck_show: Option<crate::deck::Show>,
+    /// The formula being edited on the Lienzo (Math).
+    pub math_edit: Option<crate::mathedit::Editor>,
+    /// The Math keyboard shown (Básico... Gráfica).
+    pub math_kb: usize,
+    /// Reading a picture of a formula: the answer to come, and where it goes.
+    pub math_read: Option<(std::sync::mpsc::Receiver<Result<serde_json::Value, String>>, usize, kurbo::Point)>,
+    pub math_read_note: Option<String>,
     pub formula_ink: crate::model::Rgba,
     /// The extra fill or stroke (Appearance) the Fill and Outline cards edit: an object and its
     /// entry; none edits the object's own fill and stroke.
@@ -1006,7 +1049,7 @@ impl App {
             } else {
                 settings.visible_modes()[0]
             },
-            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell, Tool::Pack, Tool::Move, Tool::Code, Tool::Formula, Tool::Move],
+            tools: [Tool::Move, Tool::Move, Tool::Brush, Tool::Trace, Tool::Diagram, Tool::Chart, Tool::Cell, Tool::Pack, Tool::Move, Tool::Code, Tool::Formula, Tool::Move, Tool::Pen, Tool::Deck],
             trace: crate::traceui::TraceState::default(),
             graph: crate::graphui::GraphState::default(),
             chart: crate::chartui::ChartState::default(),
@@ -1063,6 +1106,8 @@ impl App {
             snap_lines: vec![],
             snap_at: None,
             snap_node: None,
+            snap_kind: None,
+            mods_now: egui::Modifiers::NONE,
             node_sel: None,
             node_more: vec![],
             corner_sel: vec![],
@@ -1107,6 +1152,12 @@ impl App {
             eraser_strength: 1.0,
             code_ink: crate::model::Rgba::BLACK,
             formula_draft: crate::mathobj::Formula::default(),
+            deck_sel: None,
+            deck_show: None,
+            math_edit: None,
+            math_kb: 0,
+            math_read: None,
+            math_read_note: None,
             formula_ink: crate::model::Rgba::BLACK,
             look_sel: None,
             table_cell: None,
@@ -1190,6 +1241,24 @@ impl App {
         match which {
             Persona::Pixel | Persona::Trace => {
                 let doc = crate::fileio::doc_from_pixmap(crate::raster::landscape(1600, 1067, false), "Atardecer");
+                self.docs.push(DocTab::new(doc, None));
+                self.active = self.docs.len() - 1;
+            }
+            // Font: a font with the basic Latin letters, ready to draw.
+            Persona::Font => {
+                let doc = crate::fontmode::new_font_document("Mi fuente", crate::fontmode::SETS[0].1);
+                self.docs.push(DocTab::new(doc, None));
+                self.active = self.docs.len() - 1;
+            }
+            // Deck: the sample page with three views to fly between.
+            Persona::Deck => {
+                let mut doc = crate::sample::sample_document();
+                let (w, h) = doc.pages.first().map(|p| (p.w, p.h)).unwrap_or((595.0, 842.0));
+                let view = |name: &str, cx: f64, cy: f64, vw: f64, angle: f64| crate::deck::DeckFrame { name: name.into(), cx, cy, w: vw, angle, ..Default::default() };
+                doc.deck = Some(Box::new(crate::deck::Deck {
+                    frames: vec![view("Todo", w / 2.0, h / 2.0, w * 1.2, 0.0), view("Arriba", w / 2.0, h * 0.25, w * 0.7, -6.0), view("Abajo", w / 2.0, h * 0.72, w * 0.6, 4.0)],
+                    ..Default::default()
+                }));
                 self.docs.push(DocTab::new(doc, None));
                 self.active = self.docs.len() - 1;
             }
@@ -1284,14 +1353,22 @@ impl App {
         self.docs.get_mut(self.active)
     }
     pub fn tool(&self) -> Tool {
-        self.tools[self.persona.idx()]
+        match self.tools[self.persona.idx()] {
+            // «Aplicar relleno» is gone: Relleno does its work.
+            Tool::Fill => Tool::Gradient,
+            t => t,
+        }
     }
     pub fn set_tool(&mut self, t: Tool) {
         if self.tool() != t {
+            if t != Tool::Formula {
+                self.math_end();
+            }
             self.finish_pen();
             self.dim_pts.clear();
             if let Some(tab) = self.tab_mut() {
-                if !matches!(t, Tool::ArtText | Tool::FrameText) {
+                let frame_typing = t == Tool::Cell && tab.text.as_ref().is_some_and(|te| matches!(tab.doc.get(te.node).map(|n| &n.kind), Some(Kind::Text(td)) if td.kind == TextKind::Frame));
+                if !matches!(t, Tool::ArtText | Tool::FrameText) && !frame_typing {
                     tab.text = None;
                 }
             }
@@ -1306,6 +1383,7 @@ impl App {
         if self.persona == p {
             return;
         }
+        self.math_end();
         self.finish_pen();
         self.persona = p;
         self.flyout = None;
@@ -1464,7 +1542,7 @@ impl eframe::App for App {
         // are taken here, before egui uses Tab to move the keyboard focus: that would leave a
         // control (or the canvas) focused, and while anything is focused the one-key shortcuts
         // (Space, the tools' letters, Tab itself) do nothing. Dialogs and text being typed keep Tab.
-        let typing = ctx.text_edit_focused() || self.tab().map(|t| t.text.is_some()).unwrap_or(false);
+        let typing = ctx.text_edit_focused() || self.tab().map(|t| t.text.is_some()).unwrap_or(false) || self.math_edit.is_some();
         if self.dialog.is_none() && !typing {
             let taken = take_tab_keys(&mut raw.events);
             self.tab_keys.extend(taken);
@@ -1763,6 +1841,8 @@ impl eframe::App for App {
                 }
             }
         }
+        // Number fields measure pixels at the active document's resolution.
+        crate::units::set_dpi(self.docs.get(self.active).map(|t| t.doc.dpi).unwrap_or(72.0));
         // Pop-up help follows the person's choice (on until they turn it off).
         let delay = if self.settings.tooltips { crate::theme::TIP_DELAY } else { 1.0e9 };
         if (ctx.global_style().interaction.tooltip_delay - delay).abs() > 1e-3 {
@@ -1843,6 +1923,8 @@ impl eframe::App for App {
         // A colour, fill, stroke, effects or style being carried to an object: its chip follows
         // the pointer.
         crate::dropstyle::paint_carried(&ctx);
+        // A presentation being shown, over everything.
+        self.deck_show_ui(&ctx);
         if self.quit_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

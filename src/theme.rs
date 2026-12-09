@@ -725,7 +725,7 @@ fn pslider_body<N: egui::emath::Numeric>(ui: &mut Ui, w: f32, label: &str, v: &m
             wv.inactive.bg_fill = Color32::TRANSPARENT;
             wv.inactive.bg_stroke = Stroke::NONE;
             let speed = (hi - lo) / 400.0;
-            let dv = egui::DragValue::new(v).range(range.clone()).suffix(suffix).speed(if N::INTEGRAL { speed.max(0.05) } else { speed }).max_decimals(if N::INTEGRAL { 0 } else { decimals });
+            let dv = crate::units::Num::new(v).range(range.clone()).suffix(suffix).speed(if N::INTEGRAL { speed.max(0.05) } else { speed }).max_decimals(if N::INTEGRAL { 0 } else { decimals });
             let pad = stepper_room(ui);
             let r = ui.add(dv);
             ui.spacing_mut().button_padding = pad;

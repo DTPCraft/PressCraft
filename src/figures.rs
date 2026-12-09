@@ -194,6 +194,25 @@ impl App {
                         *ck = (k != crate::model::CornerKind::Rounded).then_some([k; 4]);
                     }
                 }
+                // An ornamental corner's shape (also dragged with its round handle).
+                let shown = match &geom {
+                    Some(Geom::Rect { ck, .. }) => ck.map(|k| k[0]),
+                    _ => Some(self.shape_opts.corner),
+                };
+                if let Some((k, v)) = shown.and_then(|k| k.shape().map(|v| (k, v))) {
+                    let mut f = v as f32;
+                    if pslider(ui, "Forma", &mut f, 0.0..=100.0, " %", 0, false).tip("Cuánto sale o entra el adorno de la esquina (en el Lienzo, su tirador redondo)").changed() {
+                        let nk = k.with_shape(f.round() as u8);
+                        self.shape_opts.corner = nk;
+                        if let Some(Geom::Rect { ck: Some(kinds), .. }) = &mut geom {
+                            for x in kinds.iter_mut() {
+                                if x.same(nk) {
+                                    *x = nk;
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut r = match &geom {
                     Some(g @ Geom::Rect { .. }) => g.rect_radii().map(|v| v[0]).unwrap_or(0.0),
                     _ => self.shape_opts.radius,

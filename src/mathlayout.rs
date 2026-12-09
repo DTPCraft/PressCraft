@@ -1738,6 +1738,13 @@ impl Layout<'_> {
     }
 
     fn glyph(&self, ch: char, style: GlyphStyle, size: f64) -> Bx {
+        // Editing marks (mathedit.rs): a caret stop takes no room; an empty slot is a box.
+        if crate::mathedit::stop_of(ch).is_some() {
+            return Bx { items: vec![MathItem::Glyph { ch, x: 0.0, y: 0.0, size, style }], w: 0.0, h: 0.0, d: 0.0 };
+        }
+        if ch == crate::mathedit::SLOT {
+            return Bx { items: vec![MathItem::Glyph { ch, x: 0.0, y: 0.0, size, style }], w: 0.62 * size, h: 0.7 * size, d: 0.06 * size };
+        }
         let (adv, a, b) = self.metrics(ch, style);
         Bx {
             items: vec![MathItem::Glyph { ch, x: 0.0, y: 0.0, size, style }],

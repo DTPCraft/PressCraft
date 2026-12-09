@@ -906,7 +906,7 @@ impl App {
                     ui.label(RichText::new(label).size(12.0));
                     match v {
                         Some(x) => {
-                            changed |= crate::theme::num_field!(ui, x, ui.add(egui::DragValue::new(x).speed(0.5))).changed();
+                            changed |= crate::theme::num_field!(ui, x, ui.add(crate::units::Num::new(x).speed(0.5))).changed();
                         }
                         None => {
                             ui.label(RichText::new("Automático").size(11.0).color(pal.muted));
@@ -999,7 +999,7 @@ impl App {
                 changed = true;
             }
             if let Some(d) = f.decimals.as_mut() {
-                changed |= crate::theme::num_field!(ui, d, 0..=8, ui.add(egui::DragValue::new(d).range(0..=8))).changed();
+                changed |= crate::theme::num_field!(ui, d, 0..=8, ui.add(crate::units::Num::new(d).range(0..=8))).changed();
             }
         });
         changed |= ui.checkbox(&mut f.thousands, "Separador de miles").changed();

@@ -638,6 +638,15 @@ pub fn builtin_motifs() -> Vec<Motif> {
         Motif { name: "Puntos de colores".into(), shapes: vec![crate::model_ext::dot_shape()], w: 1.0, h: 1.0, mode: MotifMode::Scatter, size: 2.0, spacing: 0.4, rotate: false, scatter: 0.8, jitter: 0.7, ..Default::default() },
         Motif { name: "Cinta trenzada".into(), shapes: crate::model_ext::braid_shapes(), w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, ..Default::default() },
         Motif { name: "Flecha dibujada".into(), shapes: vec![crate::model_ext::arrow_body_shape()], w: 6.0, h: 1.0, mode: MotifMode::Stretch, size: 3.0, keep_ends: Some([0.3, 4.3]), ..Default::default() },
+        Motif { name: "Cuerda".into(), shapes: crate::model_ext::rope_shapes(), w: 0.42, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Encestado".into(), shapes: crate::model_ext::basket_shapes(), w: 2.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Greca".into(), shapes: crate::model_ext::greek_key_shapes(), w: 1.0, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Perlas".into(), shapes: crate::model_ext::pearl_shapes(), w: 1.5, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Laurel".into(), shapes: crate::model_ext::laurel_shapes(), w: 1.2, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Cremallera".into(), shapes: crate::model_ext::zipper_shapes(), w: 0.8, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Alambre de espino".into(), shapes: crate::model_ext::barbed_shapes(), w: 1.6, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Pespunte".into(), shapes: crate::model_ext::stitch_shapes(), w: 1.0, h: 1.0, mode: MotifMode::Repeat, size: 2.0, spacing: 0.15, rotate: true, tint: false, ..Default::default() },
+        Motif { name: "Ola".into(), shapes: crate::model_ext::wave_scroll_shapes(), w: 1.2, h: 1.0, mode: MotifMode::Repeat, size: 3.0, spacing: 0.0, rotate: true, tint: false, ..Default::default() },
     ]
 }
 
@@ -2242,6 +2251,10 @@ pub struct FrameOpts {
     /// Artistic text set along a path instead of in lines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<TextPath>,
+    /// Form's automatic text frame: its story adds Lienzos (each with one of these frames) while
+    /// its text overflows, and drops the empty ones it added at its end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 /// Text along a path (Illustrator's Type on a Path, Affinity's path text, CorelDRAW's Fit Text
@@ -2843,6 +2856,9 @@ pub struct Node {
     /// Stitch: how it's embroidered (None: it isn't).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stitch: Option<Box<crate::stitch::StitchSpec>>,
+    /// A graph of functions (Math): this group's shapes are made from it, again whenever it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<Box<crate::plot::Plot>>,
 }
 
 /// How an advanced repeat lays out its copies (Illustrator's Repeat, Affinity's power duplicate,
@@ -3108,6 +3124,7 @@ impl Node {
             symbol: None,
             repeat: None,
             stitch: None,
+            plot: None,
         }
     }
     /// The opacity and blend of one of its added fills and strokes.
@@ -3495,10 +3512,18 @@ pub enum Unit {
     In,
     Px,
     Pica,
+    /// Ciceros: 12 Didot points (4.5117 mm).
+    Cicero,
+    /// Feet and inches: shown as 1′ 6″ (the value itself is in inches).
+    FtIn,
+    M,
+    Yd,
+    Ft,
 }
 
 impl Unit {
-    pub const ALL: [Unit; 6] = [Unit::Mm, Unit::Cm, Unit::Pt, Unit::Pica, Unit::In, Unit::Px];
+    /// In the order the unit lists show them.
+    pub const ALL: [Unit; 11] = [Unit::Pt, Unit::Pica, Unit::Cicero, Unit::Px, Unit::In, Unit::Mm, Unit::Cm, Unit::FtIn, Unit::M, Unit::Yd, Unit::Ft];
     pub fn name(self) -> &'static str {
         match self {
             Unit::Pt => "Puntos",
@@ -3507,6 +3532,11 @@ impl Unit {
             Unit::In => "Pulgadas",
             Unit::Px => "Píxeles",
             Unit::Pica => "Picas",
+            Unit::Cicero => "Ciceros",
+            Unit::FtIn => "Pies y pulgadas",
+            Unit::M => "Metros",
+            Unit::Yd => "Yardas",
+            Unit::Ft => "Pies",
         }
     }
     pub fn short(self) -> &'static str {
@@ -3517,6 +3547,11 @@ impl Unit {
             Unit::In => "in",
             Unit::Px => "px",
             Unit::Pica => "pc",
+            Unit::Cicero => "cc",
+            Unit::FtIn => crate::units::FT_IN,
+            Unit::M => "m",
+            Unit::Yd => "yd",
+            Unit::Ft => "ft",
         }
     }
     /// Points per unit (pixels at the document's resolution).
@@ -3525,10 +3560,28 @@ impl Unit {
             Unit::Pt => 1.0,
             Unit::Mm => 72.0 / 25.4,
             Unit::Cm => 72.0 / 2.54,
-            Unit::In => 72.0,
+            Unit::In | Unit::FtIn => 72.0,
             Unit::Px => 72.0 / dpi.max(1.0),
             Unit::Pica => 12.0,
+            Unit::Cicero => crate::units::CICERO_PT,
+            Unit::M => 72.0 / 0.0254,
+            Unit::Yd => 72.0 * 36.0,
+            Unit::Ft => 72.0 * 12.0,
         }
+    }
+}
+
+/// The units a document measures in: everything else (the Lienzo, positions and sizes), strokes
+/// (widths, dashes, offsets) and text (sizes, leading, indents).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocUnits {
+    pub stroke: Unit,
+    pub text: Unit,
+}
+
+impl Default for DocUnits {
+    fn default() -> Self {
+        DocUnits { stroke: Unit::Pt, text: Unit::Pt }
     }
 }
 
@@ -3560,7 +3613,20 @@ pub struct Document {
     pub bleed: f64,
     pub dpi: f64,
     pub color_mode: ColorMode,
+    /// The general unit: the Lienzo, positions and sizes of objects.
     pub unit: Unit,
+    /// The units of strokes and of text (`unit` is the general one).
+    #[serde(default)]
+    pub units: DocUnits,
+    /// Form's automatic text frame (columns, gutter and inset of the frames it adds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_frame: Option<crate::autoframe::AutoFrame>,
+    /// Font: the font this document makes (its Lienzos are its glyphs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<Box<crate::fontmode::FontProject>>,
+    /// Deck: the presentation's views of the Lienzo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck: Option<Box<crate::deck::Deck>>,
     pub stories: Vec<Story>,
     pub para_styles: Vec<ParaStyle>,
     pub char_styles: Vec<CharStyle>,

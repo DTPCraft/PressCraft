@@ -186,11 +186,11 @@ impl App {
             egui::Grid::new("contour-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 if c.dir != 2 {
                     ui.label("Pasos");
-                    num_field!(ui, &mut c.steps, 1..=200, ui.add(egui::DragValue::new(&mut c.steps).range(1..=200)));
+                    num_field!(ui, &mut c.steps, 1..=200, ui.add(crate::units::Num::new(&mut c.steps).range(1..=200)));
                     ui.end_row();
                 }
                 ui.label("Desplazamiento");
-                num_field!(ui, &mut c.offset, 0.1..=500.0, ui.add(egui::DragValue::new(&mut c.offset).range(0.1..=500.0).speed(0.1).max_decimals(2).suffix(" pt")));
+                num_field!(ui, &mut c.offset, 0.1..=500.0, ui.add(crate::units::Num::new(&mut c.offset).range(0.1..=500.0).speed(0.1).max_decimals(2).suffix(" pt")));
                 ui.end_row();
                 ui.label("Último relleno");
                 crate::colorui::edit(ui, &mut c.fill);

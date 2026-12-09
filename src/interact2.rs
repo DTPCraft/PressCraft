@@ -502,7 +502,7 @@ impl App {
             Tool::Dimension => self.dim_press(page, p),
             // Medir: from a point (taken on an object) to where it's dragged.
             Tool::Measure => {
-                let (a, _) = self.dim_snap(page, p);
+                let (a, _) = self.dim_snap_shown(page, p, None);
                 self.measure_last = None;
                 self.drag = Drag::Measure { page, a, b: a };
                 true
@@ -516,6 +516,7 @@ impl App {
             }
             // Code and Fórmula: the one clicked is chosen to edit; elsewhere the next is placed.
             Tool::Code | Tool::Formula => self.code_tool_press(tool, page, p, tol),
+            Tool::Deck => self.deck_press(page, p),
             // Stitch: the object clicked becomes embroidery (a picture is digitized).
             Tool::Stitch => self.stitch_press(page, p),
             Tool::Mesh => {
@@ -642,6 +643,23 @@ impl App {
         }
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         let handled = match &mut drag {
+            Drag::DeckNew { page, cur, .. } => {
+                *cur = self.to_page(*page, pos);
+                true
+            }
+            Drag::DeckMove { page, index, start } => {
+                let q = self.to_page(*page, pos);
+                let d = q - *start;
+                *start = q;
+                let i = *index;
+                self.live_edit("Mover la vista", |t| {
+                    if let Some(f) = t.doc.deck.as_deref_mut().and_then(|dk| dk.frames.get_mut(i)) {
+                        f.cx += d.x;
+                        f.cy += d.y;
+                    }
+                });
+                true
+            }
             Drag::Width { node, idx } => {
                 // Along the line: where it is nearest; away from it: half the new width.
                 let (node, idx) = (*node, *idx);
@@ -839,9 +857,9 @@ impl App {
                 *cur = self.to_page(*page, pos);
                 true
             }
-            Drag::Measure { page, b, .. } => {
+            Drag::Measure { page, a, b } => {
                 let q = self.to_page(*page, pos);
-                *b = self.dim_snap(*page, q).0;
+                *b = self.dim_snap_shown(*page, q, Some(*a)).0;
                 true
             }
             Drag::KnifeFree { page, pts } | Drag::Erase { page, pts } => {
@@ -881,6 +899,19 @@ impl App {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         let ai = self.active;
         match drag {
+            // A view drawn: it's added (a click, without a drag, adds nothing).
+            Drag::DeckNew { page, start, .. } => {
+                let end = self.to_page(page, pos);
+                let r = kurbo::Rect::from_points(start, end);
+                let zoom = self.docs[ai].zoom;
+                if r.width() * zoom > 8.0 || r.height() * zoom > 8.0 {
+                    self.deck_add(page, Some(r));
+                } else {
+                    self.deck_sel = None;
+                }
+                true
+            }
+            Drag::DeckMove { .. } => true,
             // The dragged width point takes its place in order along the line.
             Drag::Width { node, .. } => {
                 if let Some(g) = self.width_geometry().filter(|g| g.node == node) {

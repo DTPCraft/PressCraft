@@ -29,7 +29,16 @@ pub fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
     f.read_to_end(&mut s).map_err(|e| e.to_string())?;
     let mut v: serde_json::Value = serde_json::from_slice(&s).map_err(|e| format!("documento dañado: {e}"))?;
     upgrade_legacy(&mut v);
-    serde_json::from_value(v).map_err(|e| format!("documento dañado: {e}"))
+    let mut doc: Document = serde_json::from_value(v).map_err(|e| format!("documento dañado: {e}"))?;
+    // Lienzos maestros made before 2026-12-08 were named «A-Maestra»: they're «A-Maestro» now.
+    for m in &mut doc.masters {
+        if let Some(letter) = m.name.strip_suffix("-Maestra") {
+            if letter.chars().count() <= 2 {
+                m.name = format!("{letter}-Maestro");
+            }
+        }
+    }
+    Ok(doc)
 }
 
 /// What older documents hold that PressCraft no longer has: connector lines (from the connector
@@ -569,6 +578,17 @@ pub fn clipboard_image() -> Option<tiny_skia::Pixmap> {
     let img = cb.get_image().ok()?;
     pixmap_from_rgba(img.width as u32, img.height as u32, &img.bytes)
 }
+
+/// Text on the system clipboard.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn set_clipboard_text(s: &str) {
+    if let Ok(mut c) = arboard::Clipboard::new() {
+        let _ = c.set_text(s.to_string());
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn set_clipboard_text(_s: &str) {}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn set_clipboard_image(pm: &tiny_skia::Pixmap) {

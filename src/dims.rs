@@ -402,8 +402,53 @@ impl App {
     /// contour (a node of it, or the nearest point of its outline), as Cotas' options allow; or
     /// the click itself.
     pub(crate) fn dim_snap(&self, page: usize, p: Point) -> (Point, Anchor) {
+        let (q, a, _) = self.dim_snap_from(page, p, None);
+        (q, a)
+    }
+
+    /// Where a point of Cotas or Medir goes, and the object it's anchored to: first the
+    /// document's snapping (the magnet's list, as every tool: a line from `from` may also meet a
+    /// path square or touch it), then the tool's own anchoring to the centre or the outline of
+    /// the objects. Also what the document's snapping hit.
+    pub(crate) fn dim_snap_from(&self, page: usize, p: Point, from: Option<Point>) -> (Point, Anchor, Option<crate::snapping::SnapHit>) {
+        let Some(tab) = self.tab() else { return (p, None, None) };
+        let hit = if self.settings.snap && !self.mods_now.command {
+            let o = self.settings.snap_to;
+            let t = crate::tools::snap_targets(tab, page, &[], &o, self.settings.grid);
+            Some(t.snap(p, o.radius as f64 / tab.zoom, from)).filter(|h| h.node.is_some() || !h.lines.is_empty())
+        } else {
+            None
+        };
+        // Snapped by the document: anchored to an object only where it landed exactly on one.
+        let (p, tol) = match &hit {
+            Some(h) => (h.at, 0.75 / tab.zoom),
+            None => (p, 9.0 / tab.zoom),
+        };
+        let (q, a) = self.dim_anchor(page, p, tol);
+        match hit {
+            Some(h) => (h.at, a, Some(h)),
+            None => (q, a, None),
+        }
+    }
+
+    /// `dim_snap_from` that also shows where it snapped.
+    pub(crate) fn dim_snap_shown(&mut self, page: usize, p: Point, from: Option<Point>) -> (Point, Anchor) {
+        let (q, a, hit) = self.dim_snap_from(page, p, from);
+        self.snap_lines.clear();
+        self.snap_node = None;
+        self.snap_kind = None;
+        if let Some(h) = hit.filter(|_| self.settings.snap_to.show) {
+            self.snap_lines = h.lines;
+            self.snap_node = h.node.map(|n| (page, n));
+            self.snap_kind = h.kind;
+            self.snap_at = Some(page);
+        }
+        (q, a)
+    }
+
+    /// The tool's own anchoring: the nearest centre or outline point of an object within `tol`.
+    fn dim_anchor(&self, page: usize, p: Point, tol: f64) -> (Point, Anchor) {
         let Some(tab) = self.tab() else { return (p, None) };
-        let tol = 9.0 / tab.zoom;
         let (centre, contour) = (self.dim_snap_center, self.dim_snap_contour);
         let mut best: Option<(f64, Point, u64)> = None;
         let Some(pg) = tab.pages().get(page) else { return (p, None) };
@@ -505,7 +550,9 @@ impl App {
                 }
             }
         } else if self.dim_pts.len() + 1 < kind.clicks() + usize::from(kind == DimKind::Segment) {
-            self.dim_pts.push(self.dim_snap(page, p));
+            let from = self.dim_pts.last().map(|x| x.0);
+            let s = self.dim_snap_shown(page, p, from);
+            self.dim_pts.push(s);
         } else {
             // Where the line (or the arc) goes: the dimension is made.
             let mut d = self.dim_draft.clone();
@@ -639,11 +686,11 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Escala 1:");
-                    num_field!(ui, &mut d.scale, 0.0001..=1000000.0, ui.add(egui::DragValue::new(&mut d.scale).range(0.0001..=1000000.0).speed(0.1).max_decimals(4)));
+                    num_field!(ui, &mut d.scale, 0.0001..=1000000.0, ui.add(crate::units::Num::new(&mut d.scale).range(0.0001..=1000000.0).speed(0.1).max_decimals(4)));
                     ui.end_row();
                 }
                 ui.label("Decimales");
-                num_field!(ui, &mut d.precision, 0..=4, ui.add(egui::DragValue::new(&mut d.precision).range(0..=4)));
+                num_field!(ui, &mut d.precision, 0..=4, ui.add(crate::units::Num::new(&mut d.precision).range(0..=4)));
                 ui.end_row();
                 ui.label("Prefijo");
                 ui.add(egui::TextEdit::singleline(&mut d.prefix).desired_width((w - 110.0).max(80.0)));
@@ -674,7 +721,7 @@ impl App {
             segmented(ui, &pal, &mut d.text_pos, &[(0, "Encima"), (1, "En la línea"), (2, "Debajo")], ui.available_width());
             egui::Grid::new("dim-grid2").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label("Tamaño");
-                num_field!(ui, &mut d.text_size, 2.0..=200.0, ui.add(egui::DragValue::new(&mut d.text_size).range(2.0..=200.0).speed(0.2).max_decimals(1).suffix(" pt")));
+                num_field!(ui, &mut d.text_size, 2.0..=200.0, ui.add(crate::units::Num::new(&mut d.text_size).range(2.0..=200.0).speed(0.2).max_decimals(1).suffix(" pt")));
                 ui.end_row();
                 ui.label("Puntas");
                 let names = ["Flecha", "Flecha abierta", "Punto", "Marca", "Ninguna"];
@@ -685,13 +732,13 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("Grosor");
-                num_field!(ui, &mut d.line_w, 0.05..=20.0, ui.add(egui::DragValue::new(&mut d.line_w).range(0.05..=20.0).speed(0.05).max_decimals(2).suffix(" pt")));
+                num_field!(ui, &mut d.line_w, 0.05..=20.0, ui.add(crate::units::Num::new(&mut d.line_w).range(0.05..=20.0).speed(0.05).max_decimals(2).suffix(" pt")));
                 ui.end_row();
                 ui.label("Separación");
-                num_field!(ui, &mut d.gap, 0.0..=100.0, ui.add(egui::DragValue::new(&mut d.gap).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).tip("Entre el objeto y las líneas de extensión");
+                num_field!(ui, &mut d.gap, 0.0..=100.0, ui.add(crate::units::Num::new(&mut d.gap).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).tip("Entre el objeto y las líneas de extensión");
                 ui.end_row();
                 ui.label("Prolongación");
-                num_field!(ui, &mut d.over, 0.0..=100.0, ui.add(egui::DragValue::new(&mut d.over).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).tip("Cuánto pasan las líneas de extensión de la línea de cota");
+                num_field!(ui, &mut d.over, 0.0..=100.0, ui.add(crate::units::Num::new(&mut d.over).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix(" pt"))).tip("Cuánto pasan las líneas de extensión de la línea de cota");
                 ui.end_row();
                 ui.label("Color");
                 crate::colorui::edit(ui, &mut ink);
@@ -979,7 +1026,7 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("Decimales");
-                num_field!(ui, &mut self.measure_precision, 0..=4, ui.add(egui::DragValue::new(&mut self.measure_precision).range(0..=4)));
+                num_field!(ui, &mut self.measure_precision, 0..=4, ui.add(crate::units::Num::new(&mut self.measure_precision).range(0..=4)));
                 ui.end_row();
             });
             ui.horizontal(|ui| {

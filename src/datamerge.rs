@@ -124,47 +124,105 @@ fn fill_story(st: &mut Story, fields: &[String], row: &[String]) {
 }
 
 impl App {
-    /// A table anchored in a text: after the paragraph being typed in (or at the end of the chosen
-    /// text frame's story), as wide as the frame's column; it moves with the text and flows on
-    /// to the next linked frame. It's an ordinary table: choose it and edit it as in Board.
+    /// A table anchored in a text: where the text is being typed (or at the end of the chosen
+    /// text frame's story), as wide as the frame's column; it moves with the text and flows on to
+    /// the next column and the next linked frame. It's an ordinary table: choose it and edit it
+    /// as in Board.
     pub(crate) fn table_in_text(&mut self) {
-        let Some(tab) = self.tab() else { return };
-        let (frame, story, after) = match &tab.text {
-            Some(te) => (te.node, te.story, Some(te.caret.0)),
+        let mut tb = TableData::new(200.0, 3.0 * 22.0, 3, 3);
+        tb.header = true;
+        self.anchor_table_in_text(tb, "Tabla en el texto");
+    }
+
+    /// Anchors `tb` in the text frame being typed in, at the caret: a paragraph of its own (the
+    /// one the caret is in is split there), as wide as the frame's column. The text goes on
+    /// being typed after it. False when no text frame is being typed in or chosen.
+    pub(crate) fn anchor_table_in_text(&mut self, mut tb: TableData, label: &str) -> bool {
+        let Some(tab) = self.tab() else { return false };
+        let (frame, story, caret) = match &tab.text {
+            Some(te) => (te.node, te.story, Some(te.caret)),
             None => match tab.first_selected().map(|n| (n.id, &n.kind)) {
                 Some((id, Kind::Text(t))) => (id, t.story, None),
                 _ => {
                     let now = self.graph.now;
-                    self.notify("Escribe en una caja de texto (o elígela) para insertar en ella una tabla.", now);
-                    return;
+                    self.notify("Escribe en un marco de texto (o elígelo) para poner en él una tabla.", now);
+                    return false;
                 }
             },
         };
-        let Some(Kind::Text(td)) = tab.doc.get(frame).map(|n| n.kind.clone()) else { return };
+        let Some(Kind::Text(td)) = tab.doc.get(frame).map(|n| n.kind.clone()) else { return false };
         let page = tab.doc.find(frame).map(|p| p.page).unwrap_or(tab.page);
         let cols = crate::compose::frame_columns(&td);
         let width = cols.first().map(|c| (c.1 - c.0).max(40.0)).unwrap_or(td.w.max(40.0));
-        let style = tab.doc.story(story).and_then(|s| s.paras.first()).map(|p| (p.style.clone(), p.fmt.clone(), p.runs.first().map(|r| r.fmt.clone()).unwrap_or_default()));
-        self.edit("Tabla en el texto", |t| {
+        // As wide as the column: its columns keep their proportions.
+        let k = width / tb.w.max(1.0);
+        for c in &mut tb.col_w {
+            *c *= k;
+        }
+        tb.w = width;
+        // It goes on row by row in the next column or linked frame when it doesn't fit.
+        tb.keep_whole = false;
+        let style = tab.doc.story(story).and_then(|s| s.paras.get(caret.map(|c| c.0).unwrap_or(0)).or(s.paras.first())).map(|p| (p.style.clone(), p.fmt.clone(), p.runs.first().map(|r| r.fmt.clone()).unwrap_or_default()));
+        let editing = caret.is_some();
+        let mut made = 0u64;
+        let mut caret_after = None;
+        self.edit(label, |t| {
             let id = t.doc.new_id();
-            let mut tb = TableData::new(width, 3.0 * 22.0, 3, 3);
-            tb.header = true;
-            // It goes on row by row in the next linked frame when it doesn't fit.
-            tb.keep_whole = false;
-            let node = Node::new(id, "Tabla en el texto", Kind::Shape(ShapeData { geom: Geom::Table(Box::new(tb)), fill: Paint::None, stroke: StrokeStyle::default(), xf: td.xf, frame: false }));
+            made = id;
+            let node = Node::new(id, label, Kind::Shape(ShapeData { geom: Geom::Table(Box::new(tb)), fill: Paint::None, stroke: StrokeStyle::default(), xf: td.xf, frame: false }));
             t.insert(page, node);
             if let Some(st) = t.doc.stories.iter_mut().find(|s| s.id == story) {
                 let (pstyle, pf, cf) = style.clone().unwrap_or_default();
                 let mut p = Para::new("", if pstyle.is_empty() { "[Párrafo básico]" } else { &pstyle }, cf, ParaFmt { space_before: 4.0, space_after: 6.0, ..pf });
                 p.anchor = Some(id);
-                let at = after.map(|i| (i + 1).min(st.paras.len())).unwrap_or(st.paras.len());
+                let at = match caret {
+                    // At the caret: before its paragraph, after it, or between its two halves.
+                    Some((pi, ch)) if pi < st.paras.len() => {
+                        let len = st.paras[pi].len();
+                        if ch == 0 && len > 0 {
+                            pi
+                        } else if ch >= len {
+                            pi + 1
+                        } else {
+                            let rest = st.paras[pi].split(ch);
+                            st.paras.insert(pi + 1, rest);
+                            pi + 1
+                        }
+                    }
+                    _ => st.paras.len(),
+                };
                 st.paras.insert(at, p);
+                // The caret goes on after the table (a paragraph to type in, made when needed).
+                if st.paras.get(at + 1).is_none_or(|q| q.anchor.is_some()) {
+                    let mut q = st.paras[at.saturating_sub(1).min(st.paras.len() - 1)].clone();
+                    q.text.clear();
+                    q.runs.truncate(1);
+                    if let Some(r) = q.runs.first_mut() {
+                        r.len = 0;
+                    }
+                    q.anchor = None;
+                    let (pstyle, pf, cf) = style.clone().unwrap_or_default();
+                    let q = if q.runs.is_empty() { Para::new("", if pstyle.is_empty() { "[Párrafo básico]" } else { &pstyle }, cf, pf) } else { q };
+                    st.paras.insert(at + 1, q);
+                }
+                caret_after = Some((at + 1, 0));
             }
-            t.sel = vec![id];
-            t.text = None;
+            if editing {
+                if let (Some(te), Some(c)) = (t.text.as_mut(), caret_after) {
+                    te.caret = c;
+                    te.anchor = c;
+                }
+            } else {
+                t.sel = vec![id];
+                t.text = None;
+            }
         });
+        // Its cells are ready for Celdas.
+        self.table_cell = Some((made, 0, 0));
+        self.table_cell_end = None;
         let now = self.graph.now;
-        self.notify("La tabla va con el texto y sigue fila a fila en la caja enlazada siguiente si no cabe (con su encabezado otra vez): elige cualquier parte y edítala como en Board.", now);
+        self.notify("La tabla va con el texto y sigue fila a fila en la columna o el marco enlazado siguiente: elige sus celdas con Celdas y edítala como en Board.", now);
+        true
     }
 
     /// A field written where the text is being typed, or at the end of the chosen text.
@@ -444,11 +502,11 @@ impl App {
                             FieldKind::Number => {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label("Inicio");
-                                    ui.add(egui::DragValue::new(&mut sp.start));
+                                    ui.add(crate::units::Num::new(&mut sp.start));
                                     ui.label("Paso");
-                                    ui.add(egui::DragValue::new(&mut sp.step));
+                                    ui.add(crate::units::Num::new(&mut sp.step));
                                     ui.label("Dígitos");
-                                    ui.add(egui::DragValue::new(&mut sp.digits).range(1..=12));
+                                    ui.add(crate::units::Num::new(&mut sp.digits).range(1..=12));
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     crate::theme::segmented(ui, &pal, &mut sp.letters, &[(0, "1, 2, 3"), (1, "A, B, C"), (2, "a, b, c")], 180.0);
@@ -461,9 +519,9 @@ impl App {
                             FieldKind::Random => {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label("Desde");
-                                    ui.add(egui::DragValue::new(&mut sp.min));
+                                    ui.add(crate::units::Num::new(&mut sp.min));
                                     ui.label("hasta");
-                                    ui.add(egui::DragValue::new(&mut sp.max));
+                                    ui.add(crate::units::Num::new(&mut sp.max));
                                     ui.checkbox(&mut sp.unique, "Sin repetir");
                                     if ui.small_button("Sortear de nuevo").clicked() {
                                         sp.seed = sp.seed.wrapping_add(7919);

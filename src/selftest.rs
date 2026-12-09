@@ -908,7 +908,7 @@ pub fn run() -> bool {
     {
         let mut t = DocTab::new(crate::sample::sample_document(), None);
         let id = t.doc.new_id();
-        let mut m = Page::new(id, "Z-Maestra", 400.0, 300.0);
+        let mut m = Page::new(id, "Z-Maestro", 400.0, 300.0);
         m.margins = [20.0, 30.0, 40.0, 50.0];
         m.columns = 3;
         m.gutter = 9.0;
@@ -929,7 +929,7 @@ pub fn run() -> bool {
         t.doc.masters[mi].w = 600.0;
         t.touch();
         let own = t.doc.pages[0].w == 222.0;
-        check("maestras: pasan toda su configuración a sus Lienzos y la siguen", takes && follows && own, &mut r);
+        check("maestros: pasan toda su configuración a sus Lienzos y la siguen", takes && follows && own, &mut r);
     }
     // The box reaches the outline's outer edge (a centred 6 pt outline adds 3 pt), mitred star
     // points included; resizing by the box keeps the outline's width and lands exactly where
@@ -1083,16 +1083,16 @@ pub fn run() -> bool {
         let targets = crate::tools::snap_targets(&t, 0, &[], &all, false);
         let node = targets.pts.first().copied();
         let onto_node = node.map(|q| targets.point(q + kurbo::Vec2::new(0.6, -0.4), 2.0).0.distance(q) < 1e-9).unwrap_or(false);
-        let grid = crate::tools::SnapOpts { page: false, margins: false, guides: false, bounds: false, centers: false, nodes: false, ..all };
+        let grid = crate::tools::SnapOpts { grid: true, grid_lines: true, ..crate::tools::SnapOpts::none() };
         let g = crate::tools::snap_targets(&t, 0, &[], &grid, true);
         let step = t.doc.look.grid_size;
         let z = t.doc.pages[0].zero();
         let near = kurbo::Point::new(z.x + step + 0.7, z.y + 2.0 * step - 0.6);
         let onto_grid = g.point(near, 1.0).0.distance(kurbo::Point::new(z.x + step, z.y + 2.0 * step)) < 1e-9;
-        let whole = crate::tools::SnapOpts { pixels: true, grid: false, ..grid };
+        let whole = crate::tools::SnapOpts { pixels: true, ..crate::tools::SnapOpts::none() };
         let w = crate::tools::snap_targets(&t, 0, &[], &whole, false);
         let p = w.point(kurbo::Point::new(10.4, 20.6), 1.0).0;
-        let only_page = crate::tools::SnapOpts { page: true, ..grid };
+        let only_page = crate::tools::SnapOpts { page: true, ..crate::tools::SnapOpts::none() };
         let pg = crate::tools::snap_targets(&t, 0, &[], &only_page, false);
         check(&format!("ajuste: a nodos, a la cuadrícula, a puntos enteros y solo a lo elegido ({} nodos)", targets.pts.len()), onto_node && onto_grid && p == kurbo::Point::new(10.0, 21.0) && pg.xs.len() == 3 && pg.pts.is_empty(), &mut r);
     }
@@ -1693,8 +1693,10 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
             let b = crate::model_ext::cornered_rect(rect, [12.0; 4], [k; 4]);
             let bb = kurbo::Shape::bounding_box(&b);
             let outward = matches!(k, K::Spike | K::Petal);
-            let inside = outward || (bb.x0 > -0.01 && bb.y0 > -0.01 && bb.x1 < 100.01 && bb.y1 < 60.01);
-            let cut = if k == K::None { (area(&b) - 6000.0).abs() < 0.5 } else if outward { bb.x0 < -0.5 && (area(&b) - 6000.0).abs() > 1.0 } else { area(&b) < 6000.0 - 1.0 };
+            // The ornaments that reach towards the corner (their lobes and tips may pass the sides).
+            let reaching = matches!(k, K::Ogee(_) | K::Trefoil(_) | K::Leaf(_) | K::Arch(_) | K::Crown(_) | K::Knob(_));
+            let inside = outward || reaching || (bb.x0 > -0.01 && bb.y0 > -0.01 && bb.x1 < 100.01 && bb.y1 < 60.01);
+            let cut = if k == K::None { (area(&b) - 6000.0).abs() < 0.5 } else if reaching { (area(&b) - 6000.0).abs() > 1.0 } else if outward { bb.x0 < -0.5 && (area(&b) - 6000.0).abs() > 1.0 } else { area(&b) < 6000.0 - 1.0 };
             if !(inside && cut) {
                 ok = false;
                 bad.push(format!("{k:?}"));

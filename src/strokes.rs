@@ -1393,6 +1393,28 @@ fn joins(path: &BezPath) -> (Vec<(Point, Vec2, Vec2)>, Vec<(Point, Vec2, bool)>)
 mod motif_look {
     use super::*;
 
+    /// Every corner kind on a rectangle, in target/motif_look/corners.png (run by hand).
+    #[test]
+    #[ignore]
+    fn corner_pictures() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/motif_look");
+        let _ = std::fs::create_dir_all(&dir);
+        let kinds = CornerKind::ALL;
+        let mut pm = Pixmap::new(1200, 160 * ((kinds.len() as u32 + 5) / 6)).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        for (i, k) in kinds.iter().enumerate() {
+            let (x, y) = ((i % 6) as f64 * 200.0 + 30.0, (i / 6) as f64 * 160.0 + 25.0);
+            let p = crate::model_ext::cornered_rect(kurbo::Rect::new(x, y, x + 140.0, y + 110.0), [36.0; 4], [*k; 4]);
+            let fill = Paint::Solid(Rgba::hex(0xDCE6F5));
+            let mut b = kurbo::BezPath::new();
+            for el in p.elements() { b.push(*el); }
+            if let Some(sp) = crate::render::to_skia_path(&b) { crate::paints::fill_path(&mut pm, &sp, &b, &fill, b.bounding_box(), Affine::IDENTITY, None); }
+            let st = StrokeStyle { paint: Paint::Solid(Rgba::hex(0x1C3D6E)), width: 2.0, ..Default::default() };
+            draw(&mut pm, &b, &st, b.bounding_box(), Affine::IDENTITY, None, true);
+        }
+        pm.save_png(dir.join("corners.png")).unwrap();
+    }
+
     /// Pictures of motifs along a square and a circle in target/motif_look (run by hand).
     #[test]
     #[ignore]

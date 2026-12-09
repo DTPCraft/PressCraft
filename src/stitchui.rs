@@ -533,7 +533,7 @@ impl App {
             section(ui, &pal, "Autodigitalizar", None, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Colores");
-                    crate::theme::num_field!(ui, &mut self.stitch.colors, 2..=16, ui.add(egui::DragValue::new(&mut self.stitch.colors).range(2..=16)));
+                    crate::theme::num_field!(ui, &mut self.stitch.colors, 2..=16, ui.add(crate::units::Num::new(&mut self.stitch.colors).range(2..=16)));
                 });
                 crate::theme::pslider(ui, "Detalle", &mut self.stitch.detail, 0.0..=100.0, "", 0, false);
                 ui.checkbox(&mut self.stitch.remove_bg, "Sin bordar el fondo");
@@ -709,13 +709,13 @@ impl App {
             ui.end_row();
             let mm = |ui: &mut egui::Ui, name: &str, v: &mut f64, lo: f64, hi: f64, tip: &str| {
                 ui.label(name).tip(tip);
-                crate::theme::num_field!(ui, v, lo..=hi, ui.add(egui::DragValue::new(v).range(lo..=hi).speed(0.02).max_decimals(2).suffix(" mm")));
+                crate::theme::num_field!(ui, v, lo..=hi, ui.add(crate::units::Num::new(v).range(lo..=hi).speed(0.02).max_decimals(2).suffix(" mm")));
                 ui.end_row();
             };
             match s.kind {
                 StitchKind::Fill => {
                     ui.label("Ángulo");
-                    crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
+                    crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(crate::units::Num::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
                     ui.end_row();
                     mm(ui, "Densidad", &mut s.density, 0.15, 3.0, "La distancia entre filas: menos, más cubierto");
                     mm(ui, "Largo de puntada", &mut s.fill_len, 1.0, 8.0, "Cada puntada de una fila");
@@ -747,11 +747,11 @@ impl App {
                     mm(ui, "Separación", &mut s.motif_gap, 0.0, 20.0, "El espacio entre motivos");
                     if s.kind == StitchKind::Motif {
                         ui.label("Ángulo");
-                        crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
+                        crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(crate::units::Num::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
                         ui.end_row();
                         ui.label("Desplazar filas");
                         let mut sh = s.motif_shift * 100.0;
-                        if crate::theme::num_field!(ui, &mut sh, 0.0..=100.0, ui.add(egui::DragValue::new(&mut sh).range(0.0..=100.0).speed(1.0).suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut sh, 0.0..=100.0, ui.add(crate::units::Num::new(&mut sh).range(0.0..=100.0).speed(1.0).suffix(" %"))).changed() {
                             s.motif_shift = sh / 100.0;
                         }
                         ui.end_row();
@@ -781,7 +781,7 @@ impl App {
                     }
                     mm(ui, "Tamaño del dibujo", &mut s.pattern_size, 2.0, 120.0, "Lo que mide cada repetición del dibujo (o el sello)");
                     ui.label("Ángulo");
-                    crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(egui::DragValue::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
+                    crate::theme::num_field!(ui, &mut s.angle, -180.0..=180.0, ui.add(crate::units::Num::new(&mut s.angle).range(-180.0..=180.0).speed(1.0).suffix("°")));
                     ui.end_row();
                     mm(ui, "Densidad", &mut s.density, 0.15, 3.0, "La distancia entre filas");
                     if s.pattern == crate::stitchmore::SplitPattern::Stamp {
@@ -798,7 +798,7 @@ impl App {
             // Text: round an arc, by the angle it sweeps.
             if is_text {
                 ui.label("Arco").tip("El ángulo que recorre el texto: 180 es medio círculo sea cual sea la palabra; negativo, hacia abajo (para la parte de abajo de un aro)");
-                crate::theme::num_field!(ui, &mut s.arc, -360.0..=360.0, ui.add(egui::DragValue::new(&mut s.arc).range(-360.0..=360.0).speed(1.0).suffix("°")));
+                crate::theme::num_field!(ui, &mut s.arc, -360.0..=360.0, ui.add(crate::units::Num::new(&mut s.arc).range(-360.0..=360.0).speed(1.0).suffix("°")));
                 ui.end_row();
             }
         });

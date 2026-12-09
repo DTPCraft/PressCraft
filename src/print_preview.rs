@@ -248,12 +248,12 @@ impl App {
                 section(ui, &pal, "Zona imprimible", None, |ui| {
                     egui::Grid::new("print-preview-out").num_columns(2).spacing([12.0, 7.0]).show(ui, |ui| {
                         ui.label("Margen no imprimible");
-                        crate::theme::num_field!(ui, &mut st.unprintable, 0.0..=25.0, ui.add(egui::DragValue::new(&mut st.unprintable).range(0.0..=25.0).speed(0.1).suffix(" mm")));
+                        crate::theme::num_field!(ui, &mut st.unprintable, 0.0..=25.0, ui.add(crate::units::Num::new(&mut st.unprintable).range(0.0..=25.0).speed(0.1).suffix(" mm")));
                         ui.end_row();
                         ui.label("Desplazar la impresión");
                         ui.horizontal(|ui| {
-                            crate::theme::num_field!(ui, &mut st.offset_x, -50.0..=50.0, ui.add(egui::DragValue::new(&mut st.offset_x).range(-50.0..=50.0).speed(0.1).prefix("X ").suffix(" mm")));
-                            crate::theme::num_field!(ui, &mut st.offset_y, -50.0..=50.0, ui.add(egui::DragValue::new(&mut st.offset_y).range(-50.0..=50.0).speed(0.1).prefix("Y ").suffix(" mm")));
+                            crate::theme::num_field!(ui, &mut st.offset_x, -50.0..=50.0, ui.add(crate::units::Num::new(&mut st.offset_x).range(-50.0..=50.0).speed(0.1).prefix("X ").suffix(" mm")));
+                            crate::theme::num_field!(ui, &mut st.offset_y, -50.0..=50.0, ui.add(crate::units::Num::new(&mut st.offset_y).range(-50.0..=50.0).speed(0.1).prefix("Y ").suffix(" mm")));
                         });
                         ui.end_row();
                     });

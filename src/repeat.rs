@@ -474,31 +474,31 @@ impl App {
         let mut changed = false;
         match r.kind {
             RepeatKind::Radial => {
-                changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=72, ui.add(egui::DragValue::new(&mut r.count).range(2..=72).speed(0.1))).changed());
+                changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=72, ui.add(crate::units::Num::new(&mut r.count).range(2..=72).speed(0.1))).changed());
                 let mut radius = r.radius();
-                if row(ui, "Radio", &mut |ui| crate::theme::num_field!(ui, &mut radius, 1.0..=5000.0, ui.add(egui::DragValue::new(&mut radius).range(1.0..=5000.0).speed(0.5).max_decimals(1).suffix(u))).changed()) {
+                if row(ui, "Radio", &mut |ui| crate::theme::num_field!(ui, &mut radius, 1.0..=5000.0, ui.add(crate::units::Num::new(&mut radius).range(1.0..=5000.0).speed(0.5).max_decimals(1).suffix(u))).changed()) {
                     let len = r.radius().max(1e-9);
                     r.center = [r.center[0] / len * radius, r.center[1] / len * radius];
                     changed = true;
                 }
-                changed |= row(ui, "Ángulo", &mut |ui| crate::theme::num_field!(ui, &mut r.sweep, 5.0..=360.0, ui.add(egui::DragValue::new(&mut r.sweep).range(5.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
-                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
+                changed |= row(ui, "Ángulo", &mut |ui| crate::theme::num_field!(ui, &mut r.sweep, 5.0..=360.0, ui.add(crate::units::Num::new(&mut r.sweep).range(5.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(crate::units::Num::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 changed |= ui.checkbox(&mut r.rotate, "Girar las copias con el círculo").changed();
             }
             RepeatKind::Grid => {
-                changed |= row(ui, "Columnas", &mut |ui| crate::theme::num_field!(ui, &mut r.cols, 1..=50, ui.add(egui::DragValue::new(&mut r.cols).range(1..=50).speed(0.1))).changed());
-                changed |= row(ui, "Filas", &mut |ui| crate::theme::num_field!(ui, &mut r.rows, 1..=50, ui.add(egui::DragValue::new(&mut r.rows).range(1..=50).speed(0.1))).changed());
+                changed |= row(ui, "Columnas", &mut |ui| crate::theme::num_field!(ui, &mut r.cols, 1..=50, ui.add(crate::units::Num::new(&mut r.cols).range(1..=50).speed(0.1))).changed());
+                changed |= row(ui, "Filas", &mut |ui| crate::theme::num_field!(ui, &mut r.rows, 1..=50, ui.add(crate::units::Num::new(&mut r.rows).range(1..=50).speed(0.1))).changed());
                 changed |= row(ui, "Separación", &mut |ui| {
-                    let a = crate::theme::num_field!(ui, &mut r.gap[0], -500.0..=2000.0, ui.add(egui::DragValue::new(&mut r.gap[0]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("X ").suffix(u))).changed();
-                    let c = crate::theme::num_field!(ui, &mut r.gap[1], -500.0..=2000.0, ui.add(egui::DragValue::new(&mut r.gap[1]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("Y ").suffix(u))).changed();
+                    let a = crate::theme::num_field!(ui, &mut r.gap[0], -500.0..=2000.0, ui.add(crate::units::Num::new(&mut r.gap[0]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("X ").suffix(u))).changed();
+                    let c = crate::theme::num_field!(ui, &mut r.gap[1], -500.0..=2000.0, ui.add(crate::units::Num::new(&mut r.gap[1]).range(-500.0..=2000.0).speed(0.5).max_decimals(1).prefix("Y ").suffix(u))).changed();
                     a || c
                 });
                 let mut shift = r.shift * 100.0;
-                if row(ui, "Desplazar filas", &mut |ui| crate::theme::num_field!(ui, &mut shift, -100.0..=100.0, ui.add(egui::DragValue::new(&mut shift).range(-100.0..=100.0).speed(0.5).max_decimals(0).suffix(" %"))).changed()) {
+                if row(ui, "Desplazar filas", &mut |ui| crate::theme::num_field!(ui, &mut shift, -100.0..=100.0, ui.add(crate::units::Num::new(&mut shift).range(-100.0..=100.0).speed(0.5).max_decimals(0).suffix(" %"))).changed()) {
                     r.shift = shift / 100.0;
                     changed = true;
                 }
-                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
+                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(crate::units::Num::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 changed |= ui.checkbox(&mut r.flip_cols, "Reflejar las columnas alternas").changed();
                 changed |= ui.checkbox(&mut r.flip_rows, "Reflejar las filas alternas").changed();
             }
@@ -530,27 +530,27 @@ impl App {
                     changed = true;
                 }
                 if mode == 3 {
-                    changed |= row(ui, "Ángulo del eje", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_angle, 0.0..=360.0, ui.add(egui::DragValue::new(&mut r.axis_angle).range(0.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                    changed |= row(ui, "Ángulo del eje", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_angle, 0.0..=360.0, ui.add(crate::units::Num::new(&mut r.axis_angle).range(0.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
                 }
                 if mode == 2 {
-                    changed |= row(ui, "Separación vertical", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
-                    changed |= row(ui, "Separación horizontal", &mut |ui| crate::theme::num_field!(ui, &mut r.offset2, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.offset2).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                    changed |= row(ui, "Separación vertical", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(crate::units::Num::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                    changed |= row(ui, "Separación horizontal", &mut |ui| crate::theme::num_field!(ui, &mut r.offset2, -2000.0..=2000.0, ui.add(crate::units::Num::new(&mut r.offset2).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
                 } else {
-                    changed |= row(ui, "Separación", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(egui::DragValue::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
+                    changed |= row(ui, "Separación", &mut |ui| crate::theme::num_field!(ui, &mut r.axis_offset, -2000.0..=2000.0, ui.add(crate::units::Num::new(&mut r.axis_offset).range(-2000.0..=2000.0).speed(0.5).max_decimals(1).suffix(u))).changed());
                 }
-                changed |= row(ui, "Escala del reflejo", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
+                changed |= row(ui, "Escala del reflejo", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(crate::units::Num::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
             }
             RepeatKind::Linear => {
-                changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=200, ui.add(egui::DragValue::new(&mut r.count).range(2..=200).speed(0.1))).changed());
+                changed |= row(ui, "Copias", &mut |ui| crate::theme::num_field!(ui, &mut r.count, 2..=200, ui.add(crate::units::Num::new(&mut r.count).range(2..=200).speed(0.1))).changed());
                 changed |= row(ui, "Paso", &mut |ui| {
-                    let a = crate::theme::num_field!(ui, &mut r.step[0], ui.add(egui::DragValue::new(&mut r.step[0]).speed(0.5).max_decimals(1).prefix("X ").suffix(u))).changed();
-                    let c = crate::theme::num_field!(ui, &mut r.step[1], ui.add(egui::DragValue::new(&mut r.step[1]).speed(0.5).max_decimals(1).prefix("Y ").suffix(u))).changed();
+                    let a = crate::theme::num_field!(ui, &mut r.step[0], ui.add(crate::units::Num::new(&mut r.step[0]).speed(0.5).max_decimals(1).prefix("X ").suffix(u))).changed();
+                    let c = crate::theme::num_field!(ui, &mut r.step[1], ui.add(crate::units::Num::new(&mut r.step[1]).speed(0.5).max_decimals(1).prefix("Y ").suffix(u))).changed();
                     a || c
                 });
-                changed |= row(ui, "Giro por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.turn, -360.0..=360.0, ui.add(egui::DragValue::new(&mut r.turn).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
-                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(egui::DragValue::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
+                changed |= row(ui, "Giro por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.turn, -360.0..=360.0, ui.add(crate::units::Num::new(&mut r.turn).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
+                changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(crate::units::Num::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
                 let mut fade = r.fade * 100.0;
-                if row(ui, "Desvanecer", &mut |ui| crate::theme::num_field!(ui, &mut fade, 0.0..=100.0, ui.add(egui::DragValue::new(&mut fade).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %"))).changed()) {
+                if row(ui, "Desvanecer", &mut |ui| crate::theme::num_field!(ui, &mut fade, 0.0..=100.0, ui.add(crate::units::Num::new(&mut fade).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix(" %"))).changed()) {
                     r.fade = fade / 100.0;
                     changed = true;
                 }

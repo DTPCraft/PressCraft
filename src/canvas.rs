@@ -942,6 +942,10 @@ impl App {
                         let corner = pt(a * Point::new(size.x0 + k.x * size.width(), size.y0 + k.y * size.height()));
                         painter.line_segment([corner, c], Stroke::new(1.0, orange.gamma_multiply(0.7)));
                     }
+                    if let crate::tools::ShapeHandle::CornerShape(_) = h {
+                        painter.circle(c, 4.5, orange, Stroke::new(1.0, Color32::from_rgb(0xC8, 0x6E, 0x00)));
+                        continue;
+                    }
                     let chosen = matches!(h, crate::tools::ShapeHandle::Corner(i) if self.corner_sel.contains(&(*id, i)));
                     let diamond = vec![c + Vec2::new(0.0, -5.5), c + Vec2::new(5.5, 0.0), c + Vec2::new(0.0, 5.5), c + Vec2::new(-5.5, 0.0)];
                     painter.add(Shape::convex_polygon(diamond, if chosen { sel_c } else { orange }, Stroke::new(1.0, if chosen { sel_c } else { Color32::from_rgb(0xC8, 0x6E, 0x00) })));
@@ -1114,6 +1118,23 @@ impl App {
             let c = page_to_screen(tab, view, page, q);
             painter.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 0.0, Stroke::new(1.5, snap_c), egui::StrokeKind::Middle);
             painter.circle_filled(c, 1.8, snap_c);
+        }
+        // A formula being edited: its caret and its box. Deck: the views.
+        self.math_overlay(&painter, view, ui.ctx().input(|i| i.time));
+        self.deck_overlay(&painter, view);
+        if self.math_edit.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        }
+        // What it snapped to, named beside the point (or the pointer), while dragging.
+        if let Some(k) = self.snap_kind.filter(|_| !matches!(self.drag, crate::tools::Drag::None) && (self.snap_node.is_some() || !self.snap_lines.is_empty())) {
+            let at = self.snap_node.map(|(page, q)| page_to_screen(tab, view, page, q)).or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()));
+            if let Some(at) = at {
+                let font = egui::FontId::proportional(11.0);
+                let galley = painter.layout_no_wrap(k.name().to_string(), font, Color32::WHITE);
+                let r = egui::Rect::from_min_size(at + egui::vec2(10.0, 10.0), galley.size() + egui::vec2(12.0, 5.0));
+                painter.rect_filled(r, 8.0, snap_c);
+                painter.galley(r.min + egui::vec2(6.0, 2.5), galley, Color32::WHITE);
+            }
         }
         // Pixel selection: marching ants.
         if let Some(s) = &tab.psel {

@@ -20,6 +20,10 @@ pub struct NewDocState {
     pub w: f64,
     pub h: f64,
     pub unit: Unit,
+    /// The units of strokes and text (`unit` is the general one).
+    pub units: crate::model::DocUnits,
+    /// Form: a text frame on every Lienzo, linked, that adds Lienzos while its text overflows.
+    pub auto_frame: Option<crate::autoframe::AutoFrame>,
     pub dpi: f64,
     pub pages: usize,
     pub facing: bool,
@@ -67,7 +71,7 @@ pub enum Dialog {
     ConfirmQuit,
     Export(ExportState),
     /// `scale`: the content scales with the page; otherwise it stays at `anchor` (column, row).
-    DocSetup { unit: Unit, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String>, scale: bool, anchor: (u8, u8), mgmt: ColorSettings },
+    DocSetup { unit: Unit, units: crate::model::DocUnits, dpi: f64, w: f64, h: f64, facing: bool, bleed: f64, color: ColorMode, profile: Option<String>, scale: bool, anchor: (u8, u8), mgmt: ColorSettings },
     ImageSize { w: f64, h: f64, dpi: f64, keep: bool, resample: bool, w0: f64, h0: f64 },
     CanvasSize { w: f64, h: f64, anchor: (u8, u8) },
     StepRepeat { count: u32, dx: f64, dy: f64 },
@@ -102,6 +106,8 @@ impl Dialog {
             w: 595.0,
             h: 842.0,
             unit: Unit::Mm,
+            units: Default::default(),
+            auto_frame: None,
             dpi: 300.0,
             pages: 1,
             facing: false,
@@ -120,6 +126,7 @@ impl Dialog {
         let p = t.pages().get(t.page);
         Dialog::DocSetup {
             unit: t.doc.unit,
+            units: t.doc.units,
             dpi: t.doc.dpi,
             w: p.map(|p| p.w).unwrap_or(595.0),
             h: p.map(|p| p.h).unwrap_or(842.0),

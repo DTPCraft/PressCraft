@@ -163,14 +163,38 @@ fn distance_field(local: &BezPath, bbox: Rect, w: u32, h: u32) -> Vec<f32> {
 /// Draws motif shapes (a pattern tile's, a symbol's, a line's motif) scaled by `m` into `pm`;
 /// `tint` paints them all in that colour instead of their own.
 pub fn draw_shapes(pm: &mut Pixmap, shapes: &[MotifShape], m: Affine, tint: Option<&Paint>, clip: Option<&Mask>) {
+    // Tinted with a colour, a motif of several colours keeps its light and shade: each colour
+    // becomes the tint, as much lighter or darker as it was than the motif's first colour.
+    let lum = |c: Rgba| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let base = shapes.iter().find_map(|s| match &s.fill {
+        Paint::Solid(c) => Some(*c),
+        _ => s.stroke.as_ref().and_then(|(p, _)| if let Paint::Solid(c) = p { Some(*c) } else { None }),
+    });
+    let shade = |own: &Paint| -> Option<Paint> {
+        let (Some(Paint::Solid(t)), Some(b), Paint::Solid(c)) = (tint, base, own) else { return tint.cloned() };
+        let (lb, lc) = (lum(b) as f64, lum(*c) as f64);
+        let k = |x: f32, f: f64, up: bool| -> f32 { if up { (x as f64 + (1.0 - x as f64) * f) as f32 } else { (x as f64 * f) as f32 } };
+        let out = if (lc - lb).abs() < 0.02 {
+            *t
+        } else if lc > lb {
+            let f = ((lc - lb) / (1.0 - lb).max(0.05)).clamp(0.0, 1.0);
+            Rgba { r: k(t.r, f, true), g: k(t.g, f, true), b: k(t.b, f, true), a: t.a * c.a }
+        } else {
+            let f = (lc / lb.max(0.05)).clamp(0.0, 1.0);
+            Rgba { r: k(t.r, f, false), g: k(t.g, f, false), b: k(t.b, f, false), a: t.a * c.a }
+        };
+        Some(Paint::Solid(out))
+    };
     for s in shapes {
         let local = s.path.to_bez();
         let Some(sp) = to_skia_path(&local) else { continue };
         let bbox = kurbo::Shape::bounding_box(&local);
-        let fill = tint.unwrap_or(&s.fill);
+        let tinted = if tint.is_some() { shade(&s.fill) } else { None };
+        let fill = if s.fill.is_none() { &s.fill } else { tinted.as_ref().unwrap_or(&s.fill) };
         fill_path(pm, &sp, &local, fill, bbox, m, clip);
         if let Some((p, w)) = &s.stroke {
-            let p = tint.unwrap_or(p);
+            let tp = if tint.is_some() { shade(p) } else { None };
+            let p = tp.as_ref().unwrap_or(p);
             let st = StrokeStyle { paint: p.clone(), width: *w, ..Default::default() };
             crate::strokes::draw(pm, &local, &st, bbox, m, clip, matches!(local.elements().last(), Some(kurbo::PathEl::ClosePath)));
         }

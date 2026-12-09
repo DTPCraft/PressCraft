@@ -459,7 +459,7 @@ impl Code {
         let n = modules.len();
         let postal = tall.is_some();
         let size = (m * 10.0).max(5.0);
-        let face = fonts.face(crate::text::DEFAULT_FAMILY, "Regular");
+        let face = fonts.face(&crate::text::sans_family(fonts), "Regular");
         let digits = self.text && !text.is_empty() && !postal;
         // Room for the digits that go outside the bars (EAN-13, UPC-A, UPC-E).
         let lead = matches!(self.kind, Ean13 | Isbn | UpcA | UpcE);

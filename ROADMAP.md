@@ -384,7 +384,49 @@ página es el bastidor.
 - Descripciones convertidas en información emergente: las de herramientas, opciones, modos y
   paletas ya no se ven como texto; aparecen al dejar quieto el puntero, se quedan mientras no se
   mueve y se van al moverlo o al elegir. Breves (cuatro líneas como mucho) y sin nombrar programas.
-- El modo Font no se hace (lo pidió la persona).
+- El modo Font quedó aplazado ese día; la persona lo volvió a pedir el 8 de diciembre y ya está
+  hecho (ver abajo).
+
+## Pedidos del 7 y 8 de diciembre de 2026 (hechos el 9 de diciembre)
+
+- Impresión, Ajuste avanzado: Tintas y tramas en una fila por tinta (casilla, tinta, lineatura,
+  ángulo y trama), para CMYK y las tintas planas, sin salirse.
+- Pack: 12 cajas nuevas observadas en templatemaker.nl y Pacdora (fondo automático, fondo 1-2-3,
+  americana, autoarmable, con asa, colgador, expositor, cono, porción de tarta, gema, explosiva y
+  bolsa de compras); notas en research/observe/2026-12-08.
+- Esquinas de rectángulo: 10 adornos nuevos (cimacio, trébol, hoja, ojiva, arco, lóbulo, corona,
+  cola de milano, escalera y concha) con su forma editable con un tirador redondo en el Lienzo y
+  con «Forma» en las opciones.
+- Motivos a lo largo del trazado: cuerda, encestado, greca, perlas, laurel, cremallera, alambre de
+  espino, pespunte y ola, con sus colores editables («Color del trazado» conserva sus sombras).
+- Lienzo maestro: «Maestro», «Ninguno», A-Maestro…, «Toda la configuración», «Tomar como Lienzo
+  Maestro»; Guías: «Guías a todos los Lienzos». Iconos de página con + y − para nuevo y borrar.
+- Los campos numéricos aceptan unidades escritas (5pc, 6pt, 5mm, 5cm, 1p6, 2′ 3″, 1m…); unidades
+  nuevas Ciceros, Pies y pulgadas, Metros, Yardas y Pies; el documento tiene unidades General,
+  Trazo y Texto (documento nuevo y Configuración del documento).
+- Ajuste como Inkscape (modo Sencillo y Avanzado): cajas (bordes, esquinas, puntos medios,
+  centros), trazados, intersecciones, nodos de esquina y suaves, puntos medios de líneas, centros
+  de formas, centros de giro, líneas base, Lienzo, márgenes, guías, cuadrícula y sus líneas,
+  alineación, nodos del mismo trazado, distancias iguales, perpendiculares, tangentes, máscaras y
+  recortes, con el nombre de lo ajustado junto al punto. Cotas y Medir siguen ese ajuste.
+- Quitada la herramienta Aplicar relleno (Relleno toma su icono); icono nuevo para Trazado.
+- Cuentagotas: con selección, el objeto sigue editable con sus tiradores; sin selección, el
+  puntero es un cuentagotas y el color tomado se arrastra a rellenos o trazados. ⌥ sobre un nodo
+  de malla o de degradado: cuentagotas con cruz.
+- Form: marco de texto automático en el documento nuevo (columnas, medianil y margen interno) que
+  añade y quita Lienzos enlazados según el texto. Tablas dentro de marcos de texto: Celdas mantiene
+  la edición del texto, la tabla se crea en el cursor al ancho de la columna, se pega (de PressCraft
+  o como tabla HTML) y fluye de columna en columna y de marco en marco.
+- Math como MATH Keys: la fórmula se escribe y edita en el Lienzo (cursor, casillas, flechas,
+  Tab), seis teclados (Básico, Matemática pura, Estadística, Física, Química con estructuras,
+  Gráfica), Copiar como imagen, LaTeX o Typst, Guardadas, Mis teclas, y lectura de una imagen
+  con el asistente de IA. Gráficas vivas: cartesianas, polares, paramétricas y superficies 3D.
+- Modo Font: un Lienzo por glifo, métricas como guías, juegos de glifos, interletrado, vista
+  previa, importar TTF/OTF/TTC y exportar TTF, OTF y WOFF (fontfile.rs).
+- Modo Deck: presentaciones con zoom como Sozi: vistas sobre el Lienzo con vuelo (duración,
+  ritmo, giro, avance automático), proyección a pantalla completa y exportación a una página web.
+- Android: se usan las fuentes del sistema (/system/fonts) para Math y los códigos; el teclado
+  escribe y el botón derecho abre el menú contextual (parche en vendor/winit).
 
 ## Plataformas
 

@@ -82,7 +82,7 @@ pub fn cards(p: Persona) -> [Vec<u8>; 3] {
         Persona::Trace => [vec![P_COLOR], vec![P_LAYERS, P_HISTOGRAM], vec![P_NAVIGATOR, P_INFO, P_HISTORY]],
         Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack => [vec![P_COLOR, P_STROKE], vec![P_LAYERS, P_EFFECTS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
         Persona::Stitch => [vec![P_COLOR], vec![P_LAYERS, P_CHARACTER], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
-        Persona::Code | Persona::Math | Persona::Ai => [vec![P_COLOR], vec![P_LAYERS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
+        Persona::Code | Persona::Math | Persona::Ai | Persona::Font | Persona::Deck => [vec![P_COLOR], vec![P_LAYERS], vec![P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY]],
     }
 }
 

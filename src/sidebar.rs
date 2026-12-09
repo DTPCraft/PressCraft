@@ -37,7 +37,7 @@ pub fn palettes(p: Persona) -> Vec<u8> {
         // Stitch: Estilo holds a text's Carácter (its font, any installed or active one).
         Persona::Stitch => vec![P_COLOR, P_STYLE, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
         // Code and Math: their objects' colour, place and size.
-        Persona::Code | Persona::Math | Persona::Ai => vec![P_COLOR, P_STYLE, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
+        Persona::Code | Persona::Math | Persona::Ai | Persona::Font | Persona::Deck => vec![P_COLOR, P_STYLE, P_TRANSFORM, P_ALIGN, P_NAVIGATOR, P_HISTORY],
     }
 }
 

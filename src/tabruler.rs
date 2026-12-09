@@ -252,7 +252,7 @@ impl App {
                         match st.sel.and_then(|i| tabs.get(i).cloned().map(|tb| (i, tb))) {
                             Some((i, tb)) => {
                                 let mut v = tb.pos as f32 / k;
-                                let r = crate::theme::num_field!(ui, &mut v, 0.0..=(colw / k), ui.add(egui::DragValue::new(&mut v).speed(0.1).range(0.0..=(colw / k)).max_decimals(2).suffix(format!(" {}", unit.short())))).tip("Dónde está la tabulación, desde el borde de la columna");
+                                let r = crate::theme::num_field!(ui, &mut v, 0.0..=(colw / k), ui.add(crate::units::Num::new(&mut v).speed(0.1).range(0.0..=(colw / k)).max_decimals(2).suffix(format!(" {}", unit.short())))).tip("Dónde está la tabulación, desde el borde de la columna");
                                 if r.changed() {
                                     tabs[i].pos = (v * k) as f64;
                                     if r.drag_started() || !r.dragged() {

@@ -14,8 +14,43 @@ thread_local! {
     static CACHE: RefCell<HashMap<(String, u32), Option<TextureHandle>>> = RefCell::new(HashMap::new());
 }
 
+/// Pack's later kinds of package, drawn in the line of assets/icons/pack-*.svg (24 units, 1.75
+/// strokes, round ends).
+macro_rules! pack_icon {
+    ($($el:expr),+) => {
+        concat!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\">", $($el),+, "</svg>")
+    };
+}
+
+pub(crate) const PACK_ICONS: &[(&str, &str)] = &[
+    // A bottom that opens out by itself: four flaps turning round its middle.
+    ("pack-autobottom", pack_icon!("<path d=\"M4 4h16v16H4z\"/>", "<path d=\"M4 4l8.5 6M20 4l-6 8.5M20 20l-8.5-6M4 20l6-8.5\"/>")),
+    // A 1-2-3 bottom: side flaps slanting in and a tongue locking into a notch.
+    ("pack-snapbottom", pack_icon!("<path d=\"M4 4h16v16H4z\"/>", "<path d=\"M4 13h4.5v-3h7v3H20\"/>", "<path d=\"M4 4l4 4M20 4l-4 4\"/>")),
+    // A carton with its four flaps open.
+    ("pack-slotted", pack_icon!("<path d=\"M5 10h14v11H5z\"/>", "<path d=\"M5 10 2 6M19 10l3-4\"/>", "<path d=\"M7.5 10 9 5h6l1.5 5\"/>")),
+    // A mailer open, its lid standing up at the back.
+    ("pack-rollmailer", pack_icon!("<path d=\"M3 13h13v8H3z\"/>", "<path d=\"M16 13l5-3v8l-5 3\"/>", "<path d=\"M3 13l5-3h13\"/>", "<path d=\"M8 10V3h13v7\"/>")),
+    // A box with a handle on top.
+    ("pack-handle", pack_icon!("<path d=\"M4 12h16v9H4z\"/>", "<path d=\"M4 12l4-3h8l4 3\"/>", "<path d=\"M9 9V3h6v6\"/>", "<path d=\"M10.75 5.5h2.5\"/>")),
+    // A box hanging from its tab.
+    ("pack-hanging", pack_icon!("<path d=\"M6 9h12v12H6z\"/>", "<path d=\"M8.5 9V3h7v6\"/>", "<path d=\"M10.5 6h3\"/>", "<path d=\"M12 6V4.8\"/>")),
+    // A counter display: low front, sloping sides, tall back.
+    ("pack-display", pack_icon!("<path d=\"M3 16h12v5H3z\"/>", "<path d=\"M15 21l6-4V3l-6 13\"/>", "<path d=\"M3 16 9 3h12\"/>")),
+    // A cone cut short (a cup).
+    ("pack-cone", pack_icon!("<ellipse cx=\"12\" cy=\"5\" rx=\"7\" ry=\"2\"/>", "<path d=\"M5 5l3 14.5M19 5l-3 14.5\"/>", "<path d=\"M8 19.5a4 1.3 0 0 0 8 0\"/>")),
+    // A slice of cake.
+    ("pack-cake", pack_icon!("<path d=\"M3 11 18 5l3 4z\"/>", "<path d=\"M3 11v6l18-4V9\"/>", "<path d=\"M18 5v4\"/>")),
+    // A gem.
+    ("pack-gem", pack_icon!("<path d=\"M7 3h10l4 6-9 12L3 9z\"/>", "<path d=\"M3 9h18\"/>", "<path d=\"M12 21 8.5 9 10 3M12 21l3.5-12L14 3\"/>")),
+    // A base with its walls fallen open.
+    ("pack-exploding", pack_icon!("<path d=\"M9 9h6v6H9z\"/>", "<path d=\"M9 9 7.5 3h9L15 9M15 9l6-1.5v9L15 15M15 15l1.5 6h-9L9 15M9 15l-6 1.5v-9L9 9\"/>")),
+    // A shopping bag with a cord handle.
+    ("pack-shopbag", pack_icon!("<path d=\"M4 9h16v12H4z\"/>", "<path d=\"M4 12.5h16\"/>", "<path d=\"M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11\"/>")),
+];
+
 fn svg_source(name: &str) -> Option<String> {
-    let s = ICONS.iter().find(|(n, _)| *n == name)?.1;
+    let s = ICONS.iter().chain(PACK_ICONS.iter()).find(|(n, _)| *n == name)?.1;
     // White strokes, a touch thinner than Lucide's 2 px for a calmer, Apple-like line.
     Some(s.replace("currentColor", "#ffffff").replace("stroke-width=\"2\"", "stroke-width=\"1.8\""))
 }
@@ -83,7 +118,7 @@ fn shape_icon(kind: crate::model::ShapeKind, px: u32) -> Option<Vec<u8>> {
 }
 
 pub fn exists(name: &str) -> bool {
-    ICONS.iter().any(|(n, _)| *n == name) || crate::model::ShapeKind::from_icon(name).is_some()
+    ICONS.iter().any(|(n, _)| *n == name) || PACK_ICONS.iter().any(|(n, _)| *n == name) || crate::model::ShapeKind::from_icon(name).is_some()
 }
 
 /// Paints icon `name` filling `rect`, tinted with `color`.

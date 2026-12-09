@@ -96,6 +96,10 @@ pub fn new_document(nd: &NewDoc) -> Document {
     let (para_styles, char_styles) = base_styles();
     let mut doc = Document {
         title: nd.title.clone(),
+        units: Default::default(),
+        auto_frame: None,
+        font: None,
+        deck: None,
         kind: nd.kind,
         pages: vec![],
         masters: vec![],
@@ -121,7 +125,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();
-        let mut m = Page::new(mid, "A-Maestra", nd.w, nd.h);
+        let mut m = Page::new(mid, "A-Maestro", nd.w, nd.h);
         m.margins = [nd.margins; 4];
         m.columns = nd.columns;
         m.gutter = nd.gutter;

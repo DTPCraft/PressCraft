@@ -116,6 +116,7 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Measure => "Mide distancias y ángulos al momento",
         Tool::Code => "Códigos de barras, QR y bidimensionales",
         Tool::Formula => "Fórmulas y ecuaciones editables",
+        Tool::Deck => "Vistas de la presentación sobre el Lienzo",
     }
 }
 

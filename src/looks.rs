@@ -69,6 +69,12 @@ impl App {
     /// the arrows move the chosen one up or down the stack (the bottom one too), the bin takes
     /// an added one away; the chosen one's opacity, blur (strokes) and blend mode below.
     fn look_stack(&mut self, ui: &mut egui::Ui, fill: bool) {
+        // A stroke's lengths show in the document's stroke unit.
+        let unit = if fill { crate::model::Unit::Pt } else { self.tab().map(|t| t.doc.units.stroke).unwrap_or(crate::model::Unit::Pt) };
+        crate::units::scope(unit, || self.look_stack_body(ui, fill))
+    }
+
+    fn look_stack_body(&mut self, ui: &mut egui::Ui, fill: bool) {
         let pal = self.pal;
         let Some(n) = self.tab().and_then(|t| t.first_selected().cloned()) else {
             ui.label(RichText::new(if fill { "Sin objeto elegido" } else { "Sin objeto elegido" }).size(11.0).color(pal.muted)).tip(if fill { "Sin un objeto elegido, el relleno de abajo es el de las formas nuevas." } else { "Sin un objeto elegido, el trazado de abajo es el de las formas nuevas." });

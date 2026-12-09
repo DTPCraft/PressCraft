@@ -307,11 +307,19 @@ pub(crate) fn ck(label: &str, act: Action, key: Option<&'static str>, on: bool) 
 /// snaps, as Inkscape and Affinity let you choose.
 pub(crate) fn snap_items(st: &crate::app::Settings) -> Vec<MItem> {
     let mut v = vec![ck("Ajustar", Action::ToggleSnap, Some("Shift+Cmd+;"), st.snap), MItem::Sep];
-    for (i, (name, _)) in crate::tools::SnapOpts::NAMES.iter().enumerate() {
-        if i == 4 || i == 7 {
-            v.push(MItem::Sep);
+    // Every kind, in its group (Inkscape's advanced list).
+    let items = &crate::tools::SnapOpts::ITEMS;
+    for (g, title) in crate::tools::SnapOpts::GROUPS.iter().enumerate() {
+        let list: Vec<MItem> = items.iter().enumerate().filter(|(_, it)| it.group == g).map(|(i, it)| ck(it.name, Action::SnapOpt(i as u8), None, st.snap_to.get(i))).collect();
+        if list.is_empty() {
+            continue;
         }
-        v.push(ck(name, Action::SnapOpt(i as u8), None, st.snap_to.get(i)));
+        if title.is_empty() || g == 7 {
+            v.push(MItem::Sep);
+            v.extend(list);
+        } else {
+            v.push(sub(title, list));
+        }
     }
     v
 }
@@ -412,7 +420,7 @@ impl App {
                         ],
                     ),
                     sub("Lienzos maestros", {
-                        let mut v = vec![ck("Editar Lienzos maestros", A::MasterView, None, tab.map(|t| t.masters_view).unwrap_or(false)), a("Nuevo Lienzo maestro", A::NewMaster, None), a("Nueva maestra desde este Lienzo", A::MasterFromPage, None), a("Editar la maestra de este Lienzo", A::EditMaster, None), S(), a("Aplicar [Ninguna]", A::ApplyMaster(None), None)];
+                        let mut v = vec![ck("Editar Lienzos maestros", A::MasterView, None, tab.map(|t| t.masters_view).unwrap_or(false)), a("Nuevo Lienzo maestro", A::NewMaster, None), a("Tomar como Lienzo Maestro", A::MasterFromPage, None), a("Editar el Lienzo Maestro de este Lienzo", A::EditMaster, None), S(), a("Aplicar [Ninguno]", A::ApplyMaster(None), None)];
                         for (i, m) in masters.iter().enumerate() {
                             v.push(a(&format!("Aplicar «{m}»"), A::ApplyMaster(Some(i)), None));
                         }
@@ -863,7 +871,7 @@ impl App {
         }
         // The menus' shortcuts. With the system's menu bar (macOS) a shortcut it takes never
         // reaches here; any that does (no menu bar, or one the menu let through) runs the same.
-        let typing = ctx.text_edit_focused() || self.tab().is_some_and(|t| t.text.is_some());
+        let typing = ctx.text_edit_focused() || self.tab().is_some_and(|t| t.text.is_some()) || self.math_edit.is_some();
         if !ctx.text_edit_focused() {
             let model = self.menu_model();
             let mut hits = vec![];
@@ -903,7 +911,10 @@ impl App {
                 return;
             }
         }
-        // Text being edited takes the keys.
+        // A formula being edited on the Lienzo takes the keys; so does text.
+        if self.math_keys(ctx) {
+            return;
+        }
         if self.text_keys(ctx) {
             return;
         }

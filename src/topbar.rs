@@ -84,14 +84,49 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
         });
     });
     ui.add_enabled_ui(st.snap, |ui| {
-        let groups: [(&str, std::ops::Range<usize>); 3] = [("El Lienzo", 0..4), ("Los objetos", 4..7), ("Precisión", 7..9)];
-        for (title, range) in groups {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(title).font(crate::theme::semibold(11.5)).color(pal.muted));
-            for i in range {
-                let (name, help) = crate::tools::SnapOpts::NAMES[i];
-                let mut v = st.snap_to.get(i);
-                if ui.checkbox(&mut v, name).tip(help).changed() {
+        // Sencillo: four groups, each on or off at once; Avanzado: every kind, by group.
+        ui.add_space(4.0);
+        crate::theme::segmented(ui, pal, &mut st.snap_to.advanced, &[(false, "Sencillo"), (true, "Avanzado")], ui.available_width());
+        ui.add_space(2.0);
+        let switch_row = |ui: &mut egui::Ui, name: &str, help: &str, on: bool| -> bool {
+            let mut v = on;
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                let r = ui.label(egui::RichText::new(name).size(12.0));
+                r.tip(help);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    changed = crate::theme::toggle(ui, pal, &mut v).tip(help).clicked();
+                });
+            });
+            changed
+        };
+        if st.snap_to.advanced {
+            let items = &crate::tools::SnapOpts::ITEMS;
+            egui::ScrollArea::vertical().id_salt("snap-advanced").max_height(ui.ctx().content_rect().height() * 0.62).auto_shrink([false, true]).show(ui, |ui| {
+                for (g, title) in crate::tools::SnapOpts::GROUPS.iter().enumerate() {
+                    if title.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(*title).font(crate::theme::semibold(11.5)).color(pal.muted));
+                    for (i, it) in items.iter().enumerate().filter(|(_, it)| it.group == g) {
+                        if switch_row(ui, it.name, it.help, st.snap_to.get(i)) {
+                            st.snap_to.flip(i);
+                        }
+                    }
+                }
+            });
+        } else {
+            for (g, (name, help, _)) in crate::tools::SnapOpts::SIMPLE.iter().enumerate() {
+                let on = st.snap_to.group_on(g);
+                if switch_row(ui, name, help, on) {
+                    st.snap_to.set_group(g, !on);
+                }
+            }
+            ui.add_space(2.0);
+            for i in [24usize, 25] {
+                let it = &crate::tools::SnapOpts::ITEMS[i];
+                if switch_row(ui, it.name, it.help, st.snap_to.get(i)) {
                     st.snap_to.flip(i);
                 }
             }
@@ -100,16 +135,12 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
         crate::theme::pslider(ui, "Distancia", &mut st.snap_to.radius, 2.0..=30.0, " pt", 0, false).tip("Lo cerca que tiene que llegar, en puntos de la pantalla");
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            if ui.button("Todo").tip("Se ajusta a todo").clicked() {
-                st.snap_to = crate::tools::SnapOpts { pixels: st.snap_to.pixels, radius: st.snap_to.radius, ..Default::default() };
+            if ui.button("Restablecer").tip("Lo que se ajusta al empezar").clicked() {
+                st.snap_to = crate::tools::SnapOpts { pixels: st.snap_to.pixels, radius: st.snap_to.radius, advanced: st.snap_to.advanced, ..Default::default() };
             }
-            if ui.button("Solo Lienzo y guías").tip("Solo el Lienzo, sus márgenes y las guías: ni objetos ni nodos").clicked() {
-                st.snap_to.bounds = false;
-                st.snap_to.centers = false;
-                st.snap_to.nodes = false;
-                st.snap_to.page = true;
-                st.snap_to.margins = true;
-                st.snap_to.guides = true;
+            if ui.button("Solo Lienzo y guías").tip("Solo el Lienzo, sus márgenes, las guías y la cuadrícula: ni objetos ni nodos").clicked() {
+                let keep = st.snap_to;
+                st.snap_to = crate::tools::SnapOpts { page: true, margins: true, guides: true, grid: true, grid_lines: true, pixels: keep.pixels, show: keep.show, radius: keep.radius, advanced: keep.advanced, ..crate::tools::SnapOpts::none() };
             }
         });
     });
@@ -584,10 +615,10 @@ impl App {
             };
             let ctx_i = ctx.clone();
             let icon = |name: &'static str| { let cx = ctx_i.clone(); move |pt: &egui::Painter, r: Rect, c: Color32| crate::icons::paint_with(pt, &cx, name, Rect::from_center_size(r.center(), Vec2::splat(13.0)), c) };
-            if button(ui, slot(0.0, 24.0), "add", "Nuevo Lienzo", true, &icon("plus")) {
+            if button(ui, slot(0.0, 24.0), "add", "Nuevo Lienzo", true, &icon("file-plus")) {
                 act = Some(Action::AddPage);
             }
-            if button(ui, slot(24.0, 24.0), "del", "Borrar este Lienzo", n > 1, &icon("trash-2")) {
+            if button(ui, slot(24.0, 24.0), "del", "Borrar este Lienzo", n > 1, &icon("file-minus")) {
                 act = Some(Action::DeletePage);
             }
             capsule_divider(ui.painter(), lc.left() + 52.0, lc, &pal);
@@ -925,7 +956,7 @@ impl App {
         let p = ui.painter();
         if self.settings.info_bar {
             let k = tab.doc.unit.pts(tab.doc.dpi);
-            let mut text = if tab.masters_view { "Maestras".to_string() } else { format!("Lienzo {} de {}", tab.page + 1, tab.pages().len()) };
+            let mut text = if tab.masters_view { "Lienzos maestros".to_string() } else { format!("Lienzo {} de {}", tab.page + 1, tab.pages().len()) };
             text.push_str(&format!("  ·  {:.0} %", tab.zoom * 100.0));
             if let Some((pg, p)) = self.cursor_pt {
                 let z = tab.zero_of(pg);

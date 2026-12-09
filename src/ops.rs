@@ -146,6 +146,9 @@ impl App {
             });
         }
         let ids = tab.sel.clone();
+        if let [Node { kind: Kind::Shape(ShapeData { geom: Geom::Table(tb), .. }), .. }] = nodes.as_slice() {
+            crate::fileio::set_clipboard_text(&tb.to_tsv());
+        }
         self.clipboard = nodes;
         self.clip_stories = stories;
         if cut {

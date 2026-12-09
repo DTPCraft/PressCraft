@@ -36,12 +36,23 @@ impl App {
             let (page, p) = app.page_point(tab, pos);
             app.page_handles(page).into_iter().any(|(_, q)| q.distance(p) <= 9.0 / tab.zoom)
         };
+        // The eyedropper keeps the chosen objects in edit mode too: on their handles, their centre
+        // point or on them, the pointer moves, scales, turns, reflects and slants them; anywhere
+        // else it takes colours.
+        let has_sel = self.docs.get(self.active).is_some_and(|t| !t.sel.is_empty());
+        let eyedrop_grab = |app: &App| -> bool {
+            let down = ctx.input(|i| i.pointer.any_down());
+            let at = if down { ctx.input(|i| i.pointer.press_origin()) } else { resp.hover_pos() };
+            at.is_some_and(|p| app.sel_grab_at(p))
+        };
         let tool = match tool {
             Tool::Gradient | Tool::Outline if self.persona != Persona::Pixel => Tool::Move,
-            Tool::PageTool if self.docs.get(self.active).is_some_and(|t| !t.sel.is_empty()) && !matches!(self.drag, Drag::PageResize { .. }) && !near_page_handle(self) => Tool::Move,
+            Tool::PageTool if has_sel && !matches!(self.drag, Drag::PageResize { .. }) && !near_page_handle(self) => Tool::Move,
+            Tool::Eyedropper if self.persona != Persona::Pixel && has_sel && (!matches!(self.drag, Drag::None) || eyedrop_grab(self)) => Tool::Move,
             t => t,
         };
         let mods = ctx.input(|i| i.modifiers);
+        self.mods_now = mods;
         let Some(tab) = self.docs.get(self.active) else { return };
         let tol = 4.0 / tab.zoom;
         let hover = resp.hover_pos();
@@ -79,14 +90,11 @@ impl App {
             self.drag = Drag::Pan { start_pan: tab.pan, start: resp.interact_pointer_pos().unwrap_or_default() };
         }
         let pos = resp.interact_pointer_pos().or(hover);
-        // ⌥ with a mesh node or a gradient colour chosen: the pointer is an eyedropper (the tool
-        // stays), and a click takes the colour under it for that node or colour.
+        // ⌥ with a mesh node or a gradient colour chosen: the pointer is an eyedropper with a
+        // cross (the tool stays), and a click takes the colour under it for that node or colour.
         if mods.alt && self.alt_pick_on() {
             if let Some(h) = hover {
-                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-                let r = egui::Rect::from_min_size(h + egui::vec2(7.0, -21.0), egui::vec2(16.0, 16.0));
-                ui.painter().circle_filled(r.center(), 11.0, egui::Color32::from_black_alpha(150));
-                crate::icons::paint(ui, "pipette", r, egui::Color32::WHITE);
+                paint_eyedropper(ui, h, true);
             }
             if resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(p) = ctx.input(|i| i.pointer.press_origin()).or(pos) {
@@ -99,6 +107,30 @@ impl App {
             }
             if resp.dragged() {
                 return;
+            }
+        }
+        // The eyedropper: the pointer is one. A click takes the colour under it (for the chosen
+        // objects, or as the current colour); dragged, the colour it takes goes along, like a
+        // colour from the Color palette, to fill (or, on an edge or with ⌥, stroke) any object it
+        // is let go on.
+        if tool == Tool::Eyedropper {
+            if let Some(h) = hover.filter(|_| !egui::DragAndDrop::has_any_payload(&ctx)) {
+                paint_eyedropper(ui, h, false);
+            }
+            if self.persona != Persona::Pixel {
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some(p) = ctx.input(|i| i.pointer.press_origin()).or(pos) {
+                        let (page, pt) = self.page_point(&self.docs[self.active], p);
+                        if let Some(c) = self.sample_color(page, pt) {
+                            self.fill = Paint::Solid(c);
+                            egui::DragAndDrop::set_payload(&ctx, crate::dropstyle::StyleDrop::Color(c));
+                        }
+                    }
+                    return;
+                }
+                if resp.dragged() || resp.drag_stopped() {
+                    return;
+                }
             }
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -171,6 +203,10 @@ impl App {
     }
 
     fn press(&mut self, ctx: &egui::Context, tool: Tool, pos: Pos2, mods: egui::Modifiers) {
+        // Another tool on the Lienzo ends the formula being edited.
+        if self.math_edit.is_some() && tool != Tool::Formula {
+            self.math_end();
+        }
         let now = ctx.input(|i| i.time);
         let Some(tab) = self.docs.get(self.active) else { return };
         let (page, pt) = self.page_point(tab, pos);
@@ -760,21 +796,29 @@ impl App {
     /// A point on page `page` snapped with the person's snapping choices (⌘ held turns snapping
     /// off for the moment), the objects in `skip` left out; what it hit is remembered to show.
     pub(crate) fn snapped(&mut self, page: usize, p: Point, skip: &[u64], mods: egui::Modifiers) -> Point {
+        self.snapped_from(page, p, None, skip, mods)
+    }
+
+    /// `snapped`, for a line drawn from `from`: it may also meet a path square or touch a curve
+    /// (perpendicular and tangent snapping).
+    pub(crate) fn snapped_from(&mut self, page: usize, p: Point, from: Option<Point>, skip: &[u64], mods: egui::Modifiers) -> Point {
         self.snap_lines.clear();
         self.snap_node = None;
+        self.snap_kind = None;
         if !self.settings.snap || mods.command {
             return p;
         }
         let Some(tab) = self.docs.get(self.active) else { return p };
         let o = self.settings.snap_to;
         let t = crate::tools::snap_targets(tab, page, skip, &o, self.settings.grid);
-        let (q, lines, node) = t.point(p, o.radius as f64 / tab.zoom);
+        let hit = t.snap(p, o.radius as f64 / tab.zoom, from);
         if o.show {
-            self.snap_lines = lines;
-            self.snap_node = node.map(|n| (page, n));
+            self.snap_lines = hit.lines;
+            self.snap_node = hit.node.map(|n| (page, n));
+            self.snap_kind = hit.kind;
             self.snap_at = Some(page);
         }
-        q
+        hit.at
     }
 
     /// A point snapped to guides, objects (their edges and middles) and their nodes, whatever
@@ -887,14 +931,16 @@ impl App {
                 let skip: Vec<u64> = orig.iter().map(|(i, _)| *i).collect();
                 self.snap_lines.clear();
                 self.snap_node = None;
+                self.snap_kind = None;
                 if self.settings.snap && !mods.command {
                     let o = self.settings.snap_to;
                     let t = crate::tools::snap_targets(&self.docs[ai], *page, &skip, &o, self.settings.grid);
-                    let (sd, l, q) = t.moved(*bounds, d, o.radius as f64 / zoom);
+                    let (sd, l, q, k) = t.moved_ex(*bounds, d, o.radius as f64 / zoom);
                     d = sd;
                     if o.show {
                         self.snap_lines = l;
                         self.snap_node = q.map(|q| (*page, q));
+                        self.snap_kind = k;
                         self.snap_at = Some(*page);
                     }
                 }
@@ -1030,7 +1076,9 @@ impl App {
             Drag::Create { page, tool, start, node } => {
                 let raw = self.to_page(*page, pos);
                 let skip: Vec<u64> = node.iter().copied().collect();
-                let pt = self.snapped(*page, raw, &skip, mods);
+                // A line may also meet a path square or touch a curve.
+                let from = (*tool == Tool::Line).then_some(*start);
+                let pt = self.snapped_from(*page, raw, from, &skip, mods);
                 let (r, end) = if *tool == Tool::Line {
                     let mut e = pt;
                     if mods.shift {
@@ -1508,6 +1556,18 @@ impl App {
     }
 
     fn double_click(&mut self, tool: Tool, pos: Pos2) {
+        // A formula: edited where it is, the caret where it was clicked.
+        if matches!(tool, Tool::Move | Tool::Formula) {
+            if let Some((page, p)) = self.tab().map(|t| self.page_point(t, pos)) {
+                let tol = 4.0 / self.docs[self.active].zoom;
+                let hit = self.object_at(page, p, tol).filter(|id| matches!(self.tab().and_then(|t| t.doc.get(*id)).map(|n| &n.kind), Some(Kind::Shape(s)) if matches!(s.geom, Geom::Math(_))));
+                if let Some(id) = hit {
+                    let local = self.tab().and_then(|t| t.doc.get(id)).and_then(|n| if let Kind::Shape(s) = &n.kind { Some(s.xf.a().inverse() * p) } else { None });
+                    self.math_begin(id, local);
+                    return;
+                }
+            }
+        }
         // The eraser: a double click deletes the object under it.
         if self.tool() == Tool::VEraser {
             if let Some((page, p)) = self.tab().map(|t| self.page_point(t, pos)) {
@@ -2029,7 +2089,53 @@ fn text_holding(doc: &Document, id: u64) -> Option<u64> {
     None
 }
 
+/// The eyedropper pointer at `p`: the pipette with its tip there (a white halo keeps it seen on
+/// any colour) and, with `cross`, a small cross marking the exact point it takes the colour from.
+pub(crate) fn paint_eyedropper(ui: &egui::Ui, p: Pos2, cross: bool) {
+    let ctx = ui.ctx();
+    ctx.set_cursor_icon(egui::CursorIcon::None);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("eyedropper-pointer")));
+    let (white, ink) = (egui::Color32::WHITE, egui::Color32::from_gray(24));
+    let s = 20.0;
+    // Lucide's pipette has its tip at (2, 22) of its 24: that goes on the point (or just above
+    // and to the right of the cross).
+    let tip = if cross { p + Vec2::new(5.0, -5.0) } else { p };
+    let r = Rect::from_min_size(tip - Vec2::new(2.0 / 24.0 * s, 22.0 / 24.0 * s), Vec2::splat(s));
+    for d in [Vec2::new(-1.2, 0.0), Vec2::new(1.2, 0.0), Vec2::new(0.0, -1.2), Vec2::new(0.0, 1.2)] {
+        crate::icons::paint_with(&painter, ctx, "pipette", r.translate(d), white);
+    }
+    crate::icons::paint_with(&painter, ctx, "pipette", r, ink);
+    if cross {
+        for (a, b) in [(Vec2::new(-7.0, 0.0), Vec2::new(7.0, 0.0)), (Vec2::new(0.0, -7.0), Vec2::new(0.0, 7.0))] {
+            painter.line_segment([p + a, p + b], egui::Stroke::new(3.0, white));
+            painter.line_segment([p + a, p + b], egui::Stroke::new(1.2, ink));
+        }
+    }
+}
+
 impl App {
+    /// Whether a press at `pos` takes hold of the chosen objects: their box's handles, their
+    /// centre point, or one of them.
+    pub(crate) fn sel_grab_at(&self, pos: Pos2) -> bool {
+        let Some(tab) = self.docs.get(self.active) else { return false };
+        if tab.sel.is_empty() || tab.text.is_some() {
+            return false;
+        }
+        let (page, pt) = self.page_point(tab, pos);
+        let (Some((frame, b)), Some(sp)) = (tab.sel_box(), tab.sel_page()) else { return false };
+        if sp != page {
+            return false;
+        }
+        let rect = self.canvas_rect;
+        let corners = crate::tools::box_corners(crate::canvas::xf_to_screen(tab, rect, sp) * frame, b);
+        let center = tab.pivot_point().unwrap_or(frame * b.center());
+        if crate::canvas::page_to_screen(tab, rect, sp, center).distance(pos) <= 7.0 || crate::tools::handle_zone(&corners, pos).is_some() {
+            return true;
+        }
+        let tol = 4.0 / tab.zoom;
+        tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, false)).is_some_and(|id| tab.sel.contains(&id) || tab.sel.iter().any(|s| tab.doc.find(*s).is_some_and(|f| tab.doc.find(id).is_some_and(|g| f.page == g.page && f.idx.starts_with(&g.idx)))))
+    }
+
     /// Whether ⌥ makes the pointer an eyedropper: a mesh node or a gradient colour is chosen.
     pub(crate) fn alt_pick_on(&self) -> bool {
         let mesh = self.mesh_edit_on() && self.mesh_sel.is_some_and(|s| Some(s.0) == self.mesh_target());

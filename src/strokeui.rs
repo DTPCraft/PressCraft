@@ -136,6 +136,38 @@ impl App {
                     crate::theme::toggle(ui, &pal, &mut m.tint);
                     ui.label(RichText::new("Color del trazado").size(12.0));
                 });
+                // Its own colours, each one editable (they change everywhere it's used in the motif).
+                if !m.tint && m.image.is_none() {
+                    let mut colours: Vec<Rgba> = vec![];
+                    for s in &m.shapes {
+                        for p in [Some(&s.fill), s.stroke.as_ref().map(|x| &x.0)].into_iter().flatten() {
+                            if let Paint::Solid(c) = p {
+                                if !colours.contains(c) && colours.len() < 6 {
+                                    colours.push(*c);
+                                }
+                            }
+                        }
+                    }
+                    if !colours.is_empty() {
+                        ui.label(RichText::new("Colores del motivo").size(11.0).color(pal.muted)).tip("Cada color del motivo; cámbialo y cambia en todas sus partes");
+                        for (i, c0) in colours.iter().enumerate() {
+                            let mut c = *c0;
+                            let changed = ui.push_id(("motif-colour", i), |ui| crate::colorui::edit(ui, &mut c)).inner;
+                            if changed && c != *c0 {
+                                for s in &mut m.shapes {
+                                    if s.fill == Paint::Solid(*c0) {
+                                        s.fill = Paint::Solid(c);
+                                    }
+                                    if let Some((p, _)) = &mut s.stroke {
+                                        if *p == Paint::Solid(*c0) {
+                                            *p = Paint::Solid(c);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if ui.button("Crear motivo con la selección").tip("Los objetos elegidos se guardan en el documento como motivo para líneas").clicked() {
                 ask = Some(StrokeAsk::MotifFromSelection);

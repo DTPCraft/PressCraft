@@ -258,7 +258,7 @@ impl App {
                     t.need_fit = true;
                 }
             }),
-            A::ApplyMasterAll(m) => self.edit("Aplicar la maestra a todos los Lienzos", |t| {
+            A::ApplyMasterAll(m) => self.edit("Aplicar el Lienzo Maestro a todos los Lienzos", |t| {
                 let origin = m.and_then(|m| t.doc.masters.get(m)).map(|m| m.origin);
                 for p in t.doc.pages.iter_mut() {
                     p.master = m;
@@ -270,7 +270,7 @@ impl App {
                 t.doc.sync_masters();
                 t.need_fit = true;
             }),
-            A::FollowMaster(follow) => self.edit(if follow { "Usar la configuración de la maestra" } else { "Configuración propia del Lienzo" }, |t| {
+            A::FollowMaster(follow) => self.edit(if follow { "Usar la configuración del Lienzo Maestro" } else { "Configuración propia del Lienzo" }, |t| {
                 if !t.masters_view {
                     let i = t.page;
                     if let Some(p) = t.doc.pages.get_mut(i) {
@@ -291,14 +291,14 @@ impl App {
                 }
             }
             // A new master with the page's setup, guides and items (the page stays as it is).
-            A::MasterFromPage => self.edit("Nueva maestra desde el Lienzo", |t| {
+            A::MasterFromPage => self.edit("Tomar como Lienzo Maestro", |t| {
                 if t.masters_view {
                     return;
                 }
                 let Some(src) = t.doc.pages.get(t.page).cloned() else { return };
                 let id = t.doc.new_id();
                 let letter = (b'A' + t.doc.masters.len().min(25) as u8) as char;
-                let mut m = Page::new(id, &format!("{letter}-Maestra"), src.w, src.h);
+                let mut m = Page::new(id, &format!("{letter}-Maestro"), src.w, src.h);
                 m.margins = src.margins;
                 m.columns = src.columns;
                 m.gutter = src.gutter;
@@ -324,7 +324,7 @@ impl App {
                 let (w, h) = t.doc.pages.first().map(|p| (p.w, p.h)).unwrap_or((595.0, 842.0));
                 let id = t.doc.new_id();
                 let letter = (b'A' + t.doc.masters.len().min(25) as u8) as char;
-                let mut m = Page::new(id, &format!("{letter}-Maestra"), w, h);
+                let mut m = Page::new(id, &format!("{letter}-Maestro"), w, h);
                 let lid = t.doc.new_id();
                 m.layers.push(Node::new(lid, "Capa 1", Kind::Group));
                 t.doc.masters.push(m);

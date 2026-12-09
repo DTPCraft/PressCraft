@@ -844,10 +844,170 @@ pub enum CornerKind {
     RoundInset,
     Spike,
     Petal,
+    // Ornamental corners, each with how it is shaped (0–100: how far it reaches or cuts in, or
+    // how many steps), dragged with its round handle on the Lienzo.
+    /// An S: out towards the corner, then in.
+    Ogee(u8),
+    /// Three round lobes.
+    Trefoil(u8),
+    /// A leaf's tip, pointed, towards the corner.
+    Leaf(u8),
+    /// A pointed arch cut in.
+    Gothic(u8),
+    /// A round arch out towards the corner.
+    Arch(u8),
+    /// A round knob between two coves.
+    Knob(u8),
+    /// Three teeth.
+    Crown(u8),
+    /// A dovetail cut into a bevel.
+    Dovetail(u8),
+    /// Two to six steps.
+    Steps(u8),
+    /// Four little scallops cut in, like a shell's edge.
+    Shell(u8),
 }
 
 impl CornerKind {
-    pub const ALL: [CornerKind; 13] = [CornerKind::None, CornerKind::Rounded, CornerKind::Scallop, CornerKind::Bevel, CornerKind::Inset, CornerKind::Fancy, CornerKind::Stepped, CornerKind::DoubleBevel, CornerKind::VNotch, CornerKind::Wave, CornerKind::RoundInset, CornerKind::Spike, CornerKind::Petal];
+    pub const ALL: [CornerKind; 23] = [
+        CornerKind::None,
+        CornerKind::Rounded,
+        CornerKind::Scallop,
+        CornerKind::Bevel,
+        CornerKind::Inset,
+        CornerKind::Fancy,
+        CornerKind::Stepped,
+        CornerKind::DoubleBevel,
+        CornerKind::VNotch,
+        CornerKind::Wave,
+        CornerKind::RoundInset,
+        CornerKind::Spike,
+        CornerKind::Petal,
+        CornerKind::Ogee(50),
+        CornerKind::Trefoil(50),
+        CornerKind::Leaf(50),
+        CornerKind::Gothic(50),
+        CornerKind::Arch(50),
+        CornerKind::Knob(50),
+        CornerKind::Crown(50),
+        CornerKind::Dovetail(50),
+        CornerKind::Steps(50),
+        CornerKind::Shell(50),
+    ];
+    /// How an ornamental corner is shaped (0–100); None for the others.
+    pub fn shape(self) -> Option<u8> {
+        match self {
+            CornerKind::Ogee(v) | CornerKind::Trefoil(v) | CornerKind::Leaf(v) | CornerKind::Gothic(v) | CornerKind::Arch(v) | CornerKind::Knob(v) | CornerKind::Crown(v) | CornerKind::Dovetail(v) | CornerKind::Steps(v) | CornerKind::Shell(v) => Some(v.min(100)),
+            _ => None,
+        }
+    }
+    /// The same kind shaped `v` (0–100).
+    pub fn with_shape(self, v: u8) -> CornerKind {
+        let v = v.min(100);
+        match self {
+            CornerKind::Ogee(_) => CornerKind::Ogee(v),
+            CornerKind::Trefoil(_) => CornerKind::Trefoil(v),
+            CornerKind::Leaf(_) => CornerKind::Leaf(v),
+            CornerKind::Gothic(_) => CornerKind::Gothic(v),
+            CornerKind::Arch(_) => CornerKind::Arch(v),
+            CornerKind::Knob(_) => CornerKind::Knob(v),
+            CornerKind::Crown(_) => CornerKind::Crown(v),
+            CornerKind::Dovetail(_) => CornerKind::Dovetail(v),
+            CornerKind::Steps(_) => CornerKind::Steps(v),
+            CornerKind::Shell(_) => CornerKind::Shell(v),
+            k => k,
+        }
+    }
+    /// The same kind, whatever its shape.
+    pub fn same(self, o: CornerKind) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&o)
+    }
+    /// Ornaments that cut into the shape (their handle sits inside); the others reach out
+    /// towards the corner.
+    fn cuts_in(self) -> bool {
+        matches!(self, CornerKind::Gothic(_) | CornerKind::Dovetail(_) | CornerKind::Steps(_) | CornerKind::Shell(_))
+    }
+    /// How far an ornament reaches (or cuts in), across the corner's bevel, for its shape `s`
+    /// (0–1).
+    fn reach(s: f64) -> f64 {
+        0.06 + 0.40 * s.clamp(0.0, 1.0)
+    }
+    /// Where an ornamental corner's handle sits, in the corner's frame (see `corner_frames`).
+    pub fn shape_handle(self) -> Option<(f64, f64)> {
+        let s = self.shape()? as f64 / 100.0;
+        let a = Self::reach(s);
+        let d = if self.cuts_in() { a } else { -a };
+        Some((0.5 + d, 0.5 + d))
+    }
+    /// The shape (0–100) that puts the handle at `p` (in the corner's frame).
+    pub fn shape_at(self, p: (f64, f64)) -> u8 {
+        let along = (p.0 + p.1) / 2.0 - 0.5;
+        let a = if self.cuts_in() { along } else { -along };
+        (((a - 0.06) / 0.40).clamp(0.0, 1.0) * 100.0).round() as u8
+    }
+    /// An ornament's outline in the corner's frame, from (1, 0) on the side coming in to (0, 1)
+    /// on the side going out, and whether it's smooth (drawn through its points) or straight.
+    fn ornament(self) -> Option<(Vec<(f64, f64)>, bool)> {
+        let s = self.shape()? as f64 / 100.0;
+        let a = Self::reach(s);
+        use std::f64::consts::PI;
+        // Across the bevel from (1, 0) to (0, 1), `off` towards the corner (negative: in).
+        let across = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> { pts.iter().map(|&(t, off)| (1.0 - t - off, t - off)).collect() };
+        let profile = |f: &dyn Fn(f64) -> f64, n: usize| -> Vec<(f64, f64)> {
+            let (f0, f1) = (f(0.0), f(1.0));
+            let pts: Vec<(f64, f64)> = (0..=n).map(|i| {
+                let t = i as f64 / n as f64;
+                (t, f(t) - (f0 * (1.0 - t) + f1 * t))
+            }).collect();
+            across(&pts)
+        };
+        Some(match self {
+            CornerKind::Ogee(_) => (profile(&|t| a * (2.0 * PI * t).sin(), 24), true),
+            CornerKind::Trefoil(_) => (profile(&|t| a * 0.8 * (3.0 * PI * t).sin().abs(), 36), true),
+            CornerKind::Leaf(_) => {
+                let n = 24;
+                let pts: Vec<(f64, f64)> = (0..=n).map(|i| {
+                    let t = i as f64 / n as f64;
+                    (t, a * 1.8 * (1.0 - (2.0 * t - 1.0).abs()).powf(0.6))
+                }).collect();
+                // Two curved sides meeting at a point: drawn straight between close points.
+                (across(&pts), false)
+            }
+            CornerKind::Gothic(_) => {
+                let n = 24;
+                let pts: Vec<(f64, f64)> = (0..=n).map(|i| {
+                    let t = i as f64 / n as f64;
+                    (t, -a * (1.0 - (2.0 * t - 1.0).abs()).powf(0.6))
+                }).collect();
+                (across(&pts), false)
+            }
+            CornerKind::Arch(_) => (profile(&|t| a * (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt(), 32), false),
+            CornerKind::Knob(_) => (profile(&|t| {
+                let u = (t - 0.5) * 3.4;
+                a * 1.3 * (1.0 - 2.0 * u * u) * (-u * u).exp()
+            }, 32), true),
+            CornerKind::Crown(_) => {
+                let pts = [(0.0, 0.0), (1.0 / 6.0, a), (2.0 / 6.0, 0.0), (0.5, a * 1.25), (4.0 / 6.0, 0.0), (5.0 / 6.0, a), (1.0, 0.0)];
+                (across(&pts), false)
+            }
+            CornerKind::Dovetail(_) => {
+                let pts = [(0.0, 0.0), (0.38, 0.0), (0.27, -a), (0.73, -a), (0.62, 0.0), (1.0, 0.0)];
+                (across(&pts), false)
+            }
+            CornerKind::Steps(_) => {
+                let n = 2 + (s * 4.0).round() as usize;
+                let mut pts = vec![(1.0, 0.0)];
+                for k in 1..=n {
+                    let (x0, y) = (1.0 - (k - 1) as f64 / n as f64, k as f64 / n as f64);
+                    pts.push((x0, y));
+                    pts.push((1.0 - k as f64 / n as f64, y));
+                }
+                (pts, false)
+            }
+            CornerKind::Shell(_) => (profile(&|t| -a * 0.7 * (4.0 * PI * t).sin().abs(), 48), false),
+            _ => return None,
+        })
+    }
     pub fn name(self) -> &'static str {
         match self {
             CornerKind::None => "Ninguna",
@@ -863,24 +1023,44 @@ impl CornerKind {
             CornerKind::RoundInset => "Inserción redondeada",
             CornerKind::Spike => "Punta",
             CornerKind::Petal => "Pétalo",
+            CornerKind::Ogee(_) => "Cimacio",
+            CornerKind::Trefoil(_) => "Trébol",
+            CornerKind::Leaf(_) => "Hoja",
+            CornerKind::Gothic(_) => "Ojiva",
+            CornerKind::Arch(_) => "Arco",
+            CornerKind::Knob(_) => "Lóbulo",
+            CornerKind::Crown(_) => "Corona",
+            CornerKind::Dovetail(_) => "Cola de milano",
+            CornerKind::Steps(_) => "Escalera",
+            CornerKind::Shell(_) => "Concha",
         }
     }
+}
+
+/// Each corner of a rectangle (top left, top right, bottom right, bottom left) with its frame:
+/// the corner point, the way along the side coming in (from the corner) and along the side going
+/// out. A point (x, y) of a corner's frame is `p + u·x·radius + v·y·radius`; inside the shape
+/// both are positive.
+pub fn corner_frames(r: kurbo::Rect) -> [(kurbo::Point, kurbo::Vec2, kurbo::Vec2); 4] {
+    use kurbo::{Point, Vec2};
+    let r = r.abs();
+    [
+        (Point::new(r.x0, r.y0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)),
+        (Point::new(r.x1, r.y0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, 1.0)),
+        (Point::new(r.x1, r.y1), Vec2::new(0.0, -1.0), Vec2::new(-1.0, 0.0)),
+        (Point::new(r.x0, r.y1), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0)),
+    ]
 }
 
 /// A rectangle's outline with each corner cut its own way, as big as its radius (top left, top
 /// right, bottom right, bottom left), clockwise from the top left corner's end on the top side.
 pub fn cornered_rect(r: kurbo::Rect, radii: [f64; 4], kinds: [CornerKind; 4]) -> kurbo::BezPath {
-    use kurbo::{Point, Vec2};
+    use kurbo::Point;
     let r = r.abs();
     let mut b = kurbo::BezPath::new();
     // The corners, each with the ways along its two sides (towards the previous corner and
     // towards the next one).
-    let corners = [
-        (Point::new(r.x0, r.y0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)),
-        (Point::new(r.x1, r.y0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, 1.0)),
-        (Point::new(r.x1, r.y1), Vec2::new(0.0, -1.0), Vec2::new(-1.0, 0.0)),
-        (Point::new(r.x0, r.y1), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0)),
-    ];
+    let corners = corner_frames(r);
     const K: f64 = 0.552_284_75;
     let mut first = true;
     for (i, (p, u, v)) in corners.iter().enumerate() {
@@ -915,6 +1095,23 @@ pub fn cornered_rect(r: kurbo::Rect, radii: [f64; 4], kinds: [CornerKind; 4]) ->
             // `y` along the side going out; inside the shape both are positive.
             _ => {
                 let at = |x: f64, y: f64| *p + *u * (x * rad) + *v * (y * rad);
+                // The ornaments: their points, straight or drawn smoothly through.
+                if let Some((pts, smooth)) = k.ornament() {
+                    let q: Vec<Point> = pts.iter().map(|&(x, y)| at(x, y)).collect();
+                    if smooth {
+                        for i in 0..q.len().saturating_sub(1) {
+                            let p0 = q[i.saturating_sub(1)];
+                            let (p1, p2) = (q[i], q[i + 1]);
+                            let p3 = q[(i + 2).min(q.len() - 1)];
+                            b.curve_to(p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2);
+                        }
+                    } else {
+                        for pt in q.iter().skip(1) {
+                            b.line_to(*pt);
+                        }
+                    }
+                    continue;
+                }
                 match k {
                     CornerKind::Stepped => {
                         b.line_to(at(1.0, 0.5));
@@ -1123,6 +1320,99 @@ pub fn dot_shape() -> MotifShape {
 /// Two bands crossing, 2 × 1 (a braid when repeated).
 pub fn braid_shapes() -> Vec<MotifShape> {
     vec![svg_shape("M0 0.08 C0.7 0.08 1.3 0.62 2 0.62 L2 0.92 C1.3 0.92 0.7 0.38 0 0.38 Z"), svg_shape("M0 0.62 C0.7 0.62 1.3 0.08 2 0.08 L2 0.38 C1.3 0.38 0.7 0.92 0 0.92 Z")]
+}
+
+/// A shape filled `fill` and outlined `line` wide in `ink` (motif units).
+fn tone(d: &str, fill: u32, ink: Option<(u32, f64)>) -> MotifShape {
+    MotifShape { path: VPath::from_bez(&BezPath::from_svg(d).unwrap_or_default()), fill: Paint::Solid(Rgba::hex(fill)), stroke: ink.map(|(c, w)| (Paint::Solid(Rgba::hex(c)), w)) }
+}
+
+/// A line only, `w` wide in `ink`.
+fn line_only(d: &str, ink: u32, w: f64) -> MotifShape {
+    MotifShape { path: VPath::from_bez(&BezPath::from_svg(d).unwrap_or_default()), fill: Paint::None, stroke: Some((Paint::Solid(Rgba::hex(ink)), w)) }
+}
+
+/// A twisted rope, 0.42 × 1: one fat slanted strand (with its sheen) per copy; each one lies
+/// over the next, as the strands of a rope do.
+pub fn rope_shapes() -> Vec<MotifShape> {
+    let turn = kurbo::Affine::rotate_about(-0.95, kurbo::Point::new(0.21, 0.5));
+    let strand = turn * kurbo::Ellipse::new((0.21, 0.5), (0.62, 0.2), 0.0).to_path(0.004);
+    let sheen = turn * BezPath::from_svg("M-0.30 0.44 C-0.05 0.40 0.40 0.40 0.70 0.45").unwrap_or_default();
+    vec![
+        MotifShape { path: VPath::from_bez(&strand), fill: Paint::Solid(Rgba::hex(0xC9A36A)), stroke: Some((Paint::Solid(Rgba::hex(0x7B5A2B)), 0.035)) },
+        MotifShape { path: VPath::from_bez(&sheen), fill: Paint::None, stroke: Some((Paint::Solid(Rgba::hex(0xF1DDB3)), 0.05)) },
+    ]
+}
+
+/// Basket weave, 2 × 1: three slats across, then three along.
+pub fn basket_shapes() -> Vec<MotifShape> {
+    let mut v = vec![];
+    for x in [0.08, 0.39, 0.70] {
+        let b = kurbo::RoundedRect::new(x, 0.06, x + 0.22, 0.94, 0.05).to_path(0.01);
+        v.push(MotifShape { path: VPath::from_bez(&b), fill: Paint::Solid(Rgba::hex(0xD6A85F)), stroke: Some((Paint::Solid(Rgba::hex(0x8B5E2A)), 0.03)) });
+    }
+    for y in [0.06, 0.37, 0.68] {
+        let b = kurbo::RoundedRect::new(1.04, y, 1.96, y + 0.26, 0.05).to_path(0.01);
+        v.push(MotifShape { path: VPath::from_bez(&b), fill: Paint::Solid(Rgba::hex(0xB8823A)), stroke: Some((Paint::Solid(Rgba::hex(0x8B5E2A)), 0.03)) });
+    }
+    v
+}
+
+/// A Greek key (meander), 1 × 1, drawn as a line.
+pub fn greek_key_shapes() -> Vec<MotifShape> {
+    vec![line_only("M0 0.92 L1.0 0.92 M0.08 0.92 L0.08 0.10 L0.86 0.10 L0.86 0.72 L0.32 0.72 L0.32 0.34 L0.62 0.34 L0.62 0.54", 0x1D3557, 0.09)]
+}
+
+/// Pearls on a thread, 1.5 × 1: a pearl with its gleam and a small bead.
+pub fn pearl_shapes() -> Vec<MotifShape> {
+    let circle = |x: f64, y: f64, r: f64| kurbo::Circle::new((x, y), r).to_path(0.005);
+    vec![
+        line_only("M0 0.5 L1.5 0.5", 0xB9AE9C, 0.025),
+        MotifShape { path: VPath::from_bez(&circle(0.5, 0.5, 0.42)), fill: Paint::Solid(Rgba::hex(0xF4EFE6)), stroke: Some((Paint::Solid(Rgba::hex(0xB9AE9C)), 0.03)) },
+        MotifShape { path: VPath::from_bez(&circle(0.37, 0.36, 0.1)), fill: Paint::Solid(Rgba::WHITE), stroke: None },
+        MotifShape { path: VPath::from_bez(&circle(1.22, 0.5, 0.16)), fill: Paint::Solid(Rgba::hex(0xD9CFC0)), stroke: Some((Paint::Solid(Rgba::hex(0xB9AE9C)), 0.03)) },
+    ]
+}
+
+/// A laurel branch, 1.2 × 1: its stem and a leaf to each side.
+pub fn laurel_shapes() -> Vec<MotifShape> {
+    vec![
+        line_only("M0 0.5 L1.2 0.5", 0x2D6A4F, 0.05),
+        tone("M0.15 0.5 C0.3 0.18 0.55 0.06 0.78 0.10 C0.66 0.30 0.42 0.46 0.15 0.5 Z", 0x40916C, Some((0x1B4332, 0.02))),
+        tone("M0.55 0.5 C0.7 0.82 0.95 0.94 1.18 0.90 C1.06 0.70 0.82 0.54 0.55 0.5 Z", 0x52B788, Some((0x1B4332, 0.02))),
+    ]
+}
+
+/// A zip, 0.8 × 1: its two tapes and a tooth to each side.
+pub fn zipper_shapes() -> Vec<MotifShape> {
+    let rr = |x0: f64, y0: f64, x1: f64, y1: f64, r: f64| VPath::from_bez(&kurbo::RoundedRect::new(x0, y0, x1, y1, r).to_path(0.005));
+    vec![
+        MotifShape { path: rr(0.0, 0.0, 0.8, 0.13, 0.0), fill: Paint::Solid(Rgba::hex(0x2B2D42)), stroke: None },
+        MotifShape { path: rr(0.0, 0.87, 0.8, 1.0, 0.0), fill: Paint::Solid(Rgba::hex(0x2B2D42)), stroke: None },
+        MotifShape { path: rr(0.05, 0.12, 0.38, 0.54, 0.06), fill: Paint::Solid(Rgba::hex(0xC9C9C9)), stroke: Some((Paint::Solid(Rgba::hex(0x7D7D7D)), 0.03)) },
+        MotifShape { path: rr(0.45, 0.46, 0.78, 0.88, 0.06), fill: Paint::Solid(Rgba::hex(0xB3B3B3)), stroke: Some((Paint::Solid(Rgba::hex(0x7D7D7D)), 0.03)) },
+    ]
+}
+
+/// Barbed wire, 1.6 × 1: two twisted strands and a barb.
+pub fn barbed_shapes() -> Vec<MotifShape> {
+    vec![
+        line_only("M0 0.42 C0.4 0.30 0.8 0.70 1.2 0.58 C1.4 0.52 1.5 0.45 1.6 0.42", 0x6C757D, 0.05),
+        line_only("M0 0.58 C0.4 0.70 0.8 0.30 1.2 0.42 C1.4 0.48 1.5 0.55 1.6 0.58", 0x868E96, 0.05),
+        line_only("M0.68 0.16 L0.92 0.84 M0.92 0.16 L0.68 0.84", 0x495057, 0.05),
+    ]
+}
+
+/// A hand stitch, 1 × 1: one slanted stitch.
+pub fn stitch_shapes() -> Vec<MotifShape> {
+    let b = kurbo::RoundedRect::new(0.18, 0.42, 0.82, 0.58, 0.08).to_path(0.005);
+    let b = kurbo::Affine::rotate_about(-0.35, kurbo::Point::new(0.5, 0.5)) * b;
+    vec![MotifShape { path: VPath::from_bez(&b), fill: Paint::Solid(Rgba::hex(0xE63946)), stroke: Some((Paint::Solid(Rgba::hex(0x9D0208)), 0.02)) }]
+}
+
+/// A running wave (Vitruvian scroll), 1.2 × 1, drawn as a line.
+pub fn wave_scroll_shapes() -> Vec<MotifShape> {
+    vec![line_only("M0 0.75 C0.25 0.75 0.35 0.25 0.6 0.25 C0.85 0.25 0.9 0.55 0.72 0.6 C0.58 0.64 0.52 0.48 0.62 0.44 M0.6 0.25 C0.95 0.25 1.05 0.75 1.2 0.75", 0x1D3557, 0.07)]
 }
 
 /// A hand-drawn arrow, 6 × 1 (bent along a whole line).
@@ -1961,6 +2251,82 @@ impl TableData {
         }
     }
     /// What a cell shows: its text, or what its formula computes.
+    /// Its cells as text with tabs between columns and a line per row (as spreadsheets take it).
+    pub fn to_tsv(&self) -> String {
+        (0..self.rows).map(|r| (0..self.cols).map(|c| self.display(r, c).replace(['\t', '\n'], " ")).collect::<Vec<_>>().join("\t")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A table from an HTML one (a spreadsheet's or a web page's): its rows and cells as text,
+    /// its first row a header when it's made of header cells.
+    pub fn from_html(html: &str) -> Option<TableData> {
+        let low = html.to_lowercase();
+        let start = low.find("<table")?;
+        let end = low[start..].find("</table>").map(|e| start + e).unwrap_or(low.len());
+        let (body, lbody) = (&html[start..end], &low[start..end]);
+        let text_of = |s: &str| -> String {
+            let mut out = String::new();
+            let mut tag = false;
+            for ch in s.chars() {
+                match ch {
+                    '<' => tag = true,
+                    '>' => tag = false,
+                    _ if !tag => out.push(ch),
+                    _ => {}
+                }
+            }
+            let out = out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+            out.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let mut rows: Vec<Vec<String>> = vec![];
+        let mut head_row = false;
+        let mut at = 0;
+        while let Some(tr) = lbody[at..].find("<tr") {
+            let r0 = at + tr;
+            let r1 = lbody[r0 + 3..].find("</tr").map(|e| r0 + 3 + e).unwrap_or(lbody.len());
+            let (row, lrow) = (&body[r0..r1], &lbody[r0..r1]);
+            let mut cells = vec![];
+            let mut c = 0;
+            loop {
+                let td = lrow[c..].find("<td");
+                let th = lrow[c..].find("<th");
+                let Some(k) = (match (td, th) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }) else { break };
+                let c0 = c + k;
+                if rows.is_empty() && lrow[c0..].starts_with("<th") {
+                    head_row = true;
+                }
+                let open_end = lrow[c0..].find('>').map(|e| c0 + e + 1).unwrap_or(lrow.len());
+                let close = ["</td", "</th"].iter().filter_map(|t| lrow[open_end..].find(t)).min().map(|e| open_end + e).unwrap_or(lrow.len());
+                cells.push(text_of(&row[open_end..close]));
+                c = close.min(lrow.len());
+                if c >= lrow.len() {
+                    break;
+                }
+            }
+            if !cells.is_empty() {
+                rows.push(cells);
+            }
+            at = r1.max(r0 + 3);
+            if at >= lbody.len() {
+                break;
+            }
+        }
+        let cols = rows.iter().map(|r| r.len()).max()?;
+        if rows.is_empty() || cols == 0 {
+            return None;
+        }
+        let mut t = TableData::new(cols as f64 * 96.0, rows.len() as f64 * 22.0, rows.len(), cols);
+        for (r, row) in rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                t.set_cell(r, c, v);
+            }
+        }
+        t.header = head_row;
+        Some(t)
+    }
+
     pub fn display(&self, r: usize, c: usize) -> String {
         crate::formulas::display(self, r, c)
     }

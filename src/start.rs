@@ -24,7 +24,7 @@ const IN: f64 = 72.0;
 /// The kinds of document each mode offers ("Todos" lists all of them).
 pub fn categories(p: Persona) -> &'static [&'static str] {
     match p {
-        Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai => &["Todos", "Impresión", "Pantalla y web", "Redes sociales", "Dispositivos", "Iconos y logotipos", "Ilustración"],
+        Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai | Persona::Font | Persona::Deck => &["Todos", "Impresión", "Pantalla y web", "Redes sociales", "Dispositivos", "Iconos y logotipos", "Ilustración"],
         Persona::Layout | Persona::Table | Persona::Pack => &["Todos", "Impresión", "Libros", "Revistas", "Folletos y papelería", "Carteles", "Presentaciones"],
         Persona::Pixel => &["Todos", "Fotografía", "Pantalla", "Redes sociales", "Dispositivos", "Arte digital", "Texturas"],
     }
@@ -95,7 +95,7 @@ pub fn presets(p: Persona, cat: usize) -> Vec<Preset> {
         (Persona::Pixel, 4) => vec![screen("iPhone", 1179.0, 2556.0), screen("iPhone Pro Max", 1290.0, 2796.0), screen("iPad Pro", 2048.0, 2732.0), screen("MacBook Pro", 3024.0, 1964.0), screen("Apple Watch", 410.0, 502.0)],
         (Persona::Pixel, 5) => vec![photo("Lienzo 3000 × 2000", 3000.0, 2000.0, 300.0), photo("Cuadrado 4096", 4096.0, 4096.0, 300.0), print_px("A3 a 300 ppp", 297.0, 420.0), photo("Panorámico", 6000.0, 2500.0, 300.0)],
         (Persona::Pixel, _) => vec![screen("Textura 512", 512.0, 512.0), screen("Textura 1024", 1024.0, 1024.0), screen("Textura 2048", 2048.0, 2048.0), screen("Textura 4096", 4096.0, 4096.0)],
-        (Persona::Trace | Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai, _) => vec![],
+        (Persona::Trace | Persona::Graph | Persona::Chart | Persona::Table | Persona::Pack | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai | Persona::Font | Persona::Deck, _) => vec![],
     }
 }
 
@@ -276,7 +276,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             for (which, title, sub) in [
                                 (Persona::Vector, "Logotipo", "Formas, curvas y un grupo vectorial"),
-                                (Persona::Layout, "Revista", "Dos Lienzos con maestra, estilos y texto enlazado"),
+                                (Persona::Layout, "Revista", "Dos Lienzos con maestro, estilos y texto enlazado"),
                                 (Persona::Pixel, "Atardecer", "Una foto pintada con pinceles y filtros"),
                             ] {
                                 if !modes.contains(&which) {
@@ -393,7 +393,19 @@ impl App {
         }
         if create {
             let nd = NewDoc { title: if st.title.trim().is_empty() { "Sin título".into() } else { st.title.clone() }, kind: st.kind, w: st.w, h: st.h, pages: st.pages.max(1), facing: st.facing && st.kind == DocKind::Layout, margins: st.margins, columns: st.columns, gutter: st.gutter, bleed: st.bleed, dpi: st.dpi, unit: st.unit, color: st.color, profile: st.profile.clone(), transparent: st.transparent };
-            self.docs.push(DocTab::new(crate::sample::new_document(&nd), None));
+            let mut doc = crate::sample::new_document(&nd);
+            // Font: a font, a Lienzo per glyph. Deck: a presentation (its views come after).
+            if mode == Persona::Font {
+                doc = crate::fontmode::new_font_document(&nd.title, crate::fontmode::SETS[0].1);
+            }
+            if mode == Persona::Deck {
+                doc.deck = Some(Box::default());
+            }
+            doc.units = st.units;
+            if let Some(af) = st.auto_frame.filter(|_| st.kind == DocKind::Layout) {
+                crate::autoframe::install(&mut doc, af);
+            }
+            self.docs.push(DocTab::new(doc, None));
             self.active = self.docs.len() - 1;
             self.set_persona(Persona::for_kind(st.kind));
             close = true;
@@ -415,7 +427,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("start-props-scroll").max_height(grid_h).auto_shrink([false, true]).show(ui, |ui| {
         // The fields take the room the column leaves after its names (never past its edge).
         let fw = (ui.available_width() - 96.0).clamp(110.0, 200.0);
-        egui::Grid::new("start-props").num_columns(2).spacing([10.0, 7.0]).show(ui, |ui| {
+        egui::Grid::new("start-props").num_columns(2).spacing([10.0, 7.0]).min_col_width(86.0).show(ui, |ui| {
             ui.label("Nombre");
             ui.add(egui::TextEdit::singleline(&mut st.title).desired_width(fw));
             ui.end_row();
@@ -433,15 +445,15 @@ impl App {
                 std::mem::swap(&mut st.w, &mut st.h);
             }
             ui.end_row();
-            ui.label("Unidades");
-            crate::theme::combo("start-unit").width(fw).selected_text(st.unit.name()).show_ui(ui, |ui| {
-                for u in Unit::ALL {
-                    ui.selectable_value(&mut st.unit, u, u.name());
-                }
-            });
-            ui.end_row();
+        });
+        // The document's units, General, Trazo and Texto, in one row as wide as the column.
+        ui.add_space(2.0);
+        ui.label("Unidades");
+        crate::dialogs_ui::units_row(ui, &pal, "start-units", &mut st.unit, &mut st.units, ui.available_width() - 4.0);
+        ui.add_space(4.0);
+        egui::Grid::new("start-props-2").num_columns(2).spacing([10.0, 7.0]).min_col_width(86.0).show(ui, |ui| {
             ui.label("Resolución");
-            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(egui::DragValue::new(&mut st.dpi).range(36.0..=1200.0).speed(1.0).suffix(" ppp")));
+            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(crate::units::Num::new(&mut st.dpi).range(36.0..=1200.0).speed(1.0).suffix(" ppp")));
             ui.end_row();
             // The colour mode (RGB, CMYK, LAB, grey, HDR) and its profile, Affinity's way: the
             // profiles listed are the ones that suit the mode.
@@ -458,7 +470,7 @@ impl App {
             match mode {
                 Persona::Layout | Persona::Table | Persona::Pack => {
                     ui.label("Lienzos");
-                    crate::theme::num_field!(ui, &mut st.pages, 1..=999, ui.add(egui::DragValue::new(&mut st.pages).range(1..=999)));
+                    crate::theme::num_field!(ui, &mut st.pages, 1..=999, ui.add(crate::units::Num::new(&mut st.pages).range(1..=999)));
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut st.facing, "Lienzos enfrentados");
@@ -467,7 +479,7 @@ impl App {
                     crate::dialogs_ui::unit_field(ui, &mut st.margins, st.unit, st.dpi);
                     ui.end_row();
                     ui.label("Columnas");
-                    crate::theme::num_field!(ui, &mut st.columns, 1..=12, ui.add(egui::DragValue::new(&mut st.columns).range(1..=12)));
+                    crate::theme::num_field!(ui, &mut st.columns, 1..=12, ui.add(crate::units::Num::new(&mut st.columns).range(1..=12)));
                     ui.end_row();
                     ui.label("Medianil");
                     crate::dialogs_ui::unit_field(ui, &mut st.gutter, st.unit, st.dpi);
@@ -475,10 +487,30 @@ impl App {
                     ui.label("Sangrado");
                     crate::dialogs_ui::unit_field(ui, &mut st.bleed, st.unit, st.dpi);
                     ui.end_row();
+                    // Form: a text frame on every Lienzo, linked, that adds Lienzos for its text.
+                    if mode == Persona::Layout {
+                        let mut on = st.auto_frame.is_some();
+                        ui.label("");
+                        if ui.checkbox(&mut on, "Marco de texto automático").tip("Un marco de texto en cada Lienzo, dentro de los márgenes y enlazado con el siguiente: el texto que no cabe crea los Lienzos que hagan falta").changed() {
+                            st.auto_frame = on.then(crate::autoframe::AutoFrame::default);
+                        }
+                        ui.end_row();
+                        if let Some(af) = &mut st.auto_frame {
+                            ui.label("Columnas");
+                            crate::theme::num_field!(ui, &mut af.columns, 1..=12, ui.add(crate::units::Num::new(&mut af.columns).range(1..=12))).tip("Columnas del marco de texto automático");
+                            ui.end_row();
+                            ui.label("Medianil").tip("Espacio entre las columnas del marco");
+                            crate::dialogs_ui::unit_field(ui, &mut af.gutter, st.unit, st.dpi);
+                            ui.end_row();
+                            ui.label("Margen interno").tip("Espacio entre el borde del marco y su texto");
+                            crate::dialogs_ui::unit_field(ui, &mut af.inset, st.unit, st.dpi);
+                            ui.end_row();
+                        }
+                    }
                 }
-                Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai => {
+                Persona::Vector | Persona::Trace | Persona::Graph | Persona::Chart | Persona::Stitch | Persona::Code | Persona::Math | Persona::Ai | Persona::Font | Persona::Deck => {
                     ui.label("Lienzos");
-                    crate::theme::num_field!(ui, &mut st.pages, 1..=99, ui.add(egui::DragValue::new(&mut st.pages).range(1..=99)));
+                    crate::theme::num_field!(ui, &mut st.pages, 1..=99, ui.add(crate::units::Num::new(&mut st.pages).range(1..=99)));
                     ui.end_row();
                     ui.label("Sangrado");
                     crate::dialogs_ui::unit_field(ui, &mut st.bleed, st.unit, st.dpi);

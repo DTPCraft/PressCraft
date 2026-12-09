@@ -278,7 +278,7 @@ impl App {
         self.pack.now = ui.input(|i| i.time);
         let target = self.pack_target();
         let current: Option<Package> = target.and_then(|id| self.pack_of(id).map(|(p, _, _)| p.clone()));
-        // The kind: thirteen tiles with their pictures.
+        // The kind: a tile for each, with its picture (its name and what it is as its pop-up help).
         section(ui, &pal, "Envase", None, |ui| {
             let kind_now = current.as_ref().map(|p| p.kind).unwrap_or(self.pack.kind);
             let tile_w = ((ui.available_width() - 12.0) / 4.0).floor();
@@ -287,7 +287,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for k in row {
-                        if crate::theme::option_tile(ui, &pal, tile_w, k.icon(), k.short(), *k == kind_now, k.name()).clicked() {
+                        if crate::theme::option_tile(ui, &pal, tile_w, k.icon(), k.short(), *k == kind_now, &format!("{}\n{}", k.name(), k.hint())).clicked() {
                             chosen = Some(*k);
                         }
                     }
@@ -330,21 +330,23 @@ impl App {
                     };
                     ui.label(*name);
                     let mut mm = unit(*v);
-                    if crate::theme::num_field!(ui, &mut mm, 1.0..=2000.0, ui.add(egui::DragValue::new(&mut mm).range(1.0..=2000.0).speed(0.5).max_decimals(1).suffix(" mm"))).changed() {
+                    // A cone's top may be a point.
+                    let lo = if p.kind == PackKind::Cone && k == 0 { 0.0 } else { 1.0 };
+                    if crate::theme::num_field!(ui, &mut mm, lo..=2000.0, ui.add(crate::units::Num::new(&mut mm).range(lo..=2000.0).speed(0.5).max_decimals(1).suffix(" mm"))).changed() {
                         *v = mm * MM;
                     }
                     ui.end_row();
                 }
-                if matches!(p.kind, PackKind::Pyramid | PackKind::Prism) {
+                if matches!(p.kind, PackKind::Pyramid | PackKind::Prism | PackKind::Gem | PackKind::Exploding) {
                     ui.label("Lados");
                     let lo = if p.kind == PackKind::Prism { 3 } else { 3 };
-                    crate::theme::num_field!(ui, &mut p.sides, lo..=12, ui.add(egui::DragValue::new(&mut p.sides).range(lo..=12)));
+                    crate::theme::num_field!(ui, &mut p.sides, lo..=12, ui.add(crate::units::Num::new(&mut p.sides).range(lo..=12)));
                     ui.end_row();
                 }
                 if let Some(name) = p.kind.tuck_name() {
                     ui.label(name);
                     let mut mm = unit(p.tuck);
-                    if crate::theme::num_field!(ui, &mut mm, 2.0..=200.0, ui.add(egui::DragValue::new(&mut mm).range(2.0..=200.0).speed(0.2).max_decimals(1).suffix(" mm"))).changed() {
+                    if crate::theme::num_field!(ui, &mut mm, 2.0..=200.0, ui.add(crate::units::Num::new(&mut mm).range(2.0..=200.0).speed(0.2).max_decimals(1).suffix(" mm"))).changed() {
                         p.tuck = mm * MM;
                     }
                     ui.end_row();
@@ -352,7 +354,7 @@ impl App {
                 if p.kind.has_glue() {
                     ui.label("Pegado");
                     let mut mm = unit(p.glue);
-                    if crate::theme::num_field!(ui, &mut mm, 3.0..=60.0, ui.add(egui::DragValue::new(&mut mm).range(3.0..=60.0).speed(0.2).max_decimals(1).suffix(" mm"))).changed() {
+                    if crate::theme::num_field!(ui, &mut mm, 3.0..=60.0, ui.add(crate::units::Num::new(&mut mm).range(3.0..=60.0).speed(0.2).max_decimals(1).suffix(" mm"))).changed() {
                         p.glue = mm * MM;
                     }
                     ui.end_row();
@@ -361,6 +363,10 @@ impl App {
                 // star's points, a curve, a thumb notch...).
                 for (i, spec) in p.kind.extras().iter().enumerate() {
                     let Some((name, u, lo, hi, _)) = *spec else { continue };
+                    // Chosen with buttons below, not typed.
+                    if u == "sel" {
+                        continue;
+                    }
                     ui.label(name);
                     let mut v = if u == "mm" { unit(p.ex(i)) } else { p.ex(i) };
                     let suffix = match u {
@@ -370,7 +376,7 @@ impl App {
                         _ => "",
                     };
                     let decimals = if u.is_empty() { 0 } else { 1 };
-                    if crate::theme::num_field!(ui, &mut v, lo..=hi, ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(0.2).max_decimals(decimals).suffix(suffix))).changed() {
+                    if crate::theme::num_field!(ui, &mut v, lo..=hi, ui.add(crate::units::Num::new(&mut v).range(lo..=hi).speed(0.2).max_decimals(decimals).suffix(suffix))).changed() {
                         let v = if u.is_empty() { v.round() } else { v };
                         p.set_ex(i, if u == "mm" { v * MM } else { v });
                     }
@@ -381,7 +387,14 @@ impl App {
                 let opts: Vec<(Solid, &str)> = Solid::ALL.iter().map(|s| (*s, s.short())).collect();
                 crate::theme::segmented(ui, &pal, &mut p.solid, &opts, ui.available_width());
             }
-            if !matches!(p.kind, PackKind::Polyhedron | PackKind::Pyramid | PackKind::Envelope) {
+            // A cone open, with a bottom, or closed at both ends.
+            if p.kind == PackKind::Cone {
+                let mut caps = p.ex(0).round().clamp(0.0, 2.0) as u8;
+                if crate::theme::segmented(ui, &pal, &mut caps, &[(0, "Abierto"), (1, "Con fondo"), (2, "Cerrado")], ui.available_width()) {
+                    p.set_ex(0, caps as f64);
+                }
+            }
+            if !p.exact() {
                 let mut inside = p.inside;
                 crate::theme::segmented(ui, &pal, &mut inside, &[(true, "Interiores"), (false, "Exteriores")], ui.available_width());
                 p.inside = inside;
@@ -404,7 +417,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Grosor");
                 let mut mm = p.thickness / MM;
-                if crate::theme::num_field!(ui, &mut mm, 0.0..=10.0, ui.add(egui::DragValue::new(&mut mm).range(0.0..=10.0).speed(0.02).max_decimals(2).suffix(" mm"))).changed() {
+                if crate::theme::num_field!(ui, &mut mm, 0.0..=10.0, ui.add(crate::units::Num::new(&mut mm).range(0.0..=10.0).speed(0.02).max_decimals(2).suffix(" mm"))).changed() {
                     p.thickness = mm * MM;
                 }
             });
@@ -423,14 +436,14 @@ impl App {
                 crate::colorui::edit(ui, &mut p.crease);
                 ui.end_row();
                 ui.label("Grosor de línea");
-                crate::theme::num_field!(ui, &mut p.line_w, 0.1..=4.0, ui.add(egui::DragValue::new(&mut p.line_w).range(0.1..=4.0).speed(0.02).max_decimals(2).suffix(" pt")));
+                crate::theme::num_field!(ui, &mut p.line_w, 0.1..=4.0, ui.add(crate::units::Num::new(&mut p.line_w).range(0.1..=4.0).speed(0.02).max_decimals(2).suffix(" pt")));
                 ui.end_row();
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut p.show_bleed, "Sangrado");
                 ui.add_enabled_ui(p.show_bleed, |ui| {
                     let mut mm = p.bleed / MM;
-                    if crate::theme::num_field!(ui, &mut mm, 0.0..=20.0, ui.add(egui::DragValue::new(&mut mm).range(0.0..=20.0).speed(0.1).max_decimals(1).suffix(" mm"))).changed() {
+                    if crate::theme::num_field!(ui, &mut mm, 0.0..=20.0, ui.add(crate::units::Num::new(&mut mm).range(0.0..=20.0).speed(0.1).max_decimals(1).suffix(" mm"))).changed() {
                         p.bleed = mm * MM;
                     }
                 });

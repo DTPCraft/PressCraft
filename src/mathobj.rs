@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Serif families that set formulas well, in order of preference.
-const FAMILIES: [&str; 8] = ["STIX Two Text", "Times New Roman", "Cambria", "Georgia", "Liberation Serif", "DejaVu Serif", "Noto Serif", "Times"];
+const FAMILIES: [&str; 11] = ["STIX Two Text", "Times New Roman", "Cambria", "Georgia", "Liberation Serif", "DejaVu Serif", "Noto Serif", "Times", "Droid Serif", "Roboto Serif", "Source Serif 4"];
 
 /// The first of the formula families this computer has.
 pub fn default_family(fonts: &FontDb) -> String {
@@ -30,11 +30,15 @@ pub struct Formula {
     pub family: String,
     #[serde(skip)]
     pub built: Option<Arc<FormulaBuilt>>,
+    /// While it's edited on the Lienzo: its source with the editing marks (mathedit.rs), drawn
+    /// instead of `src`.
+    #[serde(skip)]
+    pub edit_src: Option<String>,
 }
 
 impl Default for Formula {
     fn default() -> Self {
-        Formula { src: "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}".into(), size: 24.0, family: String::new(), built: None }
+        Formula { src: "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}".into(), size: 24.0, family: String::new(), built: None, edit_src: None }
     }
 }
 
@@ -107,7 +111,7 @@ impl MathFont for Faces<'_> {
 
 impl Formula {
     pub fn new(src: &str, size: f64, fonts: &FontDb) -> Formula {
-        Formula { src: src.to_string(), size, family: default_family(fonts), built: None }
+        Formula { src: src.to_string(), size, family: default_family(fonts), built: None, edit_src: None }
     }
 
     /// Makes its outline again when it changed (returns whether it did).
@@ -127,6 +131,44 @@ impl Formula {
         }
     }
 
+    /// Where each caret stop of `edit_src` is, in the formula's own units: (x, baseline y, size).
+    pub fn stop_places(&self, fonts: &FontDb) -> Vec<(f64, f64, f64)> {
+        let Some(src) = &self.edit_src else { return vec![] };
+        let family = if self.family.is_empty() { default_family(fonts) } else { self.family.clone() };
+        let faces = Faces { db: fonts, family: &family, cache: RefCell::new(HashMap::new()) };
+        let size = if self.size.is_finite() && self.size > 0.0 { self.size } else { 24.0 };
+        let Ok(bx) = crate::mathlayout::layout(src, size, &faces) else { return vec![] };
+        let down = bx.ascent.max(0.0);
+        let mut out: Vec<Option<(f64, f64, f64)>> = vec![];
+        for it in &bx.items {
+            if let MathItem::Glyph { ch, x, y, size, .. } = it {
+                if let Some(k) = crate::mathedit::stop_of(*ch) {
+                    if out.len() <= k {
+                        out.resize(k + 1, None);
+                    }
+                    out[k] = Some((*x, *y + down, *size));
+                }
+            }
+        }
+        // The stops without a mark (right before a power or an index): where the next one is
+        // across, on the line of the one before.
+        let n = crate::mathedit::stops(&crate::mathedit::parse(&self.src)).len().max(out.len());
+        out.resize(n, None);
+        for i in 0..out.len() {
+            if out[i].is_none() {
+                let next = out[i + 1..].iter().flatten().next().copied();
+                let prev = out[..i].iter().rev().flatten().next().copied();
+                out[i] = match (prev, next) {
+                    (Some(p), Some(q)) => Some((q.0, p.1, p.2)),
+                    (Some(p), None) => Some(p),
+                    (None, Some(q)) => Some(q),
+                    (None, None) => Some((0.0, down, size)),
+                };
+            }
+        }
+        out.into_iter().flatten().collect()
+    }
+
     /// Its box (its own units).
     pub fn bounds(&self) -> Rect {
         match &self.built {
@@ -139,11 +181,12 @@ impl Formula {
         let family = if self.family.is_empty() { default_family(fonts) } else { self.family.clone() };
         let faces = Faces { db: fonts, family: &family, cache: RefCell::new(HashMap::new()) };
         let size = if self.size.is_finite() && self.size > 0.0 { self.size } else { 24.0 };
-        let (bx, error) = match crate::mathlayout::layout(&self.src, size, &faces) {
+        let src = self.edit_src.as_deref().unwrap_or(&self.src);
+        let (bx, error) = match crate::mathlayout::layout(src, size, &faces) {
             Ok(b) => (b, None),
             Err(e) => {
                 // What comes before the mistake, so the formula doesn't vanish while it's typed.
-                let mut cut = self.src.clone();
+                let mut cut = src.to_string();
                 let mut best = None;
                 while !cut.is_empty() && best.is_none() {
                     cut.pop();
@@ -157,6 +200,23 @@ impl Formula {
         let mut path = BezPath::new();
         for it in &bx.items {
             match it {
+                // An empty slot, while editing: a small box.
+                MathItem::Glyph { ch, x, y, size, .. } if *ch == crate::mathedit::SLOT => {
+                    let (x0, y0) = (*x + size * 0.06, *y - size * 0.66);
+                    let (x1, y1) = (*x + size * 0.56, *y + size * 0.04);
+                    let t = size * 0.05;
+                    let outer = Rect::new(x0, y0, x1, y1).to_path(0.1);
+                    let inner = Rect::new(x0 + t, y0 + t, x1 - t, y1 - t);
+                    let mut ring = to * outer;
+                    // The hole, drawn the other way round.
+                    ring.move_to(to * kurbo::Point::new(inner.x0, inner.y0));
+                    ring.line_to(to * kurbo::Point::new(inner.x0, inner.y1));
+                    ring.line_to(to * kurbo::Point::new(inner.x1, inner.y1));
+                    ring.line_to(to * kurbo::Point::new(inner.x1, inner.y0));
+                    ring.close_path();
+                    path.extend(ring);
+                }
+                MathItem::Glyph { ch, .. } if crate::mathedit::stop_of(*ch).is_some() => {}
                 MathItem::Glyph { ch, x, y, size, style } => {
                     if let Some((face, gid, _, _)) = faces.glyph(*ch, *style) {
                         if let Some(gp) = face.glyph_path(gid) {

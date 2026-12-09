@@ -352,6 +352,27 @@ impl App {
     /// (with the header rows again, when asked).
     pub(crate) fn create_table(&mut self, d: &TableDraft) {
         let Some(tab) = self.tab() else { return };
+        // A text frame being typed in: the table goes in its text, at the caret, as wide as its
+        // column (it flows on to the next column and frame).
+        let in_frame = tab.text.as_ref().is_some_and(|te| matches!(tab.doc.get(te.node).map(|n| &n.kind), Some(Kind::Text(t)) if t.kind == TextKind::Frame));
+        if in_frame {
+            let (rows, cols) = (d.rows.clamp(1, 500), d.cols.clamp(1, 50));
+            let heads = if d.header { d.heads.clamp(1, rows) } else { 0 };
+            let mut t = TableData::new(cols as f64 * 96.0, rows as f64 * 22.0, rows, cols);
+            if heads > 0 {
+                for k in 0..cols {
+                    t.set_cell(0, k, &format!("Columna {}", k + 1));
+                }
+            }
+            t.header = heads > 0;
+            t.heads = heads.max(1);
+            t.repeat_header = d.repeat_header;
+            t.name = d.name.clone();
+            TABLE_STYLES[d.style % TABLE_STYLES.len()].apply(&mut t);
+            let name = if d.name.trim().is_empty() { "Tabla".to_string() } else { d.name.trim().to_string() };
+            self.anchor_table_in_text(t, &name);
+            return;
+        }
         let page = tab.page;
         let Some(pg) = tab.pages().get(page).cloned() else { return };
         let m = pg.margins;
@@ -625,7 +646,7 @@ impl App {
                     if crate::colorui::edit_or_none(ui, &mut bc) {
                         new_look = Some((look_fill, (bc.a > 0.0).then_some((bc, bw.max(0.25)))));
                     }
-                    if look_border.is_some() && crate::theme::num_field!(ui, &mut bw, 0.0..=20.0, ui.add(egui::DragValue::new(&mut bw).range(0.0..=20.0).speed(0.1).max_decimals(2).suffix(" pt"))).changed() {
+                    if look_border.is_some() && crate::theme::num_field!(ui, &mut bw, 0.0..=20.0, ui.add(crate::units::Num::new(&mut bw).range(0.0..=20.0).speed(0.1).max_decimals(2).suffix(" pt"))).changed() {
                         new_look = Some((look_fill, Some((bc, bw))));
                     }
                 });
@@ -711,7 +732,7 @@ impl App {
                 let mut w = ws.get(ca).copied().unwrap_or(60.0) / k;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Altura").size(12.0));
-                    if crate::theme::num_field!(ui, &mut h, 0.1..=10000.0, ui.add(egui::DragValue::new(&mut h).range(0.1..=10000.0).speed(0.2).max_decimals(2).suffix(u.clone()))).changed() {
+                    if crate::theme::num_field!(ui, &mut h, 0.1..=10000.0, ui.add(crate::units::Num::new(&mut h).range(0.1..=10000.0).speed(0.2).max_decimals(2).suffix(u.clone()))).changed() {
                         let mut nh = hs.clone();
                         for v in nh.iter_mut().take(rb + 1).skip(ra) {
                             *v = h * k;
@@ -736,7 +757,7 @@ impl App {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Ancho").size(12.0));
-                    if crate::theme::num_field!(ui, &mut w, 0.1..=10000.0, ui.add(egui::DragValue::new(&mut w).range(0.1..=10000.0).speed(0.2).max_decimals(2).suffix(u.clone()))).changed() {
+                    if crate::theme::num_field!(ui, &mut w, 0.1..=10000.0, ui.add(crate::units::Num::new(&mut w).range(0.1..=10000.0).speed(0.2).max_decimals(2).suffix(u.clone()))).changed() {
                         let mut nw = ws.clone();
                         for v in nw.iter_mut().take(cb + 1).skip(ca) {
                             *v = w * k;
@@ -767,7 +788,7 @@ impl App {
                 ui.checkbox(&mut t.header, "Filas de cabecera");
                 ui.add_enabled_ui(t.header, |ui| {
                     let mut hs = t.heads.max(1);
-                    if crate::theme::num_field!(ui, &mut hs, 1..=20, ui.add(egui::DragValue::new(&mut hs).range(1..=20))).changed() {
+                    if crate::theme::num_field!(ui, &mut hs, 1..=20, ui.add(crate::units::Num::new(&mut hs).range(1..=20))).changed() {
                         t.heads = hs;
                     }
                 });
@@ -818,20 +839,20 @@ impl App {
             egui::Grid::new("cell-object").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label("Escala");
                 let mut pct = o.scale * 100.0;
-                if crate::theme::num_field!(ui, &mut pct, 1.0..=2000.0, ui.add(egui::DragValue::new(&mut pct).range(1.0..=2000.0).speed(0.5).suffix(" %"))).changed() {
+                if crate::theme::num_field!(ui, &mut pct, 1.0..=2000.0, ui.add(crate::units::Num::new(&mut pct).range(1.0..=2000.0).speed(0.5).suffix(" %"))).changed() {
                     o.scale = pct / 100.0;
                 }
                 ui.end_row();
                 ui.label("Rotación");
-                crate::theme::num_field!(ui, &mut o.rotate, -360.0..=360.0, ui.add(egui::DragValue::new(&mut o.rotate).range(-360.0..=360.0).speed(0.5).suffix("°")));
+                crate::theme::num_field!(ui, &mut o.rotate, -360.0..=360.0, ui.add(crate::units::Num::new(&mut o.rotate).range(-360.0..=360.0).speed(0.5).suffix("°")));
                 ui.end_row();
                 ui.label("Inclinación");
-                crate::theme::num_field!(ui, &mut o.skew, -80.0..=80.0, ui.add(egui::DragValue::new(&mut o.skew).range(-80.0..=80.0).speed(0.5).suffix("°")));
+                crate::theme::num_field!(ui, &mut o.skew, -80.0..=80.0, ui.add(crate::units::Num::new(&mut o.skew).range(-80.0..=80.0).speed(0.5).suffix("°")));
                 ui.end_row();
                 ui.label("Mover");
                 ui.horizontal(|ui| {
-                    crate::theme::num_field!(ui, &mut o.dx, ui.add(egui::DragValue::new(&mut o.dx).speed(0.5).max_decimals(1).prefix("X ").suffix(" pt")));
-                    crate::theme::num_field!(ui, &mut o.dy, ui.add(egui::DragValue::new(&mut o.dy).speed(0.5).max_decimals(1).prefix("Y ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut o.dx, ui.add(crate::units::Num::new(&mut o.dx).speed(0.5).max_decimals(1).prefix("X ").suffix(" pt")));
+                    crate::theme::num_field!(ui, &mut o.dy, ui.add(crate::units::Num::new(&mut o.dy).speed(0.5).max_decimals(1).prefix("Y ").suffix(" pt")));
                 });
                 ui.end_row();
                 ui.label("Reflejar");
@@ -846,7 +867,7 @@ impl App {
                 for (k, name) in ["Izq.", "Arriba", "Der.", "Abajo"].iter().enumerate() {
                     ui.label(*name);
                     let mut pct = o.crop[k] * 100.0;
-                    if crate::theme::num_field!(ui, &mut pct, 0.0..=49.0, ui.add(egui::DragValue::new(&mut pct).range(0.0..=49.0).speed(0.3).max_decimals(0).suffix(" %"))).changed() {
+                    if crate::theme::num_field!(ui, &mut pct, 0.0..=49.0, ui.add(crate::units::Num::new(&mut pct).range(0.0..=49.0).speed(0.3).max_decimals(0).suffix(" %"))).changed() {
                         o.crop[k] = pct / 100.0;
                     }
                     if k % 2 == 1 {
@@ -877,7 +898,7 @@ impl App {
         let mut t = t0.clone();
         egui::Grid::new("table-look").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Tamaño");
-            crate::theme::num_field!(ui, &mut t.size, 4.0..=96.0, ui.add(egui::DragValue::new(&mut t.size).range(4.0..=96.0).suffix(" pt")));
+            crate::theme::num_field!(ui, &mut t.size, 4.0..=96.0, ui.add(crate::units::Num::new(&mut t.size).range(4.0..=96.0).suffix(" pt")));
             ui.end_row();
             ui.label("Alineación");
             crate::theme::segmented(ui, &pal, &mut t.align, &[(Align::Left, "icon:text-align-start"), (Align::Center, "icon:text-align-center"), (Align::Right, "icon:text-align-end")], 120.0);
@@ -908,11 +929,11 @@ impl App {
             ui.label("Líneas");
             ui.horizontal(|ui| {
                 crate::colorui::edit(ui, &mut t.border);
-                crate::theme::num_field!(ui, &mut t.border_w, 0.0..=20.0, ui.add(egui::DragValue::new(&mut t.border_w).range(0.0..=20.0).speed(0.05).suffix(" pt")));
+                crate::theme::num_field!(ui, &mut t.border_w, 0.0..=20.0, ui.add(crate::units::Num::new(&mut t.border_w).range(0.0..=20.0).speed(0.05).suffix(" pt")));
             });
             ui.end_row();
             ui.label("Margen interno");
-            crate::theme::num_field!(ui, &mut t.pad, 0.0..=60.0, ui.add(egui::DragValue::new(&mut t.pad).range(0.0..=60.0).suffix(" pt")));
+            crate::theme::num_field!(ui, &mut t.pad, 0.0..=60.0, ui.add(crate::units::Num::new(&mut t.pad).range(0.0..=60.0).suffix(" pt")));
             ui.end_row();
         });
         if t != *t0 {
@@ -936,10 +957,10 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(260.0));
                     ui.end_row();
                     ui.label("Columnas");
-                    crate::theme::num_field!(ui, &mut d.cols, 1..=50, ui.add(egui::DragValue::new(&mut d.cols).range(1..=50)));
+                    crate::theme::num_field!(ui, &mut d.cols, 1..=50, ui.add(crate::units::Num::new(&mut d.cols).range(1..=50)));
                     ui.end_row();
                     ui.label("Filas");
-                    crate::theme::num_field!(ui, &mut d.rows, 1..=500, ui.add(egui::DragValue::new(&mut d.rows).range(1..=500)));
+                    crate::theme::num_field!(ui, &mut d.rows, 1..=500, ui.add(crate::units::Num::new(&mut d.rows).range(1..=500)));
                     ui.end_row();
                 });
             }
@@ -948,7 +969,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut d.header, "Filas de cabecera");
                     ui.add_enabled_ui(d.header, |ui| {
-                        crate::theme::num_field!(ui, &mut d.heads, 1..=20, ui.add(egui::DragValue::new(&mut d.heads).range(1..=20)));
+                        crate::theme::num_field!(ui, &mut d.heads, 1..=20, ui.add(crate::units::Num::new(&mut d.heads).range(1..=20)));
                     });
                 });
                 ui.add_enabled_ui(d.header, |ui| {

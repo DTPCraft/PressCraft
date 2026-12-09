@@ -43,7 +43,7 @@ impl App {
                     }
                 });
                 let mut o = n.opacity * 100.0;
-                let r = crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %")));
+                let r = crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(crate::units::Num::new(&mut o).range(0.0..=100.0).suffix(" %")));
                 if b != n.blend || r.changed() {
                     let id = n.id;
                     self.live_edit("Capa", |t| {
@@ -326,7 +326,7 @@ impl App {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, &mut s.color);
                             let mut o = s.opacity * 100.0;
-                            if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
+                            if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(crate::units::Num::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                                 s.opacity = o / 100.0;
                             }
                         });
@@ -398,7 +398,7 @@ impl App {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, &mut s.color);
                             let mut o = s.opacity * 100.0;
-                            if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
+                            if crate::theme::num_field!(ui, &mut o, 0.0..=100.0, ui.add(crate::units::Num::new(&mut o).range(0.0..=100.0).suffix(" %"))).changed() {
                                 s.opacity = o / 100.0;
                             }
                         });
@@ -417,7 +417,7 @@ impl App {
                     if let Some((c, w)) = &mut fx.outline {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, c);
-                            crate::theme::num_field!(ui, w, 0.5..=50.0, ui.add(egui::DragValue::new(w).range(0.5..=50.0).suffix(" pt")));
+                            crate::theme::num_field!(ui, w, 0.5..=50.0, ui.add(crate::units::Num::new(w).range(0.5..=50.0).suffix(" pt")));
                         });
                     }
                 }
@@ -462,9 +462,9 @@ impl App {
         egui::Grid::new("xf").num_columns(4).spacing([gap, 6.0]).min_col_width(0.0).show(ui, |ui| {
             let mut row = |ui: &mut egui::Ui, a: &str, va: &mut f64, b: &str, vb: &mut f64| {
                 ui.add_sized([lw, 20.0], egui::Label::new(a));
-                changed |= ui.add_sized([fw, 20.0], egui::DragValue::new(va).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
+                changed |= ui.add_sized([fw, 20.0], crate::units::Num::new(va).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
                 ui.add_sized([lw, 20.0], egui::Label::new(b));
-                changed |= ui.add_sized([fw, 20.0], egui::DragValue::new(vb).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
+                changed |= ui.add_sized([fw, 20.0], crate::units::Num::new(vb).speed(0.5).max_decimals(2).suffix(u.clone())).changed();
                 ui.end_row();
             };
             row(ui, "X", &mut x, "Y", &mut y);
@@ -521,12 +521,12 @@ impl App {
         let (mut r, mut k) = (r0, k0);
         egui::Grid::new("xf-turn").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
             ui.label(RichText::new("Ángulo").size(12.0));
-            if crate::theme::num_field!(ui, &mut r, -360.0..=360.0, ui.add(egui::DragValue::new(&mut r).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
+            if crate::theme::num_field!(ui, &mut r, -360.0..=360.0, ui.add(crate::units::Num::new(&mut r).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
                 let d = (r - r0).to_radians();
                 self.transform_selection("Rotar", &move |c| kurbo::Affine::translate(c.to_vec2()) * kurbo::Affine::rotate(d) * kurbo::Affine::translate(-c.to_vec2()));
             }
             ui.label(RichText::new("Inclinación").size(12.0)).tip("Deformación horizontal (el lado de arriba se desplaza respecto al de abajo)");
-            if crate::theme::num_field!(ui, &mut k, -80.0..=80.0, ui.add(egui::DragValue::new(&mut k).range(-80.0..=80.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
+            if crate::theme::num_field!(ui, &mut k, -80.0..=80.0, ui.add(crate::units::Num::new(&mut k).range(-80.0..=80.0).speed(0.5).max_decimals(1).suffix("°"))).changed() {
                 // The slant changed by itself, in the object's own frame (its turn kept).
                 let theta = r0.to_radians();
                 let dk = k.to_radians().tan() - k0.to_radians().tan();
@@ -834,7 +834,7 @@ impl App {
             });
         }
         let mut size = cf.size;
-        if crate::theme::num_field!(ui, &mut size, 1.0..=1296.0, ui.add(egui::DragValue::new(&mut size).range(1.0..=1296.0).speed(0.2).suffix(" pt"))).changed() {
+        if crate::theme::num_field!(ui, &mut size, 1.0..=1296.0, ui.add(crate::units::Num::new(&mut size).range(1.0..=1296.0).speed(0.2).suffix(" pt"))).changed() {
             self.format_text("Tamaño", &move |f| f.size = size);
         }
         let mut col = cf.color;
@@ -1109,7 +1109,7 @@ impl App {
         crate::theme::segmented(ui, &pal, &mut m, &[(WrapMode::None, "Ninguno"), (WrapMode::Box, "Cuadro"), (WrapMode::Jump, "Saltar")], ui.available_width());
         ui.horizontal(|ui| {
             ui.label("Desplazamiento");
-            crate::theme::num_field!(ui, &mut o, 0.0..=200.0, ui.add(egui::DragValue::new(&mut o).range(0.0..=200.0).suffix(" pt")));
+            crate::theme::num_field!(ui, &mut o, 0.0..=200.0, ui.add(crate::units::Num::new(&mut o).range(0.0..=200.0).suffix(" pt")));
         });
         if m != mode || o != off {
             self.live_edit("Ajuste de texto", |t| {

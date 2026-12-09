@@ -67,7 +67,7 @@ impl App {
                     self.paint_chips(ui, 22.0);
                     ui.label(RichText::new("Grosor").size(12.0));
                     let mut w = self.stroke.width;
-                    if crate::theme::num_field!(ui, &mut w, 0.0..=200.0, ui.add(egui::DragValue::new(&mut w).range(0.0..=200.0).speed(0.1).suffix(" pt"))).changed() {
+                    if crate::theme::num_field!(ui, &mut w, 0.0..=200.0, ui.add(crate::units::Num::new(&mut w).range(0.0..=200.0).speed(0.1).suffix(" pt"))).changed() {
                         self.stroke.width = w;
                         let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                         self.live_edit("Grosor de trazo", |t| {
@@ -129,7 +129,7 @@ impl App {
                             }
                             ui.label(RichText::new("Esquinas").size(12.0));
                             let mut r = self.shape_opts.radius;
-                            if crate::theme::num_field!(ui, &mut r, 0.0..=1000.0, ui.add(egui::DragValue::new(&mut r).range(0.0..=1000.0).suffix(" pt"))).changed() {
+                            if crate::theme::num_field!(ui, &mut r, 0.0..=1000.0, ui.add(crate::units::Num::new(&mut r).range(0.0..=1000.0).suffix(" pt"))).changed() {
                                 self.shape_opts.radius = r;
                                 let ids = self.tab().map(|t| t.sel.clone()).unwrap_or_default();
                                 self.live_edit("Esquinas", |t| {
@@ -144,11 +144,11 @@ impl App {
                         }
                         Tool::Polygon => {
                             ui.label(RichText::new("Lados").size(12.0));
-                            crate::theme::num_field!(ui, &mut self.shape_opts.sides, 3..=64, ui.add(egui::DragValue::new(&mut self.shape_opts.sides).range(3..=64)));
+                            crate::theme::num_field!(ui, &mut self.shape_opts.sides, 3..=64, ui.add(crate::units::Num::new(&mut self.shape_opts.sides).range(3..=64)));
                         }
                         Tool::Star => {
                             ui.label(RichText::new("Puntas").size(12.0));
-                            crate::theme::num_field!(ui, &mut self.shape_opts.star_points, 3..=64, ui.add(egui::DragValue::new(&mut self.shape_opts.star_points).range(3..=64)));
+                            crate::theme::num_field!(ui, &mut self.shape_opts.star_points, 3..=64, ui.add(crate::units::Num::new(&mut self.shape_opts.star_points).range(3..=64)));
                             crate::theme::pslider_sized(ui, 150.0, "Radio interior", &mut self.shape_opts.inner, 0.1..=0.95, "", 2, false);
                         }
                         Tool::Shape(k) => {
@@ -156,7 +156,7 @@ impl App {
                                 ui.label(RichText::new(p.label).size(12.0));
                                 let mut v = self.shape_opts.preset[k.idx()];
                                 let speed = if p.whole { 0.1 } else { (p.max - p.min) / 200.0 };
-                                let dv = egui::DragValue::new(&mut v).range(p.min..=p.max).speed(speed).max_decimals(if p.whole { 0 } else { 1 }).suffix(p.suffix);
+                                let dv = crate::units::Num::new(&mut v).range(p.min..=p.max).speed(speed).max_decimals(if p.whole { 0 } else { 1 }).suffix(p.suffix);
                                 if ui.add(dv).changed() {
                                     let v = if p.whole { v.round() } else { v };
                                     self.shape_opts.preset[k.idx()] = v;
@@ -176,7 +176,7 @@ impl App {
                         }
                         Tool::VBrush => {
                             ui.label(RichText::new("Pincel").size(12.0));
-                            crate::theme::num_field!(ui, &mut self.shape_opts.vbrush_width, 0.5..=200.0, ui.add(egui::DragValue::new(&mut self.shape_opts.vbrush_width).range(0.5..=200.0).suffix(" pt")));
+                            crate::theme::num_field!(ui, &mut self.shape_opts.vbrush_width, 0.5..=200.0, ui.add(crate::units::Num::new(&mut self.shape_opts.vbrush_width).range(0.5..=200.0).suffix(" pt")));
                         }
                         Tool::Gradient => {
                         }
@@ -200,10 +200,10 @@ impl App {
                     crate::theme::segmented(ui, &pal, &mut op, &[(SelOp::New, "Nueva"), (SelOp::Add, "Añadir"), (SelOp::Subtract, "Restar"), (SelOp::Intersect, "Intersecar")], 290.0);
                     self.sel_opts.op = op;
                     ui.label(RichText::new("Desvanecer").size(12.0));
-                    crate::theme::num_field!(ui, &mut self.sel_opts.feather, 0.0..=250.0, ui.add(egui::DragValue::new(&mut self.sel_opts.feather).range(0.0..=250.0).suffix(" px")));
+                    crate::theme::num_field!(ui, &mut self.sel_opts.feather, 0.0..=250.0, ui.add(crate::units::Num::new(&mut self.sel_opts.feather).range(0.0..=250.0).suffix(" px")));
                     if tool == Tool::Wand {
                         ui.label(RichText::new("Tolerancia").size(12.0));
-                        crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(egui::DragValue::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
+                        crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(crate::units::Num::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
                         ui.checkbox(&mut self.sel_opts.contiguous, "Contiguo");
                     }
                     if ui.button("Invertir").clicked() {
@@ -225,7 +225,7 @@ impl App {
                 Tool::Bucket => {
                     self.fg_bg_chips(ui);
                     ui.label(RichText::new("Tolerancia").size(12.0));
-                    crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(egui::DragValue::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
+                    crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(crate::units::Num::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
                     ui.checkbox(&mut self.sel_opts.contiguous, "Contiguo");
                 }
                 t if crate::tools::is_pixel_brush(t) => {
@@ -234,29 +234,29 @@ impl App {
                     }
                     let b = &mut self.brush;
                     ui.label(RichText::new("Tamaño").size(12.0));
-                    crate::theme::num_field!(ui, &mut b.size, 1.0..=2500.0, ui.add(egui::DragValue::new(&mut b.size).range(1.0..=2500.0).suffix(" px")));
+                    crate::theme::num_field!(ui, &mut b.size, 1.0..=2500.0, ui.add(crate::units::Num::new(&mut b.size).range(1.0..=2500.0).suffix(" px")));
                     if t != Tool::PixelPencil {
                         ui.label(RichText::new("Dureza").size(12.0));
                         let mut h = b.hardness * 100.0;
-                        if crate::theme::num_field!(ui, &mut h, 0.0..=100.0, ui.add(egui::DragValue::new(&mut h).range(0.0..=100.0).suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut h, 0.0..=100.0, ui.add(crate::units::Num::new(&mut h).range(0.0..=100.0).suffix(" %"))).changed() {
                             b.hardness = h / 100.0;
                         }
                     }
                     if matches!(t, Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge) {
                         ui.label(RichText::new("Intensidad").size(12.0));
                         let mut s = b.strength * 100.0;
-                        if crate::theme::num_field!(ui, &mut s, 1.0..=100.0, ui.add(egui::DragValue::new(&mut s).range(1.0..=100.0).suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut s, 1.0..=100.0, ui.add(crate::units::Num::new(&mut s).range(1.0..=100.0).suffix(" %"))).changed() {
                             b.strength = s / 100.0;
                         }
                     } else {
                         ui.label(RichText::new("Opacidad").size(12.0));
                         let mut o = b.opacity * 100.0;
-                        if crate::theme::num_field!(ui, &mut o, 1.0..=100.0, ui.add(egui::DragValue::new(&mut o).range(1.0..=100.0).suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut o, 1.0..=100.0, ui.add(crate::units::Num::new(&mut o).range(1.0..=100.0).suffix(" %"))).changed() {
                             b.opacity = o / 100.0;
                         }
                         ui.label(RichText::new("Flujo").size(12.0));
                         let mut f = b.flow * 100.0;
-                        if crate::theme::num_field!(ui, &mut f, 1.0..=100.0, ui.add(egui::DragValue::new(&mut f).range(1.0..=100.0).suffix(" %"))).changed() {
+                        if crate::theme::num_field!(ui, &mut f, 1.0..=100.0, ui.add(crate::units::Num::new(&mut f).range(1.0..=100.0).suffix(" %"))).changed() {
                             b.flow = f / 100.0;
                         }
                     }
@@ -365,7 +365,7 @@ impl App {
         let mut changed = false;
         for (label, i) in [("X", 0usize), ("Y", 1), ("An", 2), ("Al", 3)] {
             ui.label(RichText::new(label).size(11.0).color(self.pal.muted));
-            changed |= crate::theme::num_field!(ui, &mut now[i], ui.add(egui::DragValue::new(&mut now[i]).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
+            changed |= crate::theme::num_field!(ui, &mut now[i], ui.add(crate::units::Num::new(&mut now[i]).speed(0.5).max_decimals(2).suffix(suffix.clone()))).changed();
         }
         if changed {
             self.set_box_fields(was, now);
@@ -431,13 +431,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Lienzos").font(crate::theme::semibold(13.0)).color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, &pal, "trash-2", 22.0, false, "Eliminar Lienzo").clicked() {
+                if icon_button(ui, &pal, "file-minus", 22.0, false, "Borrar este Lienzo").clicked() {
                     act = Some(Action::DeletePage);
                 }
                 if icon_button(ui, &pal, "copy", 22.0, false, "Duplicar Lienzo").clicked() {
                     act = Some(Action::DuplicatePage);
                 }
-                if icon_button(ui, &pal, "plus", 22.0, false, "Añadir Lienzo").clicked() {
+                if icon_button(ui, &pal, "file-plus", 22.0, false, "Nuevo Lienzo").clicked() {
                     act = Some(Action::AddPage);
                 }
             });
@@ -445,7 +445,7 @@ impl App {
         let masters_view = self.tab().map(|t| t.masters_view).unwrap_or(false);
         ui.horizontal(|ui| {
             let mut mv = masters_view;
-            crate::theme::segmented(ui, &pal, &mut mv, &[(false, "Lienzos"), (true, "Maestras")], ui.available_width());
+            crate::theme::segmented(ui, &pal, &mut mv, &[(false, "Lienzos"), (true, "Maestros")], ui.available_width());
             if mv != masters_view {
                 act = Some(Action::MasterView);
             }
@@ -525,7 +525,7 @@ impl App {
                             }
                             if !masters_view {
                                 ui.separator();
-                                if ui.button("Nueva maestra desde este Lienzo").clicked() {
+                                if ui.button("Tomar como Lienzo Maestro").clicked() {
                                     self.docs[ai].page = pi;
                                     act = Some(Action::MasterFromPage);
                                     ui.close();

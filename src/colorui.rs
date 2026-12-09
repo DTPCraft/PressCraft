@@ -113,7 +113,7 @@ fn channel(ui: &mut egui::Ui, pal: &Pal, label: &str, v: &mut f32, min: f32, max
         ui.label(RichText::new(label).size(12.0).color(pal.ink));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut x = *v as f64;
-            let r = crate::theme::num_field!(ui, &mut x, min as f64..=max as f64, ui.add(egui::DragValue::new(&mut x).range(min as f64..=max as f64).speed((max - min) as f64 / 200.0).max_decimals(decimals).suffix(suffix)));
+            let r = crate::theme::num_field!(ui, &mut x, min as f64..=max as f64, ui.add(crate::units::Num::new(&mut x).range(min as f64..=max as f64).speed((max - min) as f64 / 200.0).max_decimals(decimals).suffix(suffix)));
             if r.changed() {
                 *v = x as f32;
                 changed = true;

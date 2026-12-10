@@ -320,6 +320,11 @@ impl App {
     pub fn place_path(&mut self, path: &std::path::Path, page: usize, now: f64) {
         let path = path.to_path_buf();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        // Text from word processors: into the text, the chosen frame or a new frame.
+        if crate::textimport::is_text_file(&path) {
+            self.start_text_import(&path, crate::textimport::ImportMode::Place { page }, now);
+            return;
+        }
         if ext == "svg" {
             match crate::fileio::read_svg(&path) {
                 Ok(mut s) => {
@@ -452,6 +457,15 @@ impl App {
             None => (false, false, false, 0),
         };
         let mut items = vec![];
+        // Writing in a text: its notes and styles first.
+        if self.tab().is_some_and(|t| t.text.is_some()) {
+            if self.note_at_caret().is_some() {
+                items.push(a("Editar nota…", A::TextMore(2)));
+            }
+            items.push(sub("Notas", vec![a("Insertar nota al pie", A::TextMore(0)), a("Insertar nota al final", A::TextMore(1))]));
+            items.push(a("Opciones de estilo de párrafo…", A::TextMore(13)));
+            items.push(MItem::Sep);
+        }
         if has_sel {
             items.extend([a("Cortar", A::Cut), a("Copiar", A::Copy), a("Pegar", A::Paste), a("Duplicar", A::Duplicate), a("Borrar", A::Delete), MItem::Sep]);
             items.push(sub("Organizar", vec![a("Traer al frente", A::Arrange(2)), a("Hacia delante", A::Arrange(1)), a("Hacia atrás", A::Arrange(-1)), a("Enviar detrás", A::Arrange(-2))]));
@@ -467,9 +481,10 @@ impl App {
             items.push(sub("Matriz de repetición", rep));
             items.push(a("Duplicación avanzada…", A::ShowSection(0)));
             // Shapes and text become outlines to edit node by node (one command for both).
-            if shapes >= 1 || has_text {
-                items.push(a("Crear contornos", A::CreateOutlines));
-            }
+            // Always listed: dimmed when the selection has nothing they apply to.
+            items.push(a("Crear contornos", A::CreateOutlines));
+            // The line of a shape as a filled outline (its fill kept apart).
+            items.push(a("Contornear trazado", A::ExpandStroke));
             // The colours the object wears, kept as swatches.
             let (fill, stroke) = self.selection_colors();
             if fill.is_some() || stroke.is_some() {
@@ -491,13 +506,11 @@ impl App {
                 libs.push(a("Nueva biblioteca", A::AddToShapes(None)));
                 items.push(sub("Añadir a las formas", libs));
             }
-            if shapes >= 2 {
+            {
                 use crate::booleans::BoolOp as B;
                 items.push(sub("Geometría", vec![a("Añadir", A::Boolean(B::Add)), a("Sustraer", A::Boolean(B::Subtract)), a("Intersección", A::Boolean(B::Intersect)), a("Excluir", A::Boolean(B::Xor)), a("Dividir", A::Boolean(B::Divide))]));
             }
-            if shapes >= 1 {
-                items.push(sub("Trazados", vec![a("Combinar", A::CompoundPath), a("Descombinar", A::ReleaseCompound), MItem::Sep, a("Cerrar trazado", A::ClosePath), a("Invertir dirección", A::ReversePath)]));
-            }
+            items.push(sub("Trazados", vec![a("Combinar", A::CompoundPath), a("Descombinar", A::ReleaseCompound), MItem::Sep, a("Cerrar trazado", A::ClosePath), a("Invertir dirección", A::ReversePath)]));
             // A clipping mask: the shape on top cuts what's under it (Crear), or lets it go
             // (Liberar).
             let (can_make, can_release) = match self.tab() {

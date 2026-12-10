@@ -1,0 +1,60 @@
+SET UTF-8
+TRY aeosrnidlctumpbgvyqhfzjxkwñáéíóúü
+KEY qwertyuiop|asdfghjklñ|zxcvbnm
+FORBIDDENWORD %
+NEEDAFFIX ~
+KEEPCASE =
+NOSUGGEST !
+ICONV 1
+ICONV ’ '
+
+REP 3
+REP ke que
+REP ki qui
+REP nv mb
+
+MAP 6
+MAP aá
+MAP eé
+MAP ií
+MAP oó
+MAP uúü
+MAP nñ
+
+# prefixes: des- (not before s), re-
+PFX D Y 1
+PFX D 0 des [^s]
+
+PFX R Y 1
+PFX R 0 re .
+
+# plural: -s after a vowel, -es after a consonant
+SFX S Y 2
+SFX S 0 s [aeiou]
+SFX S 0 es [^aeiou]
+
+# luz -> luces
+SFX Z Y 1
+SFX Z z ces z
+
+# rápido -> rápidamente, fácil -> fácilmente
+SFX M Y 2
+SFX M 0 mente [^o]
+SFX M o amente o
+
+# gerund with clitics after it (a second suffix): cantando, cantandolo
+SFX G Y 1
+SFX G ar ando/L ar
+
+SFX L Y 2
+SFX L 0 lo .
+SFX L 0 se .
+
+# a root that is only a word with an ending: tabl -> tabla, tablas
+SFX X Y 2
+SFX X 0 a .
+SFX X 0 as .
+
+# diminutive, not combinable with prefixes
+SFX Q N 1
+SFX Q a ito a

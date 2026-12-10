@@ -82,11 +82,18 @@ impl App {
                 egui::Event::Text(t) => {
                     if !t.chars().any(|c| c.is_control()) {
                         self.type_text(&t);
+                        // Autocorrect (Revisión ▸ Corrección automática) after each letter typed.
+                        if let (Some(c), 1) = (t.chars().next(), t.chars().count()) {
+                            crate::review::after_typed(self, c);
+                        }
                     }
                 }
                 egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
                     if !t.is_empty() && !t.chars().any(|c| c.is_control()) {
                         self.type_text(&t);
+                        if let (Some(c), 1) = (t.chars().next(), t.chars().count()) {
+                            crate::review::after_typed(self, c);
+                        }
                     }
                 }
                 // Rich text on the clipboard (a glyph copied with its font, text from another
@@ -611,13 +618,11 @@ impl App {
         };
         let cf = self.current_char_fmt();
         match k {
+            // A new style: its window first, with the text's format, a free name and the style it
+            // comes from as its base (InDesign's and Affinity's way); accepted, the text takes it.
             0 => {
-                let n = self.tab().map(|t| t.doc.para_styles.len()).unwrap_or(0);
-                let name = format!("Estilo de párrafo {n}");
-                let st = ParaStyle { name: name.clone(), based_on: None, next: None, char: CharFmt { char_style: None, ..cf }, para: pf };
-                self.edit("Crear estilo de párrafo", |t| t.doc.para_styles.push(st.clone()));
-                self.apply_para_style(&name);
-                self.notify(format!("Estilo «{name}» creado"), now);
+                let _ = (pf, style);
+                self.open_para_style_editor(None, true);
             }
             1 => {
                 let (s, c, p) = (style.clone(), CharFmt { char_style: None, ..cf }, pf);
@@ -648,11 +653,10 @@ impl App {
             }
             3 => self.apply_para_style(&style),
             4 => {
-                let n = self.tab().map(|t| t.doc.char_styles.len()).unwrap_or(0);
-                let name = format!("Estilo de carácter {n}");
-                let cs = CharStyle { name: name.clone(), family: Some(cf.family.clone()), style: Some(cf.style.clone()), size: Some(cf.size), color: Some(cf.color), tracking: Some(cf.tracking), underline: Some(cf.underline), caps: Some(cf.caps) };
-                self.edit("Crear estilo de carácter", |t| t.doc.char_styles.push(cs.clone()));
-                self.notify(format!("Estilo «{name}» creado"), now);
+                let taken: Vec<String> = self.tab().map(|t| t.doc.char_styles.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
+                let name = crate::textstyles::free_name("Estilo de carácter", &taken);
+                let cs = CharStyle::from_fmt(&name, &cf);
+                self.dialog = Some(crate::dialogs::Dialog::Text(Box::new(crate::textdialogs::TextDialog::CharStyle { orig: String::new(), st: Box::new(cs) })));
             }
             5 | 6 => {
                 let Some(name) = cf.char_style.clone() else {
@@ -663,7 +667,7 @@ impl App {
                     let c = cf.clone();
                     self.edit("Actualizar estilo de carácter", |t| {
                         if let Some(cs) = t.doc.char_styles.iter_mut().find(|x| x.name == name) {
-                            *cs = CharStyle { name: cs.name.clone(), family: Some(c.family.clone()), style: Some(c.style.clone()), size: Some(c.size), color: Some(c.color), tracking: Some(c.tracking), underline: Some(c.underline), caps: Some(c.caps) };
+                            *cs = CharStyle { based_on: cs.based_on.clone(), ..CharStyle::from_fmt(&cs.name, &c) };
                         }
                     });
                 } else {
@@ -733,7 +737,7 @@ impl App {
 
     pub fn apply_char_style(&mut self, name: &str) {
         let Some(tab) = self.tab() else { return };
-        let Some(cs) = tab.doc.char_styles.iter().find(|c| c.name == name).cloned() else { return };
+        let Some(cs) = tab.doc.char_style(name) else { return };
         self.format_text("Aplicar estilo de carácter", &move |f| cs.apply(f));
     }
 

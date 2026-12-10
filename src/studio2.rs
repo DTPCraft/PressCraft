@@ -581,7 +581,7 @@ impl App {
 
     /// Family and style pickers (system fonts, searchable).
     /// A family's usual style (Regular, Roman or Book, else its first).
-    fn plain_style(&self, fam: &str) -> String {
+    pub(crate) fn plain_style(&self, fam: &str) -> String {
         let styles = self.fonts.styles(fam);
         styles.iter().find(|s| *s == "Regular" || *s == "Roman" || *s == "Book").cloned().or_else(|| styles.first().cloned()).unwrap_or_else(|| "Regular".into())
     }
@@ -782,7 +782,7 @@ impl App {
         }
         // The text shows the family under the pointer (or reached with the arrows).
         let preview = hovered.or_else(|| moved_by_keys.then(|| found.get(hi).cloned()).flatten());
-        if let (Some(fam), true) = (preview, open && pick.is_none() && !close) {
+        if let (Some(fam), true) = (preview, open && pick.is_none() && !close && !self.no_font_preview) {
             let style = self.plain_style(&fam);
             self.preview_font(&fam, &style);
         }
@@ -813,13 +813,31 @@ impl App {
             }
         });
         let styles = self.fonts.styles(&cf.family);
+        // An entry pressed through Accessibility (FontCraft chooses a style this way) is taken
+        // first: when the menu is pressed again in the same moment to close it, egui closes the
+        // list before its entries answer, and the choice was lost. The entries' ids are the
+        // previous frame's, as the request names them.
+        let ids_key = ui.id().with("font-style-entries");
+        #[cfg(not(target_os = "android"))]
+        {
+            let before: Vec<(egui::Id, String)> = ui.data(|d| d.get_temp(ids_key)).unwrap_or_default();
+            if let Some((_, s)) = before.iter().find(|(id, _)| ui.input(|i| i.has_accesskit_action_request(*id, egui::accesskit::Action::Click))) {
+                out = Some((cf.family.clone(), s.clone()));
+            }
+        }
+        let mut entries: Vec<(egui::Id, String)> = vec![];
         crate::theme::combo("font-style").width(sw).selected_text(&cf.style).show_ui(ui, |ui| {
             for s in styles {
-                if ui.selectable_label(s == cf.style, &s).clicked() {
+                let r = ui.selectable_label(s == cf.style, &s);
+                entries.push((r.id, s.clone()));
+                if r.clicked() && out.is_none() {
                     out = Some((cf.family.clone(), s));
                 }
             }
         });
+        if !entries.is_empty() {
+            ui.data_mut(|d| d.insert_temp(ids_key, entries));
+        }
         out
     }
 
@@ -871,6 +889,8 @@ impl App {
         let chars: Vec<String> = tab.doc.char_styles.iter().map(|s| s.name.clone()).collect();
         crate::studio::section(ui, &pal, "Estilos de párrafo");
         let mut apply_p = None;
+        let mut edit_p: Option<String> = None;
+        let mut edit_c: Option<(Option<String>, bool)> = None;
         for (name, cf) in &paras {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
             // Dragged onto a text (chosen or not), it gives its paragraphs this style.
@@ -884,17 +904,28 @@ impl App {
             crate::icons::paint(ui, "pilcrow", Rect::from_center_size(egui::pos2(r.left() + 10.0, r.center().y), Vec2::splat(12.0)), pal.muted);
             ui.painter().text(egui::pos2(r.left() + 24.0, r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(12.5), pal.ink);
             ui.painter().text(egui::pos2(r.right() - 6.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{} {:.0}", cf.family, cf.size), egui::FontId::proportional(10.5), pal.faint);
-            if resp.clicked() {
+            if resp.double_clicked() {
+                edit_p = Some(name.clone());
+            } else if resp.clicked() {
                 apply_p = Some(name.clone());
             }
         }
-        // Affinity's Text Styles actions on the text at the caret or selected.
+        // The styles' actions on the text at the caret or selected (Pixelmator's buttons under
+        // a list; dimmed without a text).
         let now = ui.input(|i| i.time);
-        ui.horizontal_wrapped(|ui| {
-            for (label, k, tip) in [("+ Nuevo", 0u8, "Crear un estilo de párrafo con el formato del texto"), ("Actualizar", 1, "El estilo toma el formato del texto"), ("Borrar modificaciones", 3, "Vuelve a aplicar el estilo tal cual"), ("Eliminar", 2, "Elimina el estilo; el texto conserva su aspecto")] {
-                if ui.button(label).tip(tip).clicked() {
-                    self.text_style_action(k, now);
+        let has_text = current.is_some();
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_enabled_ui(has_text, |ui| {
+                for (icon, k, tip) in [("plus", 0u8, "Nuevo estilo de párrafo"), ("square-pen", 1, "Actualizar estilo de párrafo"), ("trash-2", 2, "Eliminar estilo de párrafo"), ("eraser", 3, "Borrar modificaciones")] {
+                    if crate::theme::icon_button(ui, &pal, icon, 24.0, false, tip).clicked() {
+                        self.text_style_action(k, now);
+                    }
                 }
+            });
+            if crate::theme::icon_button(ui, &pal, "settings-2", 24.0, false, "Opciones de estilo de párrafo…").clicked() {
+                edit_p = Some(current.clone().unwrap_or_else(|| "[Párrafo básico]".into()));
             }
         });
         ui.add_space(6.0);
@@ -903,16 +934,48 @@ impl App {
         for name in &chars {
             let r = ui.selectable_label(false, format!("A  {name}")).interact(Sense::drag());
             crate::dropstyle::source(&r, crate::dropstyle::StyleDrop::CharStyle(name.clone()));
-            if r.clicked() {
+            if r.double_clicked() {
+                edit_c = Some((Some(name.clone()), false));
+            } else if r.clicked() {
                 apply_c = Some(name.clone());
             }
         }
+        let char_now = has_text && self.current_char_fmt().char_style.is_some();
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_enabled_ui(has_text, |ui| {
+                if crate::theme::icon_button(ui, &pal, "plus", 24.0, false, "Nuevo estilo de carácter").clicked() {
+                    self.text_style_action(4, now);
+                }
+            });
+            ui.add_enabled_ui(char_now, |ui| {
+                if crate::theme::icon_button(ui, &pal, "square-pen", 24.0, false, "Actualizar estilo de carácter").clicked() {
+                    self.text_style_action(5, now);
+                }
+                if crate::theme::icon_button(ui, &pal, "trash-2", 24.0, false, "Eliminar estilo de carácter").clicked() {
+                    self.text_style_action(6, now);
+                }
+            });
+            if crate::theme::icon_button(ui, &pal, "type", 24.0, false, "Estilo de carácter vacío: solo cambia lo que marques").clicked() {
+                edit_c = Some((None, true));
+            }
+            if crate::theme::icon_button(ui, &pal, "settings-2", 24.0, false, "Opciones de estilo de carácter…").clicked() {
+                edit_c = Some((None, false));
+            }
+        });
         crate::theme::note(ui, "Arrastra un estilo a un texto para aplicárselo.");
         if let Some(n) = apply_p {
             self.apply_para_style(&n);
         }
         if let Some(n) = apply_c {
             self.apply_char_style(&n);
+        }
+        if let Some(n) = edit_p {
+            self.open_para_style_editor(Some(n), false);
+        }
+        if let Some((n, new)) = edit_c {
+            self.open_char_style_editor(n, new);
         }
     }
 

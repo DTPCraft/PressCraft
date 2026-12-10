@@ -469,7 +469,26 @@ pub fn run() -> bool {
     let saved = crate::export::save_native(&tab, &fonts, &f).is_ok();
     let bytes = std::fs::read(&f).unwrap_or_default();
     check("guardar como PDF de PressCraft", saved && bytes.starts_with(b"%PDF-") && bytes.ends_with(b"%%EOF\n"), &mut r);
-    check("el PDF lleva Lienzos y el documento adjunto", bytes.windows(10).filter(|w| w == b"/Type /Pag").count() > tab.doc.pages.len() && bytes.windows(13).any(|w| w == b"/EmbeddedFile"), &mut r);
+    let has = |b: &[u8], what: &str| b.windows(what.len()).any(|w| w == what.as_bytes());
+    check("el PDF lleva Lienzos y el documento editable", bytes.windows(10).filter(|w| w == b"/Type /Pag").count() > tab.doc.pages.len() && (has(&bytes, "/PieceInfo") || has(&bytes, "/EmbeddedFile")), &mut r);
+    // Saved as PDF/X-4 (the default): PDF 1.6, trim box, XMP marked PDF/X-4, trapping and an id;
+    // as PDF/A-3b and PDF 1.7 too, each opening again for editing.
+    let x4 = tab.doc.pdf_kind == PdfKind::X4 && bytes.starts_with(b"%PDF-1.6") && has(&bytes, "/TrimBox") && has(&bytes, "<pdfxid:GTS_PDFXVersion>PDF/X-4") && has(&bytes, "/Trapped /False") && has(&bytes, "/ID [<") && (crate::icc::cmyk().is_empty() || has(&bytes, "/GTS_PDFX"));
+    let mut kinds_ok = x4;
+    for kind in [PdfKind::A3b, PdfKind::Standard] {
+        let mut d2 = tab.doc.clone();
+        d2.pdf_kind = kind;
+        let t2 = crate::app::DocTab::new(d2, None);
+        let f2 = dir.join(format!("prueba-{kind:?}.pdf"));
+        let ok = crate::export::save_native(&t2, &fonts, &f2).is_ok();
+        let b2 = std::fs::read(&f2).unwrap_or_default();
+        let marked = match kind {
+            PdfKind::A3b => has(&b2, "<pdfaid:part>3") && has(&b2, "/AFRelationship /Source"),
+            _ => b2.starts_with(b"%PDF-1.7"),
+        };
+        kinds_ok &= ok && marked && crate::fileio::open_any(&f2).is_ok();
+    }
+    check(&format!("guardar como PDF/X-4, PDF/A-3b y PDF 1.7 (PDF/X-4 {x4})"), kinds_ok, &mut r);
     // A CMYK document carries its printing condition (a profile installed on the computer).
     let cmyk = crate::icc::cmyk();
     eprintln!("perfiles CMYK instalados: {} (por omisión: {})", cmyk.len(), crate::icc::default_cmyk().unwrap_or_else(|| "ninguno".into()));
@@ -1681,8 +1700,8 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
         let even = v.row_heights().iter().all(|h| (h - 30.0).abs() < 1e-6) && (v.h - 90.0).abs() < 1e-6;
         check(&format!("tablas: fórmulas, celdas combinadas que siguen en su sitio al insertar y borrar filas, dividir y distribuir (fórmulas {computed}, combinar {merged}, insertar {moved}, borrar {shrunk}, dividir {split}, distribuir {even})"), computed && merged && moved && shrunk && split && even, r);
     }
-    // Corner kinds: every one changes its corners — cut into the rectangle, or (Punta and Pétalo,
-    // decorative) out past it — Ninguna keeps it whole.
+    // Corner kinds: every one changes its corners — cut into the rectangle, or (Punta, decorative)
+    // out past it — Ninguna keeps it whole; Concha and Dientes repeat as many times as asked.
     {
         use crate::model::CornerKind as K;
         let rect = kurbo::Rect::new(0.0, 0.0, 100.0, 60.0);
@@ -1694,7 +1713,7 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
             let bb = kurbo::Shape::bounding_box(&b);
             let outward = matches!(k, K::Spike | K::Petal);
             // The ornaments that reach towards the corner (their lobes and tips may pass the sides).
-            let reaching = matches!(k, K::Ogee(_) | K::Trefoil(_) | K::Leaf(_) | K::Arch(_) | K::Crown(_) | K::Knob(_));
+            let reaching = matches!(k, K::Ogee(_) | K::Trefoil(_) | K::Leaf(_) | K::Arch(_) | K::Crown(_) | K::Knob(_) | K::Tab(_) | K::Swirl(_) | K::Cusp(_));
             let inside = outward || reaching || (bb.x0 > -0.01 && bb.y0 > -0.01 && bb.x1 < 100.01 && bb.y1 < 60.01);
             let cut = if k == K::None { (area(&b) - 6000.0).abs() < 0.5 } else if reaching { (area(&b) - 6000.0).abs() > 1.0 } else if outward { bb.x0 < -0.5 && (area(&b) - 6000.0).abs() > 1.0 } else { area(&b) < 6000.0 - 1.0 };
             if !(inside && cut) {
@@ -1702,7 +1721,118 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
                 bad.push(format!("{k:?}"));
             }
         }
-        check(&format!("esquinas de rectángulo: los {} tipos, también los decorativos{}", K::ALL.len(), if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), ok, r);
+        // The shell's handle counts its scallops: 2 at one end, 10 at the other.
+        let counts = K::Shell(0).repeats() == Some(2) && K::Shell(100).repeats() == Some(10) && K::Zigzag(50).repeats() == Some(6) && K::Ogee(50).repeats().is_none();
+        let old_gone = !K::ALL.iter().any(|k| matches!(k, K::Fancy | K::Stepped | K::Wave | K::Petal));
+        check(&format!("esquinas de rectángulo: los {} tipos, también los decorativos; Concha cuenta sus repeticiones ({counts}); sin Elegante, Escalonada, Ondulada ni Pétalo ({old_gone}){}", K::ALL.len(), if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), ok && counts && old_gone, r);
+    }
+    // Fills: every pattern, texture, dot shape and procedural kind (the new ones too) draws
+    // something of its own: a tile with both colours, values that vary.
+    {
+        use crate::model::*;
+        let mut bad = vec![];
+        for k in PatternKind::ALL {
+            let mut pf = PatternFill::new(k, Rgba::BLACK, Rgba::WHITE);
+            pf.scale = 24.0;
+            let tile = crate::paints::pattern_tile(&pf, 2.0);
+            let dark = tile.pixels().iter().filter(|p| p.alpha() > 0 && p.red() < 128).count();
+            let light = tile.pixels().iter().filter(|p| p.alpha() > 0 && p.red() >= 128).count();
+            if dark == 0 || light == 0 {
+                bad.push(format!("{k:?}"));
+            }
+        }
+        let spread = |vals: &[f32]| {
+            let (lo, hi) = vals.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+            vals.iter().all(|v| v.is_finite()) && hi - lo > 0.02
+        };
+        for k in TextureKind::ALL {
+            let t = TextureFill::new(k, Rgba::BLACK, Rgba::WHITE);
+            let vals: Vec<f32> = (0..256).map(|i| crate::paints::texture_value(&t, (i % 16) as f64 * 9.7, (i / 16) as f64 * 8.3)).collect();
+            if !spread(&vals) {
+                bad.push(format!("{k:?}"));
+            }
+        }
+        for k in ProcKind::ALL {
+            let pf = ProcFill { kind: k, ..Default::default() };
+            let vals: Vec<f32> = (0..256).map(|i| crate::paints::proc_value(&pf, (i % 16) as f64 * 11.3, (i / 16) as f64 * 9.1)).collect();
+            if !spread(&vals) {
+                bad.push(format!("{k:?}"));
+            }
+        }
+        for k in DotShape::ALL {
+            let paint = Paint::Dots(DotsFill { shape: k, size: 9.0, spacing: 14.0, fg: Rgba::BLACK, bg: Rgba::WHITE, ..Default::default() });
+            let mut pm = tiny_skia::Pixmap::new(80, 80).unwrap();
+            let rect = kurbo::Rect::new(0.0, 0.0, 80.0, 80.0);
+            let local = kurbo::Shape::to_path(&rect, 0.1);
+            if let Some(sp) = crate::render::to_skia_path(&local) {
+                crate::paints::fill_path_rule(&mut pm, &sp, &local, &paint, rect, kurbo::Affine::IDENTITY, None, tiny_skia::FillRule::Winding);
+            }
+            let dark = pm.pixels().iter().filter(|p| p.alpha() > 0 && p.red() < 128).count();
+            if dark == 0 || dark > 80 * 80 - 10 {
+                bad.push(format!("{k:?}"));
+            }
+        }
+        check(&format!("rellenos: {} patrones, {} texturas, {} formas de puntos y {} procedimentales{}", PatternKind::ALL.len(), TextureKind::ALL.len(), DotShape::ALL.len(), ProcKind::ALL.len(), if bad.is_empty() { String::new() } else { format!(" (fallan {})", bad.join(", ")) }), bad.is_empty(), r);
+    }
+    // Tables: a cell's own lines, padding, alignment and type; a dashed outline only; the plan
+    // draws the same lines on the Lienzo and in PDF.
+    {
+        use crate::model::*;
+        let fonts = crate::text::FontDb::quick();
+        let mut t = TableData::new(300.0, 120.0, 4, 3);
+        t.set_cell(1, 1, "Hola");
+        let thick = CellLine { width: 2.0, color: Rgba::hex(0xFF0000), style: LineKind::Double };
+        t.set_borders(1, 1, 2, 2, true, false, false, false, thick);
+        let l = t.look_mut(1, 1);
+        l.valign = Some(VAlign::Bottom);
+        l.halign = Some(Align::Right);
+        l.pad = Some([2.0, 2.0, 6.0, 3.0]);
+        l.font = Some(CellFont { size: Some(14.0), ..Default::default() });
+        let plan = crate::tables::plan(&t, &fonts);
+        let cell = t.span_rect(1, 1);
+        let text = plan.texts.iter().find(|c| (c.clip.x0 - cell.x0).abs() < 1e-6 && (c.clip.y0 - cell.y0).abs() < 1e-6);
+        let bottom_right = text.is_some_and(|c| (c.size - 14.0).abs() < 1e-9 && c.runs.first().is_some_and(|(_, x, y)| *x > cell.center().x && *y > cell.center().y));
+        let doubles = plan.lines.iter().filter(|l| (l.color.r - 1.0).abs() < 1e-6 && l.color.g < 0.01).count() >= 8;
+        let mut u = TableData::new(200.0, 80.0, 3, 3);
+        u.set_borders(0, 0, 2, 2, true, false, false, false, CellLine { width: 1.0, color: Rgba::BLACK, style: LineKind::Dashed });
+        let pu = crate::tables::plan(&u, &fonts);
+        let outline_only = pu.lines.len() == 4 && pu.lines.iter().all(|l| !l.dashes.is_empty());
+        check(&format!("tablas: líneas, márgenes, alineación y tipografía propias de cada celda (texto {bottom_right}, dobles {doubles}, solo borde exterior {outline_only})"), bottom_right && doubles && outline_only, r);
+    }
+    // Indexes and line numbers: an alphabetical index from the marks in the text (sorted, the
+    // same entry once with its Lienzos, a letter over each group); numbers beside the lines.
+    {
+        use crate::model::*;
+        let fonts = crate::text::FontDb::quick();
+        let mut doc = crate::sample::sample_document();
+        // A story in a text frame (artistic text has no line numbers).
+        let framed = |d: &Document, s: &Story| s.frames.first().and_then(|f| d.get(*f)).is_some_and(|n| matches!(&n.kind, Kind::Text(t) if t.kind == TextKind::Frame)) && s.frames.first().and_then(|f| d.find(*f)).is_some_and(|p| !p.master) && s.paras.iter().any(|p| p.len() > 0);
+        let sid = doc.stories.iter().find(|s| framed(&doc, s)).map(|s| s.id).unwrap_or(0);
+        let marks = [("Zanahoria", ""), ("árbol", ""), ("Árbol", ""), ("manzana", "Frutas")];
+        if let Some(s) = doc.stories.iter_mut().find(|s| s.id == sid) {
+            if let Some(p) = s.paras.first_mut() {
+                for (i, _) in marks.iter().enumerate() {
+                    let fmt = p.typing_fmt(0);
+                    p.insert(0, &index_char(i as u32 + 1).to_string(), fmt);
+                }
+            }
+        }
+        for (i, (e, k)) in marks.iter().enumerate() {
+            doc.index_marks.push(IndexMark { id: i as u32 + 1, entry: e.to_string(), key1: k.to_string(), kind: IndexKind::Alphabetical, ..Default::default() });
+        }
+        doc.line_numbers.on = true;
+        doc.line_numbers.every = 1;
+        let mut layouts = std::collections::HashMap::new();
+        for s in &doc.stories {
+            layouts.insert(s.id, crate::text::layout_story(&doc, &fonts, s));
+        }
+        let spec = TocSpec { kind: IndexKind::Alphabetical, letters: true, combine: true, numbers: true, ..Default::default() };
+        let lines = crate::textstyles::index_lines(&doc, &layouts, &spec);
+        let texts: Vec<String> = lines.iter().map(|l| if l.letter { format!("[{}]", l.text) } else { l.text.clone() }).collect();
+        let sorted = texts.first().map(|t| t.as_str()) == Some("[A]") && texts.iter().filter(|t| t.to_lowercase() == "árbol").count() == 1 && texts.contains(&"Frutas".to_string()) && texts.last().map(|t| t.as_str()) == Some("Zanahoria");
+        let plain = crate::text::layout_story(&crate::sample::sample_document(), &fonts, doc.story(sid).unwrap()).frames.iter().map(|f| f.glyphs.len()).sum::<usize>();
+        let numbered = layouts.get(&sid).map(|l| l.frames.iter().map(|f| f.glyphs.len()).sum::<usize>()).unwrap_or(0);
+        check(&format!("índice alfabético con entradas marcadas ({}) y numeración de renglones ({plain} → {numbered} letras)", texts.join(" · ")), sorted && numbered > plain, r);
     }
     // Line patterns: each draws an outline along the line; dashes spread with their spacing.
     {
@@ -2094,7 +2224,7 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
         tabbed.list_style.numbers = NumStyle::UpperRoman;
         let wide = CharFmt { hscale: 200.0, ..cf.clone() };
         let (sid, fid) = (70_000, 70_001);
-        doc.stories.push(Story { id: sid, paras: vec![Para::new(text, "[Párrafo básico]", cf.clone(), pf), Para::new("Capítulo\t12", "[Párrafo básico]", cf.clone(), tabbed), Para::new("ab", "[Párrafo básico]", wide, ParaFmt::default())], frames: vec![fid] });
+        doc.stories.push(Story::new(sid, vec![Para::new(text, "[Párrafo básico]", cf.clone(), pf), Para::new("Capítulo\t12", "[Párrafo básico]", cf.clone(), tabbed), Para::new("ab", "[Párrafo básico]", wide, ParaFmt::default())], vec![fid]));
         let t = TextData { kind: TextKind::Frame, w: 160.0, h: 400.0, xf: Xf::translate(0.0, 0.0), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
         doc.pages[0].layers[0].children.push(Node::new(fid, "Prueba", Kind::Text(t)));
         let l = doc.story(sid).map(|s| crate::text::layout_story(&doc, fonts, s)).unwrap_or_default();
@@ -2118,6 +2248,49 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
         let roman = crate::compose::list_number(4, NumStyle::UpperRoman) == "IV" && crate::compose::list_number(28, NumStyle::LowerAlpha) == "ab";
         check(&format!("composición: sílabas en español, párrafo justificado parejo, tabulación a la derecha, escala horizontal, listas romanas ({} líneas; parejo {even}, sílabas {hyphenated}, tab {tab_ok}, ancho {wide_ok}, romanas {roman}; fines {:?})", lines.len(), lines.iter().map(|x| (x.end, x.carets.last().copied().unwrap_or(0.0).round())).collect::<Vec<_>>()), even && hyphenated && tab_ok && wide_ok && roman, r);
     }
+    // Text as InDesign and Affinity lay it out: a footnote at the foot of its column, a table of
+    // contents from a heading style with its Lienzo number, a hyperlink live in the PDF, and an
+    // RTF document read with its styles (a heading style, bold text, a footnote).
+    {
+        let mut doc = crate::sample::sample_document();
+        let cf = CharFmt { family: "Georgia".into(), style: "Regular".into(), size: 10.0, ..Default::default() };
+        doc.para_styles.push(ParaStyle { name: "Título 1".into(), based_on: None, next: None, char: CharFmt { size: 16.0, ..cf.clone() }, para: ParaFmt::default() });
+        let (sid, fid) = (72_000u64, 72_001u64);
+        let head = Para::new("Introducción", "Título 1", CharFmt { size: 16.0, ..cf.clone() }, ParaFmt::default());
+        let mut body = Para::new("Texto con una nota y un enlace", "[Párrafo básico]", cf.clone(), ParaFmt::default());
+        body.insert(5, &note_char(1).to_string(), cf.clone());
+        body.format_range(25, 31, &|f| f.link = Some("https://example.com".into()));
+        let mut s = Story::new(sid, vec![head, body], vec![fid]);
+        s.notes.push(Note { id: 1, end: false, paras: vec![Para::new("Nota.", "[Párrafo básico]", CharFmt { size: 8.0, ..cf.clone() }, ParaFmt::default())] });
+        doc.stories.push(s);
+        let t = TextData { kind: TextKind::Frame, w: 200.0, h: 300.0, xf: Xf::translate(40.0, 40.0), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
+        doc.pages[0].layers[0].children.push(Node::new(fid, "Notas", Kind::Text(t)));
+        let mut tab2 = DocTab::new(doc, None);
+        tab2.relayout(&fonts);
+        let fl = tab2.layouts.get(&sid).and_then(|l| l.frame(fid));
+        let note_ok = fl.is_some_and(|f| f.glyphs.iter().any(|g| g.y > 270.0));
+        let spec = TocSpec { title: "Contenido".into(), styles: vec![("Título 1".into(), 1)], numbers: true, leader: ". ".into(), story: 0, ..Default::default() };
+        let toc = crate::textstyles::toc_entries(&tab2.doc, &tab2.layouts, &spec);
+        let toc_ok = toc.len() == 1 && toc[0].4 == "Introducción" && toc[0].5 == tab2.doc.page_number(0);
+        let pdf = crate::pdfwrite::vector_pdf(&tab2, &fonts, &[0], None, None);
+        let link_ok = String::from_utf8_lossy(&pdf).contains("/Subtype /Link");
+        let rtf = br"{\rtf1\ansi\deff0{\fonttbl{\f0 Georgia;}}{\stylesheet{\s0 Normal;}{\s1\b\fs36 heading 1;}}\pard\plain\s1\b\fs36 T\'edtulo\par\pard\plain\s0 Uno {\b dos}{\super\chftn{\footnote\pard\plain\s0 Nota del RTF.}} tres\par}";
+        let import = match crate::docimport::read_bytes(rtf, "rtf") {
+            Ok(d) => {
+                let body = ("[Párrafo básico]".to_string(), cf.clone(), ParaFmt::default());
+                let o = crate::textimport::MapOpts { keep_styles: true, conflict: crate::textimport::Conflict::Rename, quotes: false, join_lines: false, pictures: true, notes: true, body };
+                let m = crate::textimport::map_doc(&d, &o, &fonts, &tab2.doc.para_styles, &tab2.doc.char_styles);
+                let h = m.para_styles.iter().find(|s| s.name.starts_with("Título 1"));
+                let heading = h.is_some_and(|h| h.char.size == 18.0 && h.char.style.to_lowercase().contains("bold"));
+                let text = m.paras.get(1).map(|p| p.text.chars().filter(|c| note_of(*c).is_none()).collect::<String>()).unwrap_or_default();
+                let bold = m.paras.get(1).is_some_and(|p| p.fmt_at(4).style.to_lowercase().contains("bold") && !p.fmt_at(0).style.to_lowercase().contains("bold"));
+                (heading, text == "Uno dos tres", bold, m.notes.len() == 1 && m.notes[0].paras.first().is_some_and(|p| p.text.contains("Nota del RTF")))
+            }
+            Err(_) => (false, false, false, false),
+        };
+        let import_ok = import.0 && import.1 && import.2 && import.3;
+        check(&format!("texto: nota al pie al pie de la columna {note_ok}, tabla de contenido {toc_ok}, hipervínculo en el PDF {link_ok}, RTF importado con sus estilos y su nota {import:?}"), note_ok && toc_ok && link_ok && import_ok, r);
+    }
     // Keys off Apple systems: Control for Command, Alt for Option, the Mac's Control on Alt.
     {
         let k = |s: &str| crate::keys::label_for(s, false);
@@ -2135,7 +2308,7 @@ fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
         for (sid, fid, flip) in [(71_000u64, 71_001u64, false), (71_002, 71_003, true)] {
             let tp = TextPath { path: VPath::from_bez(&circle), flip, ..Default::default() };
             let t = TextData { kind: TextKind::Artistic, w: 200.0, h: 200.0, xf: Xf::default(), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts { path: Some(tp), ..Default::default() } };
-            doc.stories.push(Story { id: sid, paras: vec![Para::new("Texto sobre un círculo", "[Párrafo básico]", cf.clone(), ParaFmt::default())], frames: vec![fid] });
+            doc.stories.push(Story::new(sid, vec![Para::new("Texto sobre un círculo", "[Párrafo básico]", cf.clone(), ParaFmt::default())], vec![fid]));
             doc.pages[0].layers[0].children.push(Node::new(fid, "T", Kind::Text(t)));
         }
         let layout = |sid: u64| doc.story(sid).map(|s| crate::text::layout_story(&doc, fonts, s)).unwrap_or_default();

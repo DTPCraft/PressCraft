@@ -458,7 +458,7 @@ pub fn text_node(doc: &mut Document, t: &SvgText) -> Node {
     let width = t.width.unwrap_or_else(|| t.runs.iter().map(|r| r.text.chars().count() as f64 * r.size * 0.55).sum());
     let sid = doc.new_id();
     let id = doc.new_id();
-    doc.stories.push(Story { id: sid, paras: vec![para], frames: vec![id] });
+    doc.stories.push(Story::new(sid, vec![para], vec![id]));
     let xf = t.xf * Affine::translate((-width * t.anchor, -size * 0.9));
     let td = TextData { kind: TextKind::Artistic, w: width.max(size), h: size * 1.2, xf: Xf::from(xf), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
     let short: String = text.chars().take(32).collect();

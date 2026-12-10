@@ -111,6 +111,46 @@ impl App {
             Dialog::NewDocument(_) => {}
             Dialog::Arrowhead(ed) => close = self.dialog_arrowhead(ui, ed, escape),
             Dialog::CreateTable(d) => close = self.table_dialog(ui, d, escape),
+            Dialog::Review(r) => close = self.review_dialog(ui, r, escape),
+            Dialog::SavePdf { kind } => {
+                close = escape;
+                ui.set_width(380.0);
+                ui.label(egui::RichText::new("Tipo de PDF").size(11.0).color(pal.muted));
+                ui.add_space(2.0);
+                for k in crate::model::PdfKind::ALL {
+                    let on = *kind == k;
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(380.0, 30.0), egui::Sense::click());
+                    ui.painter().rect_filled(r, 7.0, if on { pal.sel } else if resp.hovered() { pal.hover } else { pal.field });
+                    if on {
+                        ui.painter().rect_stroke(r, 7.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                    }
+                    let c = r.left_center() + egui::vec2(16.0, 0.0);
+                    ui.painter().circle_stroke(c, 6.0, egui::Stroke::new(1.2, if on { pal.accent } else { pal.muted }));
+                    if on {
+                        ui.painter().circle_filled(c, 3.2, pal.accent);
+                    }
+                    ui.painter().text(r.left_center() + egui::vec2(30.0, 0.0), egui::Align2::LEFT_CENTER, k.name(), egui::FontId::proportional(13.0), pal.ink);
+                    if resp.on_hover_text(k.tip()).clicked() {
+                        *kind = k;
+                    }
+                    ui.add_space(3.0);
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if crate::dialogs_ui::secondary(ui, "Cancelar") {
+                        close = true;
+                    }
+                    if crate::dialogs_ui::primary(ui, &pal, "Guardar…") {
+                        let k = *kind;
+                        if let Some(t) = self.tab_mut() {
+                            t.doc.pdf_kind = k;
+                        }
+                        self.save_to_new_path(now);
+                        close = true;
+                    }
+                });
+            }
+            Dialog::Text(t) => close = self.text_dialog(ui, t, escape),
             Dialog::Export(st) => {
                 close = escape;
                 crate::theme::segmented(ui, &pal, &mut st.kind, &[(ExportKind::Pdf, "PDF"), (ExportKind::Png, "PNG"), (ExportKind::Jpeg, "JPEG"), (ExportKind::Svg, "SVG")], 320.0);

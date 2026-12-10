@@ -196,6 +196,25 @@ pub fn open_any(path: &Path) -> Result<Document, String> {
 pub fn open_any_with(path: &Path, fonts: Option<&crate::text::FontDb>) -> Result<Document, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Documento".into());
+    // Fonts (Font mode): every format fontfile.rs reads, and a UFO folder; an SVG holding a font
+    // (its <font> and glyphs) opens as one too.
+    let font_ext = matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2" | "eot" | "pfa" | "pfb" | "t1" | "ufoz" | "ufo");
+    if ext == "ufo" && path.is_dir() {
+        let fd = crate::fontfile::read_ufo_dir(path)?;
+        return crate::fontmode::font_document(fd, &stem);
+    }
+    if font_ext || ext == "svg" {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        if font_ext || is_svg_font(&bytes) {
+            return crate::fontmode::import_font_as(&bytes, &ext, &stem);
+        }
+    }
+    // Other vector programs' drawings (EMF, WMF, DXF, EPS, ODG, SVGZ), as SVG.
+    if crate::vectorimport::formats().iter().any(|(e, _)| *e == ext) || matches!(ext.as_str(), "emz" | "wmz") {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let svg = crate::vectorimport::to_svg(&bytes, &ext)?;
+        return svg_document(svg.as_bytes(), &stem, fonts);
+    }
     match ext.as_str() {
         "pdf" => load_pdf_document(path),
         "presscraft" => load_document(path),
@@ -205,9 +224,28 @@ pub fn open_any_with(path: &Path, fonts: Option<&crate::text::FontDb>) -> Result
             crate::foreign::open_foreign(path, &bytes, &stem)
         }
         "svg" => {
-            let mut s = read_svg(path)?;
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            svg_document(&data, &stem, fonts)
+        }
+        _ => Ok(doc_from_pixmap(load_image(path)?, &stem)),
+    }
+}
+
+/// An SVG file that holds a font (an SVG font: <font> with its glyphs) rather than a drawing.
+fn is_svg_font(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(256 * 1024)];
+    let has = |w: &[u8]| head.windows(w.len()).any(|x| x == w);
+    has(b"<font") && (has(b"<glyph") || has(b"<missing-glyph"))
+}
+
+/// A document from an SVG drawing (its bytes): its shapes, its texts as editable text and its
+/// layers (Inkscape's, Illustrator's) as layers.
+pub fn svg_document(data: &[u8], stem: &str, fonts: Option<&crate::text::FontDb>) -> Result<Document, String> {
+    {
+        {
+            let mut s = read_svg_data(data)?;
             let mut doc = crate::sample::new_document(&crate::sample::NewDoc {
-                title: stem,
+                title: stem.to_string(),
                 kind: DocKind::Vector,
                 w: s.w.max(1.0),
                 h: s.h.max(1.0),
@@ -258,7 +296,6 @@ pub fn open_any_with(path: &Path, fonts: Option<&crate::text::FontDb>) -> Result
             doc.next_id = next;
             Ok(doc)
         }
-        _ => Ok(doc_from_pixmap(load_image(path)?, &stem)),
     }
 }
 
@@ -445,8 +482,13 @@ pub struct SvgImport {
 
 pub fn read_svg(path: &Path) -> Result<SvgImport, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    read_svg_data(&data)
+}
+
+/// An SVG drawing read from its bytes.
+pub fn read_svg_data(data: &[u8]) -> Result<SvgImport, String> {
     let opt = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(&data, &opt).map_err(|e| e.to_string())?;
+    let tree = resvg::usvg::Tree::from_data(data, &opt).map_err(|e| e.to_string())?;
     let mut out = vec![];
     let mut next = 1_000_000u64;
     // A drawing fitted to its page by its viewBox comes in one group of no name: its contents
@@ -458,7 +500,7 @@ pub fn read_svg(path: &Path) -> Result<SvgImport, String> {
         _ => walk_svg(root, &mut out, &mut next),
     }
     let s = tree.size();
-    Ok(SvgImport { nodes: out, w: s.width() as f64, h: s.height() as f64, texts: crate::svgtext::svg_texts(&data), layers: crate::svgtext::svg_layers(&data) })
+    Ok(SvgImport { nodes: out, w: s.width() as f64, h: s.height() as f64, texts: crate::svgtext::svg_texts(data), layers: crate::svgtext::svg_layers(data) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -475,11 +517,14 @@ pub fn ask_open() -> FileAnswer {
     {
         let d = rfd::AsyncFileDialog::new()
             .set_title("Abrir")
-            .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
+            .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md", "svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfa", "pfb", "ufoz"])
             .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
+            .add_filter("Textos (Word, LibreOffice, RTF, TXT)", &["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"])
             .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
             .add_filter("SVG", &["svg"])
-            .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"]);
+            .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"])
+            .add_filter("Otros programas de dibujo (EMF, WMF, DXF, EPS, ODG, SVGZ)", &["svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg"])
+            .add_filter("Fuentes (TTF, OTF, WOFF, WOFF2, EOT, SVG, Type 1, UFO)", &["ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "svg", "pfa", "pfb", "ufoz"]);
         Box::pin(async move { d.pick_files().await.map(|v| v.into_iter().map(|h| h.path().to_path_buf()).collect()) })
     }
     #[cfg(not(target_os = "macos"))]
@@ -506,11 +551,28 @@ pub fn ask_data() -> FileAnswer {
     }
 }
 
-/// «Colocar»: a picture or an SVG (a sheet on macOS, as «Abrir»).
+/// «Importar estilos de texto»: a word processor's file or a PressCraft document.
+pub fn ask_text_styles() -> FileAnswer {
+    #[cfg(target_os = "macos")]
+    {
+        let d = rfd::AsyncFileDialog::new().set_title("Importar estilos de texto").add_filter("Textos y documentos de PressCraft", &["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "pdf", "presscraft"]);
+        Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let r = rfd::FileDialog::new().set_title("Importar estilos de texto").add_filter("Textos y documentos de PressCraft", &["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "pdf", "presscraft"]).pick_file().map(|p| vec![p]);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let r: Option<Vec<PathBuf>> = None;
+        Box::pin(std::future::ready(r))
+    }
+}
+
+/// «Colocar»: a picture, an SVG or a text (a sheet on macOS, as «Abrir»).
 pub fn ask_place() -> FileAnswer {
     #[cfg(target_os = "macos")]
     {
-        let d = rfd::AsyncFileDialog::new().set_title("Colocar").add_filter("Imágenes y SVG", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"]);
+        let d = rfd::AsyncFileDialog::new().set_title("Colocar").add_filter("Imágenes, SVG y textos", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"]);
         Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]) })
     }
     #[cfg(not(target_os = "macos"))]
@@ -525,17 +587,26 @@ pub fn ask_place() -> FileAnswer {
 pub fn pick_open() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .set_title("Abrir")
-        .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"])
+        .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md", "svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfa", "pfb", "ufoz"])
         .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
+        .add_filter("Textos (Word, LibreOffice, RTF, TXT)", &["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"])
         .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
         .add_filter("SVG", &["svg"])
         .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"])
+            .add_filter("Otros programas de dibujo (EMF, WMF, DXF, EPS, ODG, SVGZ)", &["svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg"])
+            .add_filter("Fuentes (TTF, OTF, WOFF, WOFF2, EOT, SVG, Type 1, UFO)", &["ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "svg", "pfa", "pfb", "ufoz"])
         .pick_files()
+}
+
+/// Font files to open in the Font mode (every format it reads).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_fonts() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new().set_title("Abrir una fuente").add_filter("Fuentes (TTF, OTF, WOFF, WOFF2, EOT, SVG, Type 1, UFO)", &["ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "svg", "pfa", "pfb", "ufoz"]).pick_files()
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn pick_place() -> Option<PathBuf> {
-    rfd::FileDialog::new().set_title("Colocar").add_filter("Imágenes y SVG", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp"]).pick_file()
+    rfd::FileDialog::new().set_title("Colocar").add_filter("Imágenes, SVG y textos", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"]).pick_file()
 }
 
 /// Where to save a document (PressCraft's PDF).
@@ -614,6 +685,9 @@ mod mobile {
         files.pop().map(|p| vec![p])
     }
     pub fn pick_place() -> Option<PathBuf> {
+        None
+    }
+    pub fn pick_fonts() -> Option<Vec<PathBuf>> {
         None
     }
     pub fn pick_save_document(name: &str) -> Option<PathBuf> {

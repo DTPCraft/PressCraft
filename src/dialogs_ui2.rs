@@ -217,17 +217,21 @@ impl App {
                     }
                 });
             }
-            Dialog::FindReplace { find, replace, case, found } => {
+            Dialog::FindReplace { find, replace, case, grep, found } => {
                 close = escape;
+                let bad = *grep && !find.is_empty() && crate::compose::grep_regex(find).is_none();
                 egui::Grid::new("findrep").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Buscar");
-                    ui.add(egui::TextEdit::singleline(find).desired_width(300.0));
+                    ui.add(egui::TextEdit::singleline(find).desired_width(300.0).text_color_opt(bad.then_some(pal.warn))).tip(if *grep { "Un patrón: \\d+ cifras, \\s espacios, [A-Z]+ mayúsculas, (…) grupos" } else { "El texto tal cual" });
                     ui.end_row();
                     ui.label("Cambiar por");
-                    ui.add(egui::TextEdit::singleline(replace).desired_width(300.0));
+                    ui.add(egui::TextEdit::singleline(replace).desired_width(300.0)).tip(if *grep { "$1, $2… lo que halló cada grupo" } else { "El texto nuevo" });
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(case, "Distinguir mayúsculas y minúsculas");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(case, "Distinguir mayúsculas y minúsculas");
+                        ui.checkbox(grep, "GREP").tip("Buscar con patrones, como InDesign");
+                    });
                     ui.end_row();
                 });
                 ui.add_space(12.0);
@@ -235,14 +239,14 @@ impl App {
                     if secondary(ui, "Cerrar") {
                         close = true;
                     }
-                    if secondary(ui, "Buscar siguiente") && !find.is_empty() {
-                        *found = self.find_next(find, *case, *found);
+                    if secondary(ui, "Buscar siguiente") && !find.is_empty() && !bad {
+                        *found = if *grep { self.find_next_grep(find, *case, *found) } else { self.find_next(find, *case, *found) };
                         if found.is_none() {
                             self.notify("No se encontró el texto.", now);
                         }
                     }
-                    if primary(ui, &pal, "Cambiar todo") && !find.is_empty() {
-                        let n = self.replace_all(find, replace, *case);
+                    if primary(ui, &pal, "Cambiar todo") && !find.is_empty() && !bad {
+                        let n = if *grep { self.replace_all_grep(find, replace, *case) } else { self.replace_all(find, replace, *case) };
                         self.notify(format!("{n} cambio{}.", if n == 1 { "" } else { "s" }), now);
                     }
                 });
@@ -558,6 +562,77 @@ impl App {
             t.page = p;
         }
         Some((sid, pi, ci))
+    }
+
+    /// The pattern as asked: without telling capitals apart unless `case`.
+    fn grep_for(find: &str, case: bool) -> Option<regex::Regex> {
+        crate::compose::grep_regex(&if case { find.to_string() } else { format!("(?i){find}") })
+    }
+
+    fn find_next_grep(&mut self, find: &str, case: bool, from: Option<(u64, usize, usize)>) -> Option<(u64, usize, usize)> {
+        let re = App::grep_for(find, case)?;
+        let tab = self.tab()?;
+        let mut seen_from = from.is_none();
+        let mut hit = None;
+        'outer: for s in &tab.doc.stories {
+            for (pi, p) in s.paras.iter().enumerate() {
+                for m in re.find_iter(&p.text) {
+                    if m.as_str().is_empty() {
+                        continue;
+                    }
+                    let ci = p.text[..m.start()].chars().count();
+                    let here = (s.id, pi, ci);
+                    if seen_from {
+                        hit = Some((here, m.as_str().chars().count()));
+                        break 'outer;
+                    }
+                    if Some(here) == from {
+                        seen_from = true;
+                    }
+                }
+            }
+        }
+        let ((sid, pi, ci), len) = hit?;
+        let frame = self.tab()?.doc.story(sid)?.frames.first().copied()?;
+        let t = self.tab_mut()?;
+        t.text = Some(crate::app::TextEdit { node: frame, story: sid, caret: (pi, ci + len), anchor: (pi, ci) });
+        t.sel = vec![frame];
+        if let Some(p) = t.page_of(frame) {
+            t.page = p;
+        }
+        Some((sid, pi, ci))
+    }
+
+    /// Every match of the pattern changed ($1… are its groups), each keeping its text's format.
+    fn replace_all_grep(&mut self, find: &str, replace: &str, case: bool) -> usize {
+        let Some(re) = App::grep_for(find, case) else { return 0 };
+        let replace = replace.to_string();
+        let mut total = 0usize;
+        self.edit("Cambiar todo (GREP)", |t| {
+            for s in &mut t.doc.stories {
+                for p in &mut s.paras {
+                    let text = p.text.clone();
+                    let mut edits: Vec<(usize, usize, String)> = vec![];
+                    for caps in re.captures_iter(&text) {
+                        let Some(m) = caps.get(0) else { continue };
+                        if m.as_str().is_empty() {
+                            continue;
+                        }
+                        let mut out = String::new();
+                        caps.expand(&replace, &mut out);
+                        let ci = text[..m.start()].chars().count();
+                        edits.push((ci, m.as_str().chars().count(), out));
+                    }
+                    for (ci, n, out) in edits.into_iter().rev() {
+                        let f = p.fmt_at(ci).clone();
+                        p.delete(ci, ci + n);
+                        p.insert(ci, &out, f);
+                        total += 1;
+                    }
+                }
+            }
+        });
+        total
     }
 
     fn replace_all(&mut self, find: &str, replace: &str, case: bool) -> usize {

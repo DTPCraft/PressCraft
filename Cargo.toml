@@ -49,6 +49,10 @@ hypher = { version = "0.1", default-features = false, features = ["alloc", "engl
 # Boolean operations on shapes (add, subtract, intersect, exclude).
 i_overlay = "9.2"
 fastrand = "2"
+# Patterns for GREP styles and searches (InDesign's GREP), pure Rust.
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
+# WOFF 2.0 fonts (Font mode): their tables are Brotli-compressed.
+brotli = { version = "9", default-features = false, features = ["std"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # Desktop: system file dialogs, the clipboard, system fonts and the window library's defaults.

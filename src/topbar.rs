@@ -563,7 +563,8 @@ impl App {
         for (i, m) in modes.iter().enumerate() {
             let r = Rect::from_min_size(egui::pos2(track.left() + 2.0 + seg * i as f32, track.top() + 2.0), Vec2::new(seg, CH - 4.0));
             let key = Persona::ALL.iter().position(|p| p == m).unwrap_or(0) + 1;
-            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).tip(crate::keys::os(&format!("{} (⌃{key})\n{}", m.name(), m.description())));
+            let label = if key <= 9 { format!("{} (⌃{key})", m.name()) } else { m.name().to_string() };
+            let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click()).tip(crate::keys::os(&format!("{label}\n{}", m.description())));
             let on = self.persona == *m;
             if on {
                 capsule_knob(ui.painter(), r, &pal, true);

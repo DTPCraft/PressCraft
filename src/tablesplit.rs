@@ -148,3 +148,42 @@ pub fn sync_parts(doc: &mut Document, pieces: &[(u64, u64, Point, usize, usize)]
         }
     }
 }
+
+/// Tables anchored in text never reach past their column: one wider than its frames' column
+/// (less its paragraph's indents) is narrowed to it, its columns keeping their proportions.
+/// True when one changed.
+pub fn fit_text_tables(doc: &mut Document) -> bool {
+    let mut fits: Vec<(u64, f64)> = vec![];
+    for s in &doc.stories {
+        // The narrowest column of the story's frames.
+        let mut col_w = f64::MAX;
+        for f in &s.frames {
+            if let Some(Node { kind: Kind::Text(td), .. }) = doc.get(*f) {
+                if td.kind == TextKind::Artistic {
+                    continue;
+                }
+                for c in crate::compose::frame_columns(td) {
+                    col_w = col_w.min(c.1 - c.0);
+                }
+            }
+        }
+        if col_w == f64::MAX {
+            continue;
+        }
+        for p in &s.paras {
+            let Some(aid) = p.anchor else { continue };
+            let avail = (col_w - p.fmt.left_indent.max(0.0) - p.fmt.right_indent.max(0.0)).max(24.0);
+            if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Table(t), .. }), .. }) = doc.get(aid) {
+                if t.part.is_none() && t.w > avail + 0.01 {
+                    fits.push((aid, avail));
+                }
+            }
+        }
+    }
+    for (id, w) in &fits {
+        if let Some(Node { kind: Kind::Shape(ShapeData { geom: Geom::Table(t), .. }), .. }) = doc.get_mut(*id) {
+            t.w = *w;
+        }
+    }
+    !fits.is_empty()
+}

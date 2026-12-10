@@ -666,6 +666,8 @@ impl App {
 
     fn overlays(&mut self, ui: &egui::Ui, painter: &egui::Painter, view: Rect) {
         self.overlays_extra(painter, view);
+        // Revisión automática: the words not in the dictionary, underlined (only here).
+        self.paint_spelling(painter, view);
         if self.settings.hidden_chars {
             self.hidden_chars(painter, view);
         }
@@ -684,6 +686,24 @@ impl App {
             let pr = page_rect_to_screen(tab, view, i, p.rect());
             if !pr.intersects(view) {
                 continue;
+            }
+            // The baseline grid (InDesign's, Affinity's): thin lines the text can sit on, shown
+            // while there's room between them on screen.
+            let bg = &tab.doc.baseline_grid;
+            if bg.show && bg.every >= 1.0 && !tab.masters_view {
+                let k = (a.as_coeffs()[3].abs() + a.as_coeffs()[2].abs()).max(1e-6);
+                if bg.every * k >= 4.0 {
+                    let top = if bg.from_margin { p.margins[0] } else { 0.0 };
+                    let c = bg.color;
+                    let col = Color32::from_rgba_unmultiplied((c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8, 150);
+                    let mut y = top + bg.start;
+                    let mut n = 0;
+                    while y <= p.h && n < 4000 {
+                        painter.line_segment([pt(a * Point::new(0.0, y)), pt(a * Point::new(p.w, y))], Stroke::new(0.7, col));
+                        y += bg.every;
+                        n += 1;
+                    }
+                }
             }
             if self.settings.guides {
                 if tab.doc.kind == DocKind::Layout {
@@ -1073,6 +1093,22 @@ impl App {
             }
             Drag::ZoomRect { start, cur } => {
                 painter.rect_stroke(Rect::from_two_pos(*start, *cur), 0.0, Stroke::new(1.0, sel_c), egui::StrokeKind::Middle);
+            }
+            // A new table's area: its outline and Crear tabla's grid in it.
+            Drag::TableArea { page, start, cur } => {
+                let r = page_rect_to_screen(tab, view, *page, kurbo::Rect::from_points(*start, *cur));
+                painter.rect_filled(r, 0.0, sel_c.gamma_multiply(0.08));
+                let d = crate::tablemode::TableDraft::default();
+                let faint = Stroke::new(0.8, sel_c.gamma_multiply(0.45));
+                for k in 1..d.cols {
+                    let x = r.left() + r.width() * k as f32 / d.cols as f32;
+                    painter.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], faint);
+                }
+                for k in 1..d.rows {
+                    let y = r.top() + r.height() * k as f32 / d.rows as f32;
+                    painter.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], faint);
+                }
+                painter.rect_stroke(r, 0.0, Stroke::new(1.2, sel_c), egui::StrokeKind::Middle);
             }
             Drag::Free { page, pts, tool: t } => {
                 let a = xf_to_screen(tab, view, *page);

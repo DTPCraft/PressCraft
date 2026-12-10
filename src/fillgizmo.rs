@@ -1,6 +1,7 @@
 //! The pattern-like fills on the canvas (CorelDRAW's interactive pattern fill, Illustrator's
 //! pattern transform), in Pixelmator's look: when one object with a pattern, a texture, dots or a
-//! procedural fill is chosen with the selection tool, one tile of it shows on the object with
+//! procedural fill is chosen with the selection tool or the Relleno tool, one tile of it shows on
+//! the object with
 //! three handles: the round one in its corner moves the fill, the square one on the far corner
 //! makes it bigger or smaller, and the one at the end of its side turns it (textures don't turn).
 //! It edits the fill chosen in Estilo, as the gradient's handles do.
@@ -45,7 +46,7 @@ fn tile_of(p: &Paint) -> Option<([f64; 2], f64, Option<f64>, bool)> {
 impl App {
     /// The tile of the chosen object's pattern-like fill (with the selection tool, one object).
     fn fill_gizmo(&self) -> Option<Gizmo> {
-        if self.tool() != crate::tools::Tool::Move {
+        if !matches!(self.tool(), crate::tools::Tool::Move | crate::tools::Tool::Gradient) {
             return None;
         }
         let tab = self.tab()?;

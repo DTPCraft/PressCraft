@@ -1,0 +1,19 @@
+﻿Documento de prueba «rico»
+Capítulo primero: ¿qué contiene?
+Este párrafo tiene negrita, cursiva, subrayado, doble subrayado, tachado, la unidad m2, el agua H2O, color azul, resaltado amarillo, espaciado y énfasis fuerte.1 Más texto con una nota al finali.
+Capítulo 1	7
+Visite example.com para más información.
+    • Primer punto
+        ◦ Subpunto anidado
+    • Segundo punto
+    1. Uno
+    2. Dos
+    3. Tres
+Producto	Cantidad	Precio
+Celda combinada	3,50 €
+Peras	7	1,20 €
+«Una cita con sangría a ambos lados.»
+Sección segunda
+Párrafo centrado: ¡Hola, señor Muñoz! ¿Qué tal?
+
+Acentos: á é í ó ú ñ Á É Í Ó Ú Ñ ü ¿ ¡ «comillas» — fin.

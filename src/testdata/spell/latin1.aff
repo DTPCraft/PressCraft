@@ -1,0 +1,21 @@
+SET ISO8859-1
+FLAG num
+TRY aeosrnidlctumpbgvyqhfzjxkwñáéíóú
+AF 3
+AF 1,2
+AF 1
+AF 3
+
+SFX 1 Y 2
+SFX 1 0 s [aeiou]
+SFX 1 0 es [^aeiou]
+
+SFX 2 Y 1
+SFX 2 o ito o
+
+SFX 3 Y 1
+SFX 3 ón ones ón
+
+MAP 2
+MAP aá
+MAP nñ

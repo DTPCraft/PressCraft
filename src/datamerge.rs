@@ -152,17 +152,17 @@ impl App {
         };
         let Some(Kind::Text(td)) = tab.doc.get(frame).map(|n| n.kind.clone()) else { return false };
         let page = tab.doc.find(frame).map(|p| p.page).unwrap_or(tab.page);
+        let style = tab.doc.story(story).and_then(|s| s.paras.get(caret.map(|c| c.0).unwrap_or(0)).or(s.paras.first())).map(|p| (p.style.clone(), p.fmt.clone(), p.runs.first().map(|r| r.fmt.clone()).unwrap_or_default()));
+        // As wide as the column it's made in (less its paragraph's indents), never wider: the
+        // frame's columns are all as wide.
         let cols = crate::compose::frame_columns(&td);
-        let width = cols.first().map(|c| (c.1 - c.0).max(40.0)).unwrap_or(td.w.max(40.0));
-        // As wide as the column: its columns keep their proportions.
-        let k = width / tb.w.max(1.0);
-        for c in &mut tb.col_w {
-            *c *= k;
-        }
+        let col_w = cols.first().map(|c| c.1 - c.0).unwrap_or(td.w);
+        let indents = style.as_ref().map(|(_, pf, _)| pf.left_indent.max(0.0) + pf.right_indent.max(0.0)).unwrap_or(0.0);
+        let width = (col_w - indents).max(40.0);
+        // Its columns keep their proportions (col_w holds shares of the width).
         tb.w = width;
         // It goes on row by row in the next column or linked frame when it doesn't fit.
         tb.keep_whole = false;
-        let style = tab.doc.story(story).and_then(|s| s.paras.get(caret.map(|c| c.0).unwrap_or(0)).or(s.paras.first())).map(|p| (p.style.clone(), p.fmt.clone(), p.runs.first().map(|r| r.fmt.clone()).unwrap_or_default()));
         let editing = caret.is_some();
         let mut made = 0u64;
         let mut caret_after = None;

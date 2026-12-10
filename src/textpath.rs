@@ -132,7 +132,7 @@ impl App {
                 let sid = tab.doc.new_id();
                 let id = tab.doc.new_id();
                 let words = if placeholder { "Texto en trazado" } else { "" };
-                tab.doc.stories.push(Story { id: sid, paras: vec![Para::new(words, "[Párrafo básico]", fmt, ParaFmt::default())], frames: vec![id] });
+                tab.doc.stories.push(Story::new(sid, vec![Para::new(words, "[Párrafo básico]", fmt, ParaFmt::default())], vec![id]));
                 let t = TextData { kind: TextKind::Artistic, w: bb.width().max(4.0), h: bb.height().max(4.0), xf: Xf::translate(bb.x0, bb.y0), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts { path: Some(tp), ..Default::default() } };
                 Node::new(id, "Texto en trazado", Kind::Text(t))
             }

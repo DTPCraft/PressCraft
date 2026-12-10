@@ -262,6 +262,14 @@ struct Writer {
     swatches: Vec<[u32; 3]>,
     /// Resolution of the pictures made for what PDF can't draw.
     ppi: f64,
+    /// The version in the file's header.
+    version: &'static str,
+    /// For print (PDF/X): every page's bleed round its trim box.
+    bleed: Option<f64>,
+    /// Entries for the first page's dictionary (PDF/X keeps the editable document there).
+    first_page_extra: Option<String>,
+    /// Hyperlinks as link annotations (not in PDF/X).
+    links: bool,
 }
 
 fn color_key(c: Rgba) -> [u32; 3] {
@@ -278,6 +286,10 @@ impl Writer {
             swatches: doc.swatches.iter().filter(|s| s.cmyk || s.spot).map(|s| color_key(s.color)).collect(),
             // A Pixel document's pictures keep its own resolution.
             ppi: if doc.kind == DocKind::Pixel { doc.dpi.clamp(72.0, 600.0) } else { RASTER_PPI },
+            version: "1.7",
+            bleed: None,
+            first_page_extra: None,
+            links: true,
         }
     }
 
@@ -373,7 +385,8 @@ impl Writer {
 
     /// The whole file: its objects, their table and the trailer.
     fn finish(self, root: usize, info: usize) -> Vec<u8> {
-        let mut out: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut out: Vec<u8> = format!("%PDF-{}\n", self.version).into_bytes();
+        out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
         let mut offsets = Vec::with_capacity(self.objs.len());
         for (i, body) in self.objs.iter().enumerate() {
             offsets.push(out.len());
@@ -391,7 +404,9 @@ impl Writer {
         for o in &offsets {
             let _ = write!(out, "{o:010} 00000 n \n");
         }
-        let _ = write!(out, "trailer\n<< /Size {total} /Root {root} 0 R /Info {info} 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        // The file's identifier (PDF/X and PDF/A ask for it): a digest of what it holds.
+        let id = file_id(&out);
+        let _ = write!(out, "trailer\n<< /Size {total} /Root {root} 0 R /Info {info} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n{xref}\n%%EOF\n");
         out
     }
 }
@@ -626,7 +641,7 @@ fn numbered_story(s: &Story, n: u32) -> Story {
     let mut s = s.clone();
     let num = n.to_string();
     for p in &mut s.paras {
-        while let Some(ci) = p.text.chars().position(|c| c == '#') {
+        while let Some(ci) = p.text.chars().position(|c| c == '#' || c == crate::model::FIELD_PAGE) {
             let f = p.fmt_at(ci).clone();
             p.delete(ci, ci + 1);
             p.insert(ci, &num, f);
@@ -1672,8 +1687,9 @@ impl<'a> Em<'a> {
         }
     }
 
-    /// A table as tables.rs draws it: its background, header and alternate rows, the pictures
-    /// and graphics in its cells, each cell's text clipped to it, and the rules between cells.
+    /// A table as tables.rs draws it (the same plan): its fills, the pictures and graphics in its
+    /// cells, each cell's text in its own type clipped to the cell, and the lines along the
+    /// cells in their styles.
     fn table(&mut self, out: &mut Ops, t: &TableData, a: Affine) {
         let fonts = self.fonts;
         let rect = |r: Rect| {
@@ -1681,17 +1697,9 @@ impl<'a> Em<'a> {
             p.apply_affine(a);
             p
         };
-        self.solid(out, &rect(Rect::new(0.0, 0.0, t.w, t.h)), t.fill, Rule::NonZero);
-        let heads = t.header_count();
-        for r in 0..t.rows {
-            let row = Rect::new(0.0, t.row_y(r), t.w, t.row_y(r + 1));
-            if r < heads {
-                self.solid(out, &rect(row), t.header_fill, Rule::NonZero);
-            } else if let Some(s) = t.stripe {
-                if (r - heads) % 2 == 1 {
-                    self.solid(out, &rect(row), s, Rule::NonZero);
-                }
-            }
+        let plan = crate::tables::plan(t, fonts);
+        for (r, c) in &plan.fills {
+            self.solid(out, &rect(*r), *c, Rule::NonZero);
         }
         // Pictures and graphics, fitted into their cells.
         for o in &t.objects {
@@ -1699,7 +1707,7 @@ impl<'a> Em<'a> {
                 continue;
             }
             let cell = t.span_rect(o.row, o.col);
-            let inner = cell.inset(-t.pad);
+            let inner = t.cell_inner(o.row, o.col);
             if inner.width() <= 1.0 || inner.height() <= 1.0 {
                 continue;
             }
@@ -1733,73 +1741,22 @@ impl<'a> Em<'a> {
             out.op("Q\n");
         }
         // Each cell's text (what formulas compute), clipped to the cell.
-        let face = fonts.face(&t.family, &t.style).or_else(|| fonts.face("Helvetica", "Regular"));
-        let bold = fonts.face(&t.family, "Bold").or_else(|| face.clone());
-        if let Some(face) = face {
-            for r in 0..t.rows {
-                for c in 0..t.cols {
-                    if t.covered(r, c) {
-                        continue;
-                    }
-                    let text = t.display(r, c);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let head = r < heads;
-                    let font = if head { bold.clone().unwrap_or(face.clone()) } else { face.clone() };
-                    let cell = t.span_rect(r, c);
-                    let inner = cell.inset(-t.pad);
-                    if inner.width() <= 1.0 || inner.height() <= 1.0 {
-                        continue;
-                    }
-                    let lines = crate::tables::wrap(&font, &text, t.size, inner.width());
-                    let lh = t.size * 1.2;
-                    let total = lh * lines.len() as f64;
-                    let mut y = inner.y0 + ((inner.height() - total) / 2.0).max(0.0) + t.size * font.ascent.max(0.6) * 0.95;
-                    // Numbers line up on the right in body cells (as spreadsheets do), unless centred.
-                    let numeric = !head && t.align == Align::Left && crate::chart::parse_number(&text).is_some();
-                    let mut letters = BezPath::new();
-                    for (line, lw) in &lines {
-                        let x0 = match t.align {
-                            Align::Center | Align::Justify => inner.x0 + (inner.width() - lw) / 2.0,
-                            Align::Right => inner.x1 - lw,
-                            _ if numeric => inner.x1 - lw,
-                            _ => inner.x0,
-                        };
-                        letters.extend(shaped(&font, line, t.size, a * Affine::translate((x0, y))));
-                        y += lh;
-                    }
-                    if bbox_of(&letters).is_some() {
-                        out.op("q\n");
-                        out.path_only(&rect(cell));
-                        out.op("W n\n");
-                        self.solid(out, &letters, if head { t.header_color } else { t.color }, Rule::NonZero);
-                        out.op("Q\n");
-                    }
-                }
+        for ct in &plan.texts {
+            let mut letters = BezPath::new();
+            for (run, x, y) in &ct.runs {
+                letters.extend(shaped(&ct.font, run, ct.size, a * Affine::translate((*x, *y))));
+            }
+            if bbox_of(&letters).is_some() {
+                out.op("q\n");
+                out.path_only(&rect(ct.clip));
+                out.op("W n\n");
+                self.solid(out, &letters, ct.color, Rule::NonZero);
+                out.op("Q\n");
             }
         }
-        // Rules: each cell's right and bottom sides (merged cells as one), and the outline.
-        if t.border_w > 0.0 {
-            let mut b = BezPath::new();
-            for r in 0..t.rows {
-                for c in 0..t.cols {
-                    if t.covered(r, c) {
-                        continue;
-                    }
-                    let cell = t.span_rect(r, c);
-                    if cell.x1 < t.w - 1e-6 {
-                        b.move_to((cell.x1, cell.y0));
-                        b.line_to((cell.x1, cell.y1));
-                    }
-                    if cell.y1 < t.h - 1e-6 {
-                        b.move_to((cell.x0, cell.y1));
-                        b.line_to((cell.x1, cell.y1));
-                    }
-                }
-            }
-            b.extend(Rect::new(0.0, 0.0, t.w, t.h).to_path(0.1));
-            self.plain_line(out, &b, t.border, t.border_w, Cap::Butt, Join::Miter, &[], a);
+        // The lines along the cells, each in its style.
+        for l in &plan.lines {
+            self.plain_line(out, &l.path, l.color, l.width, if l.square { Cap::Square } else { Cap::Butt }, Join::Miter, &l.dashes, a);
         }
     }
 
@@ -1843,7 +1800,7 @@ impl<'a> Em<'a> {
         // Master items show this page's number where their text has "#".
         let numbered = self.number.and_then(|num| {
             let s = doc.story(t.story)?;
-            s.paras.iter().any(|p| p.text.contains('#')).then(|| crate::text::layout_story(doc, fonts, &numbered_story(s, num)))
+            s.paras.iter().any(|p| p.text.contains('#') || p.text.contains(crate::model::FIELD_PAGE)).then(|| crate::text::layout_story(doc, fonts, &numbered_story(s, num)))
         });
         let fl = match &numbered {
             Some(l) => l.frame(n.id),
@@ -2082,6 +2039,46 @@ impl<'a> Em<'a> {
 /// Writes page `i`: its content (the paper when it isn't white, the master's items and the
 /// page's own layers, each in its PDF layer), its resources and the page object. Returns the
 /// page object and its PDF layers (object, shown) in the order they're drawn.
+/// The linked text on page `i`: each address and the box (page units) of each piece of a line.
+fn page_links(tab: &DocTab, i: usize) -> Vec<(String, Rect)> {
+    let doc = &tab.doc;
+    let mut out: Vec<(String, Rect)> = vec![];
+    for s in &doc.stories {
+        if !s.paras.iter().any(|p| p.runs.iter().any(|r| r.fmt.link.is_some())) {
+            continue;
+        }
+        let Some(l) = tab.layouts.get(&s.id) else { continue };
+        for f in &l.frames {
+            if doc.find(f.node).is_none_or(|np| np.master || np.page != i) {
+                continue;
+            }
+            let xf = match doc.get(f.node).map(|n| &n.kind) {
+                Some(Kind::Text(t)) => t.xf.a(),
+                _ => continue,
+            };
+            for line in &f.lines {
+                let Some(p) = s.paras.get(line.para) else { continue };
+                let mut k = line.start;
+                while k < line.end {
+                    let Some(url) = p.fmt_at(k).link.clone() else {
+                        k += 1;
+                        continue;
+                    };
+                    let a = k;
+                    while k < line.end && p.fmt_at(k).link.as_deref() == Some(url.as_str()) {
+                        k += 1;
+                    }
+                    let (x0, x1) = (line.carets.get(a - line.start).copied().unwrap_or(0.0), line.carets.get(k - line.start).copied().unwrap_or(0.0));
+                    if x1 > x0 {
+                        out.push((url, xf.transform_rect_bbox(Rect::new(x0, line.top, x1, line.bottom))));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn write_page(w: &mut Writer, tab: &DocTab, fonts: &FontDb, i: usize, parent: usize) -> (usize, Vec<(usize, bool)>) {
     let doc = &tab.doc;
     let page = &doc.pages[i];
@@ -2141,7 +2138,24 @@ fn write_page(w: &mut Writer, tab: &DocTab, fonts: &FontDb, i: usize, parent: us
     w.set(res_id, res.dict());
     // A page with transparency says how it composites (in the document's colour space).
     let group = if res.transparency { format!(" /Group << /S /Transparency /CS /{} >>", if doc.color_mode == ColorMode::Cmyk { "DeviceCMYK" } else { "DeviceRGB" }) } else { String::new() };
-    w.set(page_id, format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {} {}] /Resources {res_id} 0 R /Contents {contents} 0 R{group} >>", num(pw), num(ph)));
+    // Hyperlinks: a link annotation over each piece of linked text on the page.
+    let mut annots = vec![];
+    for (url, r) in if w.links { page_links(tab, i) } else { vec![] } {
+        let esc: String = url.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).map(|c| if c == '(' || c == ')' || c == '\\' { format!("\\{c}") } else { c.to_string() }).collect();
+        annots.push(w.add(format!("<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] /A << /S /URI /URI ({esc}) >> >>", num(r.x0), num(ph - r.y1), num(r.x1), num(ph - r.y0))));
+    }
+    let annots = if annots.is_empty() { String::new() } else { format!(" /Annots [{}]", refs(annots.iter().copied())) };
+    // For print: the trimmed page and its bleed round it (objects reaching into the bleed show).
+    let boxes = match w.bleed {
+        Some(b) => {
+            let b = b.max(0.0);
+            let bleed = format!("[{} {} {} {}]", num(-b), num(-b), num(pw + b), num(ph + b));
+            format!(" /MediaBox {bleed} /BleedBox {bleed} /TrimBox [0 0 {} {}]", num(pw), num(ph))
+        }
+        None => format!(" /MediaBox [0 0 {} {}]", num(pw), num(ph)),
+    };
+    let extra = w.first_page_extra.take().unwrap_or_default();
+    w.set(page_id, format!("<< /Type /Page /Parent {parent} 0 R{boxes} /Resources {res_id} 0 R /Contents {contents} 0 R{group}{annots}{extra} >>"));
     (page_id, layers)
 }
 
@@ -2149,12 +2163,35 @@ fn write_page(w: &mut Writer, tab: &DocTab, fonts: &FontDb, i: usize, parent: us
 /// PressCraft's editable document as an embedded file (`data`) and the printing condition it's
 /// made for (a colour profile's name, bytes and channels: the output intent).
 pub(crate) fn vector_pdf(tab: &DocTab, fonts: &FontDb, pages: &[usize], data: Option<&[u8]>, intent: Option<(&str, &[u8], u8)>) -> Vec<u8> {
+    vector_pdf_as(tab, fonts, pages, data, intent, PdfKind::Standard)
+}
+
+/// The same as a kind of PDF: PDF/X-4 (PDF 1.6, trim and bleed boxes, XMP marked PDF/X-4,
+/// trapping stated, no hyperlinks, the editable document as the first page's private data),
+/// PDF/A-3b (XMP marked PDF/A-3B, the editable document attached as its source) or PDF 1.7.
+pub(crate) fn vector_pdf_as(tab: &DocTab, fonts: &FontDb, pages: &[usize], data: Option<&[u8]>, intent: Option<(&str, &[u8], u8)>, kind: PdfKind) -> Vec<u8> {
     let doc = &tab.doc;
     // CMYK values are worked out through this document's own profile while it's written.
     let view = crate::colormgmt::active();
     crate::colormgmt::set_active(crate::colormgmt::view_for(doc, 0.0));
     let mut w = Writer::new(doc);
+    let (date, xdate) = pdf_dates();
+    if kind == PdfKind::X4 {
+        w.version = "1.6";
+        w.bleed = Some(doc.bleed);
+        w.links = false;
+    }
     let (catalog, pages_id, info) = (w.reserve(), w.reserve(), w.reserve());
+    // PDF/X: the editable document as the first page's private data (attachments aren't
+    // allowed there), marked with `PDF_DATA_KEY` all the same.
+    let data = match (kind, data) {
+        (PdfKind::X4, Some(d)) => {
+            let own = w.add_stream(&format!("/Type /PressCraftData {}", crate::export::PDF_DATA_KEY), d, false);
+            w.first_page_extra = Some(format!(" /PieceInfo << /PressCraft << /LastModified ({date}) /Private {own} 0 R >> >> /LastModified ({date})"));
+            None
+        }
+        (_, d) => d,
+    };
     // The editable document goes first, so PressCraft finds it at once (fileio.rs reads it
     // back): an attachment any PDF reader lists, marked with `PDF_DATA_KEY`.
     let attached = data.map(|d| {
@@ -2182,7 +2219,12 @@ pub(crate) fn vector_pdf(tab: &DocTab, fonts: &FontDb, pages: &[usize], data: Op
         kids.push(w.add(format!("<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {} {}] /Resources << >> /Contents {contents} 0 R >>", num(w0.max(1.0)), num(h0.max(1.0)))));
     }
     w.set(pages_id, format!("<< /Type /Pages /Kids [{}] /Count {} >>", refs(kids.iter().copied()), kids.len()));
-    w.set(info, format!("<< /Producer (PressCraft) /Creator (PressCraft) /Title {} >>", text_string(&doc.title)));
+    let marks = match kind {
+        PdfKind::X4 => " /GTS_PDFXVersion (PDF/X-4) /Trapped /False",
+        PdfKind::A3b => " /Trapped /False",
+        PdfKind::Standard => "",
+    };
+    w.set(info, format!("<< /Producer (PressCraft) /Creator (PressCraft) /Title {} /CreationDate ({date}) /ModDate ({date}){marks} >>", text_string(&doc.title)));
     let mut extra = String::new();
     // The layers: listed top first (as the Layers panel shows them), page by page when there
     // are several; hidden ones are in the file, off.
@@ -2209,11 +2251,63 @@ pub(crate) fn vector_pdf(tab: &DocTab, fonts: &FontDb, pages: &[usize], data: Op
             _ => "DeviceCMYK",
         };
         let icc = w.add_stream(&format!("/N {n} /Alternate /{alt}"), profile, true);
-        let _ = write!(extra, " /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputCondition {id} /OutputConditionIdentifier {id} /Info {id} /DestOutputProfile {icc} 0 R >>]");
+        let s = if kind == PdfKind::A3b { "GTS_PDFA1" } else { "GTS_PDFX" };
+        let _ = write!(extra, " /OutputIntents [<< /Type /OutputIntent /S /{s} /OutputCondition {id} /OutputConditionIdentifier {id} /Info {id} /DestOutputProfile {icc} 0 R >>]");
     }
+    // The document's description in XMP (PDF/X and PDF/A identify themselves there).
+    let meta = w.add_stream("/Type /Metadata /Subtype /XML", xmp(&doc.title, kind, &xdate).as_bytes(), false);
+    let _ = write!(extra, " /Metadata {meta} 0 R");
     w.set(catalog, format!("<< /Type /Catalog /Pages {pages_id} 0 R{extra} >>"));
     crate::colormgmt::set_active(view);
     w.finish(catalog, info)
+}
+
+/// Now as a PDF date (D:YYYYMMDDHHmmSSZ) and as an XMP one (YYYY-MM-DDTHH:mm:SSZ), in UTC.
+fn pdf_dates() -> (String, String) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (hh, mm, ss) = (rem / 3600, (rem / 60) % 60, rem % 60);
+    // Days since 1970 to a civil date (Howard Hinnant's method).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (format!("D:{y:04}{m:02}{d:02}{hh:02}{mm:02}{ss:02}Z"), format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z"))
+}
+
+/// A file's identifier: 16 bytes of digest, as hex.
+fn file_id(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut a = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut a);
+    let mut b = std::collections::hash_map::DefaultHasher::new();
+    (bytes.len(), a.finish()).hash(&mut b);
+    format!("{:016X}{:016X}", a.finish(), b.finish())
+}
+
+/// The XMP description of the file: title, dates, tool, trapping, ids, and its PDF/X or PDF/A
+/// conformance.
+fn xmp(title: &str, kind: PdfKind, date: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let id = {
+        let h = file_id(format!("{title}{date}").as_bytes());
+        format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]).to_lowercase()
+    };
+    let conformance = match kind {
+        PdfKind::X4 => "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>",
+        PdfKind::A3b => "<pdfaid:part>3</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>",
+        PdfKind::Standard => "",
+    };
+    format!(
+        "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n<dc:format>application/pdf</dc:format>\n<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\n<xmp:CreateDate>{date}</xmp:CreateDate>\n<xmp:ModifyDate>{date}</xmp:ModifyDate>\n<xmp:MetadataDate>{date}</xmp:MetadataDate>\n<xmp:CreatorTool>PressCraft</xmp:CreatorTool>\n<pdf:Producer>PressCraft</pdf:Producer>\n<pdf:Trapped>False</pdf:Trapped>\n<xmpMM:DocumentID>uuid:{id}</xmpMM:DocumentID>\n<xmpMM:InstanceID>uuid:{id}</xmpMM:InstanceID>\n<xmpMM:VersionID>1</xmpMM:VersionID>\n<xmpMM:RenditionClass>default</xmpMM:RenditionClass>\n{conformance}\n</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>",
+        esc(title)
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2483,5 +2577,26 @@ mod tests {
         let all = streams(&pdf);
         assert_eq!(all.iter().filter(|(d, _)| d.contains("/Subtype /Image") && d.contains("/DeviceRGB")).count(), 1);
         assert!(page_content(&all, "595").matches("\nf").count() > 100, "the diagram, charts and table as filled paths");
+    }
+
+    #[test]
+    fn hyperlinks_become_link_annotations() {
+        let fonts = FontDb::quick();
+        let mut doc = plain_doc();
+        let (sid, fid) = (90_000, 90_001);
+        let cf = CharFmt { family: "Georgia".into(), style: "Regular".into(), size: 12.0, ..Default::default() };
+        let mut p = Para::new("Visita la web hoy", "[Párrafo básico]", cf.clone(), ParaFmt::default());
+        p.format_range(8, 13, &|f| f.link = Some("https://example.com/(a)".into()));
+        doc.stories.push(Story::new(sid, vec![p], vec![fid]));
+        let t = TextData { kind: TextKind::Frame, w: 300.0, h: 100.0, xf: Xf::translate(20.0, 30.0), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
+        doc.pages[0].layers[0].children = vec![Node::new(fid, "Texto", Kind::Text(t))];
+        let mut tab = DocTab::new(doc, None);
+        tab.relayout(&fonts);
+        let pdf = vector_pdf(&tab, &fonts, &[0], None, None);
+        assert!(xref_ok(&pdf));
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Subtype /Link").count(), 1);
+        assert!(text.contains("/URI (https://example.com/\\(a\\))"));
+        assert!(text.contains("/Annots ["));
     }
 }

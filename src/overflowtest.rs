@@ -49,7 +49,9 @@ impl OverflowTest {
         // The windows, in Form (its sample has pages, frames and text).
         steps.push((Persona::Layout, Step::Open));
         steps.push((Persona::Layout, Step::Select(0)));
-        for a in [A::Settings, A::Shortcuts, A::About, A::DocSetup, A::Export, A::StepRepeat, A::FindReplace, A::InsertPages, A::GoToPage, A::MarginsColumns, A::CreateGuides, A::Numbering, A::TextFrameOptions, A::TransformDialog, A::CreateTable] {
+        // The text windows too: notes' options, contents, baseline grid, fonts, and both styles'
+        // options.
+        for a in [A::Settings, A::Shortcuts, A::About, A::DocSetup, A::Export, A::StepRepeat, A::FindReplace, A::InsertPages, A::GoToPage, A::MarginsColumns, A::CreateGuides, A::Numbering, A::TextFrameOptions, A::TransformDialog, A::CreateTable, A::TextMore(3), A::TextMore(4), A::TextMore(6), A::TextMore(8), A::TextMore(13), A::TextMore(14), A::TextMore(15)] {
             steps.push((Persona::Layout, Step::Window(a)));
         }
         steps.push((Persona::Layout, Step::TableSection(1)));
@@ -157,7 +159,11 @@ impl App {
                     format!("paleta {}", crate::studio::panel_name(id).0)
                 }
                 Step::Window(a) => {
-                    self.action(a.clone(), ctx);
+                    if matches!(a, crate::menus::Action::CreateTable) {
+                        self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft::default()));
+                    } else {
+                        self.action(a.clone(), ctx);
+                    }
                     format!("ventana {}", self.dialog.as_ref().map(|d| d.title()).unwrap_or_default())
                 }
                 Step::TableSection(s) => {

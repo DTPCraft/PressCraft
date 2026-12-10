@@ -3,7 +3,7 @@
 //! perspective), tables, and the extra shapes of the Shape and Flowchart tools.
 //! `model.rs` re-exports everything here.
 
-use crate::model::{Align, Gradient, Paint, Raster, Rgba, ShapeKind, VPath};
+use crate::model::{Align, Gradient, Paint, Raster, Rgba, ShapeKind, VAlign, VPath};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 use serde::{Deserialize, Serialize};
 
@@ -448,10 +448,20 @@ pub enum PatternKind {
     Flowers,
     Rings,
     Clover,
+    Argyle,
+    Quatrefoil,
+    Trellis,
+    Seigaiha,
+    Ogee,
+    Truchet,
+    Pinwheel,
+    Lattice,
+    Arrows,
+    Spirals,
 }
 
 impl PatternKind {
-    pub const ALL: [PatternKind; 30] = [
+    pub const ALL: [PatternKind; 40] = [
         PatternKind::Stripes,
         PatternKind::Dots,
         PatternKind::Checker,
@@ -482,6 +492,16 @@ impl PatternKind {
         PatternKind::Flowers,
         PatternKind::Rings,
         PatternKind::Clover,
+        PatternKind::Argyle,
+        PatternKind::Quatrefoil,
+        PatternKind::Trellis,
+        PatternKind::Seigaiha,
+        PatternKind::Ogee,
+        PatternKind::Truchet,
+        PatternKind::Pinwheel,
+        PatternKind::Lattice,
+        PatternKind::Arrows,
+        PatternKind::Spirals,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -515,6 +535,16 @@ impl PatternKind {
             PatternKind::Flowers => "Flores",
             PatternKind::Rings => "Anillos enlazados",
             PatternKind::Clover => "Tréboles",
+            PatternKind::Argyle => "Rombos escoceses",
+            PatternKind::Quatrefoil => "Cuadrifolios",
+            PatternKind::Trellis => "Celosía",
+            PatternKind::Seigaiha => "Olas japonesas",
+            PatternKind::Ogee => "Ojivas",
+            PatternKind::Truchet => "Truchet",
+            PatternKind::Pinwheel => "Molinillos",
+            PatternKind::Lattice => "Enrejado",
+            PatternKind::Arrows => "Flechas",
+            PatternKind::Spirals => "Espirales",
         }
     }
 }
@@ -581,10 +611,16 @@ pub enum DotShape {
     Cross,
     Ellipse,
     Drop,
+    Octagon,
+    Plus,
+    Moon,
+    Flower,
+    Pentagon,
+    Asterisk,
 }
 
 impl DotShape {
-    pub const ALL: [DotShape; 12] = [DotShape::Circle, DotShape::Square, DotShape::Diamond, DotShape::Ring, DotShape::Star, DotShape::Heart, DotShape::Line, DotShape::Triangle, DotShape::Hexagon, DotShape::Cross, DotShape::Ellipse, DotShape::Drop];
+    pub const ALL: [DotShape; 18] = [DotShape::Circle, DotShape::Square, DotShape::Diamond, DotShape::Ring, DotShape::Star, DotShape::Heart, DotShape::Line, DotShape::Triangle, DotShape::Hexagon, DotShape::Cross, DotShape::Ellipse, DotShape::Drop, DotShape::Octagon, DotShape::Plus, DotShape::Moon, DotShape::Flower, DotShape::Pentagon, DotShape::Asterisk];
     pub fn name(self) -> &'static str {
         match self {
             DotShape::Circle => "Círculos",
@@ -599,6 +635,12 @@ impl DotShape {
             DotShape::Cross => "Cruces",
             DotShape::Ellipse => "Elipses",
             DotShape::Drop => "Gotas",
+            DotShape::Octagon => "Octógonos",
+            DotShape::Plus => "Signos más",
+            DotShape::Moon => "Lunas",
+            DotShape::Flower => "Flores",
+            DotShape::Pentagon => "Pentágonos",
+            DotShape::Asterisk => "Asteriscos",
         }
     }
 }
@@ -654,10 +696,18 @@ pub enum ProcKind {
     Lava,
     Flames,
     Veins,
+    Ripples,
+    Contours,
+    Crystals,
+    Nebula,
+    Zebra,
+    Bubbles,
+    Warp,
+    Aurora,
 }
 
 impl ProcKind {
-    pub const ALL: [ProcKind; 20] = [
+    pub const ALL: [ProcKind; 28] = [
         ProcKind::Fractal,
         ProcKind::Turbulence,
         ProcKind::Marble,
@@ -678,6 +728,14 @@ impl ProcKind {
         ProcKind::Lava,
         ProcKind::Flames,
         ProcKind::Veins,
+        ProcKind::Ripples,
+        ProcKind::Contours,
+        ProcKind::Crystals,
+        ProcKind::Nebula,
+        ProcKind::Zebra,
+        ProcKind::Bubbles,
+        ProcKind::Warp,
+        ProcKind::Aurora,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -701,6 +759,14 @@ impl ProcKind {
             ProcKind::Lava => "Lava",
             ProcKind::Flames => "Llamas",
             ProcKind::Veins => "Venas",
+            ProcKind::Ripples => "Ondulaciones",
+            ProcKind::Contours => "Curvas de nivel",
+            ProcKind::Crystals => "Cristales",
+            ProcKind::Nebula => "Nebulosa",
+            ProcKind::Zebra => "Cebra",
+            ProcKind::Bubbles => "Burbujas",
+            ProcKind::Warp => "Damero deformado",
+            ProcKind::Aurora => "Aurora",
         }
     }
 }
@@ -751,10 +817,18 @@ pub enum TextureKind {
     Smoke,
     Gravel,
     Caustics,
+    Fur,
+    Bark,
+    Crumpled,
+    Ice,
+    Moss,
+    Strata,
+    Burlap,
+    Snow,
 }
 
 impl TextureKind {
-    pub const ALL: [TextureKind; 20] = [
+    pub const ALL: [TextureKind; 28] = [
         TextureKind::Clouds,
         TextureKind::Marble,
         TextureKind::Wood,
@@ -775,6 +849,14 @@ impl TextureKind {
         TextureKind::Smoke,
         TextureKind::Gravel,
         TextureKind::Caustics,
+        TextureKind::Fur,
+        TextureKind::Bark,
+        TextureKind::Crumpled,
+        TextureKind::Ice,
+        TextureKind::Moss,
+        TextureKind::Strata,
+        TextureKind::Burlap,
+        TextureKind::Snow,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -798,6 +880,14 @@ impl TextureKind {
             TextureKind::Smoke => "Humo",
             TextureKind::Gravel => "Grava",
             TextureKind::Caustics => "Reflejos de piscina",
+            TextureKind::Fur => "Pelaje",
+            TextureKind::Bark => "Corteza",
+            TextureKind::Crumpled => "Papel arrugado",
+            TextureKind::Ice => "Hielo",
+            TextureKind::Moss => "Musgo",
+            TextureKind::Strata => "Estratos",
+            TextureKind::Burlap => "Arpillera",
+            TextureKind::Snow => "Nieve",
         }
     }
 }
@@ -864,25 +954,33 @@ pub enum CornerKind {
     Dovetail(u8),
     /// Two to six steps.
     Steps(u8),
-    /// Four little scallops cut in, like a shell's edge.
+    /// Little scallops cut in, like a shell's edge; its handle sets how many (2 to 10).
     Shell(u8),
+    /// A straight-sided notch across the corner.
+    Bracket(u8),
+    /// A rounded tab standing out of the corner.
+    Tab(u8),
+    /// Saw teeth cut in; its handle sets how many (2 to 10).
+    Zigzag(u8),
+    /// A curl, as a scroll's end.
+    Swirl(u8),
+    /// Two hollow curves meeting in a point.
+    Cusp(u8),
 }
 
 impl CornerKind {
-    pub const ALL: [CornerKind; 23] = [
+    /// The kinds offered (Elegante, Escalonada, Ondulada and Pétalo are only read from older
+    /// documents).
+    pub const ALL: [CornerKind; 24] = [
         CornerKind::None,
         CornerKind::Rounded,
         CornerKind::Scallop,
         CornerKind::Bevel,
-        CornerKind::Inset,
-        CornerKind::Fancy,
-        CornerKind::Stepped,
         CornerKind::DoubleBevel,
-        CornerKind::VNotch,
-        CornerKind::Wave,
+        CornerKind::Inset,
         CornerKind::RoundInset,
+        CornerKind::VNotch,
         CornerKind::Spike,
-        CornerKind::Petal,
         CornerKind::Ogee(50),
         CornerKind::Trefoil(50),
         CornerKind::Leaf(50),
@@ -892,12 +990,17 @@ impl CornerKind {
         CornerKind::Crown(50),
         CornerKind::Dovetail(50),
         CornerKind::Steps(50),
-        CornerKind::Shell(50),
+        CornerKind::Shell(25),
+        CornerKind::Bracket(50),
+        CornerKind::Tab(50),
+        CornerKind::Zigzag(25),
+        CornerKind::Swirl(50),
+        CornerKind::Cusp(50),
     ];
     /// How an ornamental corner is shaped (0–100); None for the others.
     pub fn shape(self) -> Option<u8> {
         match self {
-            CornerKind::Ogee(v) | CornerKind::Trefoil(v) | CornerKind::Leaf(v) | CornerKind::Gothic(v) | CornerKind::Arch(v) | CornerKind::Knob(v) | CornerKind::Crown(v) | CornerKind::Dovetail(v) | CornerKind::Steps(v) | CornerKind::Shell(v) => Some(v.min(100)),
+            CornerKind::Ogee(v) | CornerKind::Trefoil(v) | CornerKind::Leaf(v) | CornerKind::Gothic(v) | CornerKind::Arch(v) | CornerKind::Knob(v) | CornerKind::Crown(v) | CornerKind::Dovetail(v) | CornerKind::Steps(v) | CornerKind::Shell(v) | CornerKind::Bracket(v) | CornerKind::Tab(v) | CornerKind::Zigzag(v) | CornerKind::Swirl(v) | CornerKind::Cusp(v) => Some(v.min(100)),
             _ => None,
         }
     }
@@ -915,6 +1018,11 @@ impl CornerKind {
             CornerKind::Dovetail(_) => CornerKind::Dovetail(v),
             CornerKind::Steps(_) => CornerKind::Steps(v),
             CornerKind::Shell(_) => CornerKind::Shell(v),
+            CornerKind::Bracket(_) => CornerKind::Bracket(v),
+            CornerKind::Tab(_) => CornerKind::Tab(v),
+            CornerKind::Zigzag(_) => CornerKind::Zigzag(v),
+            CornerKind::Swirl(_) => CornerKind::Swirl(v),
+            CornerKind::Cusp(_) => CornerKind::Cusp(v),
             k => k,
         }
     }
@@ -925,7 +1033,15 @@ impl CornerKind {
     /// Ornaments that cut into the shape (their handle sits inside); the others reach out
     /// towards the corner.
     fn cuts_in(self) -> bool {
-        matches!(self, CornerKind::Gothic(_) | CornerKind::Dovetail(_) | CornerKind::Steps(_) | CornerKind::Shell(_))
+        matches!(self, CornerKind::Gothic(_) | CornerKind::Dovetail(_) | CornerKind::Steps(_) | CornerKind::Shell(_) | CornerKind::Bracket(_) | CornerKind::Zigzag(_))
+    }
+    /// Corners whose handle sets how many times their motif repeats (not how deep it goes).
+    pub fn counts(self) -> bool {
+        matches!(self, CornerKind::Shell(_) | CornerKind::Zigzag(_))
+    }
+    /// How many scallops or teeth a counting corner has for its shape (0–100): 2 to 10.
+    pub fn repeats(self) -> Option<usize> {
+        self.counts().then(|| 2 + ((self.shape().unwrap_or(25) as f64 / 100.0) * 8.0).round() as usize)
     }
     /// How far an ornament reaches (or cuts in), across the corner's bevel, for its shape `s`
     /// (0–1).
@@ -1004,7 +1120,39 @@ impl CornerKind {
                 }
                 (pts, false)
             }
-            CornerKind::Shell(_) => (profile(&|t| -a * 0.7 * (4.0 * PI * t).sin().abs(), 48), false),
+            CornerKind::Shell(_) => {
+                // Its handle sets how many scallops, each as deep as a third of its width.
+                let n = self.repeats().unwrap_or(4) as f64;
+                let depth = (0.5 / n).max(0.05);
+                (profile(&|t| -depth * (n * PI * t).sin().abs(), (n as usize * 12).max(24)), false)
+            }
+            CornerKind::Zigzag(_) => {
+                let n = self.repeats().unwrap_or(4) as f64;
+                let depth = (0.6 / n).max(0.06);
+                (profile(&|t| -depth * (1.0 - ((n * t).fract() * 2.0 - 1.0).abs()), (n as usize * 2).max(4)), false)
+            }
+            CornerKind::Bracket(_) => {
+                let pts = [(0.0, 0.0), (0.2, 0.0), (0.2, -a), (0.8, -a), (0.8, 0.0), (1.0, 0.0)];
+                (across(&pts), false)
+            }
+            CornerKind::Tab(_) => {
+                let n = 32;
+                let pts: Vec<(f64, f64)> = (0..=n).map(|i| {
+                    let t = i as f64 / n as f64;
+                    let u = ((t - 0.5) * 2.6).clamp(-1.0, 1.0);
+                    (t, a * 1.1 * (1.0 - u * u).max(0.0).sqrt())
+                }).collect();
+                (across(&pts), false)
+            }
+            CornerKind::Swirl(_) => (profile(&|t| a * 1.2 * (2.0 * PI * t).sin() * (1.0 - t * 0.6) + a * 0.5 * (4.0 * PI * t).sin() * t, 40), true),
+            CornerKind::Cusp(_) => {
+                let n = 24;
+                let pts: Vec<(f64, f64)> = (0..=n).map(|i| {
+                    let t = i as f64 / n as f64;
+                    (t, a * 1.5 * (1.0 - (2.0 * t - 1.0).abs()).powi(2))
+                }).collect();
+                (across(&pts), false)
+            }
             _ => return None,
         })
     }
@@ -1033,6 +1181,11 @@ impl CornerKind {
             CornerKind::Dovetail(_) => "Cola de milano",
             CornerKind::Steps(_) => "Escalera",
             CornerKind::Shell(_) => "Concha",
+            CornerKind::Bracket(_) => "Muesca recta",
+            CornerKind::Tab(_) => "Pestaña",
+            CornerKind::Zigzag(_) => "Dientes",
+            CornerKind::Swirl(_) => "Voluta",
+            CornerKind::Cusp(_) => "Cúspide",
         }
     }
 }
@@ -1892,6 +2045,19 @@ pub struct TableData {
     /// Kept whole on one Lienzo (never split across pages).
     #[serde(default = "yes")]
     pub keep_whole: bool,
+    /// Where the text sits in its cells, top to bottom (centred in tables made before).
+    #[serde(default = "middle")]
+    pub valign: VAlign,
+    /// How the table's own lines are drawn (Trazado de celda ▸ Estilo).
+    #[serde(default)]
+    pub line_style: LineKind,
+    /// Which of the table's own lines show: its outline, the lines between rows and the lines
+    /// between columns (each cell may have its own lines over these).
+    #[serde(default = "all_rules")]
+    pub rules: [bool; 3],
+    /// The space round the text in its cells: left, top, right and bottom (None: `pad` all round).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<[f64; 4]>,
     /// Merged cells: first row and column, last row and column (inclusive).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merges: Vec<[usize; 4]>,
@@ -1923,16 +2089,126 @@ pub struct TablePart {
     pub hash: u64,
 }
 
-/// A cell's own fill and outline (each None: the table's).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A cell's own look: fill, lines, padding, alignment and type (each None: the table's).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CellLook {
     pub row: usize,
     pub col: usize,
     #[serde(default)]
     pub fill: Option<Rgba>,
-    /// Its outline: colour and width (points).
+    /// An outline on every side (colour, width), as documents made before kept it; `sides`
+    /// goes over it.
     #[serde(default)]
     pub border: Option<(Rgba, f64)>,
+    /// Its own lines: left, top, right and bottom (a width of 0: no line there).
+    #[serde(default)]
+    pub sides: [Option<CellLine>; 4],
+    /// The space round its content: left, top, right and bottom.
+    #[serde(default)]
+    pub pad: Option<[f64; 4]>,
+    #[serde(default)]
+    pub halign: Option<Align>,
+    #[serde(default)]
+    pub valign: Option<VAlign>,
+    #[serde(default)]
+    pub font: Option<CellFont>,
+}
+
+impl CellLook {
+    /// Sets nothing of its own.
+    pub fn is_plain(&self) -> bool {
+        self.fill.is_none() && self.border.is_none() && self.sides.iter().all(|s| s.is_none()) && self.pad.is_none() && self.halign.is_none() && self.valign.is_none() && self.font.as_ref().is_none_or(|f| f.is_plain())
+    }
+}
+
+/// How a cell's line is drawn (LibreOffice's line styles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LineKind {
+    #[default]
+    Solid,
+    Dotted,
+    Dashed,
+    FineDashed,
+    DashDot,
+    DashDotDot,
+    Double,
+    ThinThick,
+    ThickThin,
+}
+
+impl LineKind {
+    pub const ALL: [LineKind; 9] = [LineKind::Solid, LineKind::Dotted, LineKind::Dashed, LineKind::FineDashed, LineKind::DashDot, LineKind::DashDotDot, LineKind::Double, LineKind::ThinThick, LineKind::ThickThin];
+    pub fn name(self) -> &'static str {
+        match self {
+            LineKind::Solid => "Continua",
+            LineKind::Dotted => "Punteada",
+            LineKind::Dashed => "Discontinua",
+            LineKind::FineDashed => "Discontinua fina",
+            LineKind::DashDot => "Raya y punto",
+            LineKind::DashDotDot => "Raya, punto, punto",
+            LineKind::Double => "Doble",
+            LineKind::ThinThick => "Fina y gruesa",
+            LineKind::ThickThin => "Gruesa y fina",
+        }
+    }
+    /// Its dashes for a line `w` points wide (empty: unbroken).
+    pub fn dashes(self, w: f64) -> Vec<f64> {
+        let w = w.max(0.25);
+        match self {
+            LineKind::Dotted => vec![w, w * 1.4],
+            LineKind::Dashed => vec![w * 4.0, w * 2.5],
+            LineKind::FineDashed => vec![w * 2.0, w * 1.6],
+            LineKind::DashDot => vec![w * 4.0, w * 1.6, w, w * 1.6],
+            LineKind::DashDotDot => vec![w * 4.0, w * 1.6, w, w * 1.6, w, w * 1.6],
+            _ => vec![],
+        }
+    }
+    /// Two lines side by side: the first line's, the gap's and the second line's share of the
+    /// width.
+    pub fn double(self) -> Option<(f64, f64, f64)> {
+        match self {
+            LineKind::Double => Some((1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)),
+            LineKind::ThinThick => Some((0.2, 0.3, 0.5)),
+            LineKind::ThickThin => Some((0.5, 0.3, 0.2)),
+            _ => None,
+        }
+    }
+}
+
+/// A line along a side of a cell: its width (points; 0: none), colour and style.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellLine {
+    pub width: f64,
+    pub color: Rgba,
+    #[serde(default)]
+    pub style: LineKind,
+}
+
+impl CellLine {
+    /// No line.
+    pub const NONE: CellLine = CellLine { width: 0.0, color: Rgba::BLACK, style: LineKind::Solid };
+    pub fn shows(&self) -> bool {
+        self.width > 0.0 && self.color.a > 0.0
+    }
+}
+
+/// A cell's own type (each None: the table's).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CellFont {
+    #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub size: Option<f64>,
+    #[serde(default)]
+    pub color: Option<Rgba>,
+}
+
+impl CellFont {
+    pub fn is_plain(&self) -> bool {
+        self.family.is_none() && self.style.is_none() && self.size.is_none() && self.color.is_none()
+    }
 }
 
 impl TableData {
@@ -1940,17 +2216,341 @@ impl TableData {
     pub fn cell_look(&self, r: usize, c: usize) -> Option<&CellLook> {
         self.cell_looks.iter().find(|l| l.row == r && l.col == c)
     }
-    /// Sets a cell's own fill and outline (both None: the table's again).
+    /// Sets a cell's own fill and outline (both None: the table's again), leaving the rest of
+    /// its look as it is.
     pub fn set_cell_look(&mut self, r: usize, c: usize, fill: Option<Rgba>, border: Option<(Rgba, f64)>) {
-        self.cell_looks.retain(|l| !(l.row == r && l.col == c));
-        if fill.is_some() || border.is_some() {
-            self.cell_looks.push(CellLook { row: r, col: c, fill, border });
+        let l = self.look_mut(r, c);
+        l.fill = fill;
+        l.border = border;
+        self.tidy_looks();
+    }
+    /// A cell's look to change (made when it has none).
+    pub fn look_mut(&mut self, r: usize, c: usize) -> &mut CellLook {
+        match self.cell_looks.iter().position(|l| l.row == r && l.col == c) {
+            Some(i) => &mut self.cell_looks[i],
+            None => {
+                self.cell_looks.push(CellLook { row: r, col: c, ..Default::default() });
+                self.cell_looks.last_mut().expect("just pushed")
+            }
         }
+    }
+    /// Drops the looks that set nothing.
+    pub fn tidy_looks(&mut self) {
+        self.cell_looks.retain(|l| !l.is_plain());
+    }
+    /// Where a cell's content sits: across and down (its own, else the table's).
+    pub fn cell_align(&self, r: usize, c: usize) -> (Align, VAlign) {
+        let (ar, ac) = self.anchor(r, c);
+        let l = self.cell_look(ar, ac);
+        (l.and_then(|l| l.halign).unwrap_or(self.align), l.and_then(|l| l.valign).unwrap_or(self.valign))
+    }
+    /// The table's space round the text in its cells: left, top, right and bottom.
+    pub fn table_pads(&self) -> [f64; 4] {
+        self.pads.unwrap_or([self.pad; 4]).map(|v| v.max(0.0))
+    }
+    /// The space round a cell's content: left, top, right and bottom.
+    pub fn cell_pads(&self, r: usize, c: usize) -> [f64; 4] {
+        let (ar, ac) = self.anchor(r, c);
+        self.cell_look(ar, ac).and_then(|l| l.pad).map(|p| p.map(|v| v.max(0.0))).unwrap_or_else(|| self.table_pads())
+    }
+    /// A cell's box less its padding (merged cells as one).
+    pub fn cell_inner(&self, r: usize, c: usize) -> Rect {
+        let b = self.span_rect(r, c);
+        let [l, t, rr, bb] = self.cell_pads(r, c);
+        Rect::new(b.x0 + l, b.y0 + t, (b.x1 - rr).max(b.x0 + l), (b.y1 - bb).max(b.y0 + t))
+    }
+    /// A cell's type: family, style, size and colour (header rows bold and in the header's
+    /// colour unless the cell says otherwise).
+    pub fn cell_font(&self, r: usize, c: usize) -> (String, String, f64, Rgba) {
+        let (ar, ac) = self.anchor(r, c);
+        let own = self.cell_look(ar, ac).and_then(|l| l.font.as_ref());
+        let head = self.is_header(ar);
+        let family = own.and_then(|f| f.family.clone()).unwrap_or_else(|| self.family.clone());
+        let style = own.and_then(|f| f.style.clone()).unwrap_or_else(|| if head { "Bold".to_string() } else { self.style.clone() });
+        let size = own.and_then(|f| f.size).unwrap_or(self.size).max(1.0);
+        let color = own.and_then(|f| f.color).unwrap_or(if head { self.header_color } else { self.color });
+        (family, style, size, color)
+    }
+    /// The table's own line: 0 its outline, 1 between rows, 2 between columns.
+    pub fn table_line(&self, which: usize) -> CellLine {
+        if self.rules.get(which).copied().unwrap_or(true) {
+            CellLine { width: self.border_w.max(0.0), color: self.border, style: self.line_style }
+        } else {
+            CellLine::NONE
+        }
+    }
+    /// A cell's own line on one side (0 left, 1 top, 2 right, 3 bottom).
+    fn own_side(&self, r: usize, c: usize, side: usize) -> Option<CellLine> {
+        let (ar, ac) = self.anchor(r, c);
+        let l = self.cell_look(ar, ac)?;
+        l.sides[side].or_else(|| l.border.map(|(color, width)| CellLine { width, color, style: LineKind::Solid }))
+    }
+    /// The line along the edge at the top of row `k` (k = rows: the table's bottom) in column
+    /// `c`; None when nothing shows there (inside a merged cell, or no line). The two cells'
+    /// own lines go over the table's; of two, the wider shows.
+    pub fn h_edge(&self, k: usize, c: usize) -> Option<CellLine> {
+        if c >= self.cols || k > self.rows || (k > 0 && k < self.rows && self.anchor(k - 1, c) == self.anchor(k, c)) {
+            return None;
+        }
+        let above = if k > 0 { self.own_side(k - 1, c, 3) } else { None };
+        let below = if k < self.rows { self.own_side(k, c, 1) } else { None };
+        let line = match (above, below) {
+            (Some(a), Some(b)) => Some(if b.width > a.width { b } else { a }),
+            (a, b) => a.or(b),
+        }
+        .unwrap_or_else(|| self.table_line(if k == 0 || k == self.rows { 0 } else { 1 }));
+        line.shows().then_some(line)
+    }
+    /// The line along the edge at the left of column `k` (k = cols: the table's right side) in
+    /// row `r`.
+    pub fn v_edge(&self, k: usize, r: usize) -> Option<CellLine> {
+        if r >= self.rows || k > self.cols || (k > 0 && k < self.cols && self.anchor(r, k - 1) == self.anchor(r, k)) {
+            return None;
+        }
+        let left = if k > 0 { self.own_side(r, k - 1, 2) } else { None };
+        let right = if k < self.cols { self.own_side(r, k, 0) } else { None };
+        let line = match (left, right) {
+            (Some(a), Some(b)) => Some(if b.width > a.width { b } else { a }),
+            (a, b) => a.or(b),
+        }
+        .unwrap_or_else(|| self.table_line(if k == 0 || k == self.cols { 0 } else { 2 }));
+        line.shows().then_some(line)
+    }
+    /// LibreOffice's «Disposición de líneas» on the cells from (r0, c0) to (r1, c1): which of
+    /// their outline and inner lines get `line` (the others none); `keep_inner` leaves the inner
+    /// ones as they are. The whole table changes its own lines instead.
+    pub fn set_borders(&mut self, r0: usize, c0: usize, r1: usize, c1: usize, outer: bool, inner_h: bool, inner_v: bool, keep_inner: bool, line: CellLine) {
+        let (r1, c1) = (r1.min(self.rows - 1), c1.min(self.cols - 1));
+        let whole = r0 == 0 && c0 == 0 && r1 == self.rows - 1 && c1 == self.cols - 1;
+        if whole {
+            self.border = line.color;
+            self.border_w = line.width;
+            self.line_style = line.style;
+            if keep_inner {
+                self.rules[0] = outer;
+            } else {
+                self.rules = [outer, inner_h, inner_v];
+            }
+            for l in &mut self.cell_looks {
+                l.border = None;
+                if keep_inner {
+                    if l.row == r0 {
+                        l.sides[1] = None;
+                    }
+                    if l.row == r1 {
+                        l.sides[3] = None;
+                    }
+                    if l.col == c0 {
+                        l.sides[0] = None;
+                    }
+                    if l.col == c1 {
+                        l.sides[2] = None;
+                    }
+                } else {
+                    l.sides = [None; 4];
+                }
+            }
+            self.tidy_looks();
+            return;
+        }
+        let pick = |on: bool| if on { line } else { CellLine::NONE };
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                if self.covered(r, c) {
+                    continue;
+                }
+                let span = self.merge_of(r, c).unwrap_or([r, c, r, c]);
+                let l = self.look_mut(r, c);
+                l.border = None;
+                let sides = [
+                    if span[1] == c0 { Some(pick(outer)) } else if keep_inner { l.sides[0] } else { Some(pick(inner_v)) },
+                    if span[0] == r0 { Some(pick(outer)) } else if keep_inner { l.sides[1] } else { Some(pick(inner_h)) },
+                    if span[3] == c1 { Some(pick(outer)) } else if keep_inner { l.sides[2] } else { Some(pick(inner_v)) },
+                    if span[2] == r1 { Some(pick(outer)) } else if keep_inner { l.sides[3] } else { Some(pick(inner_h)) },
+                ];
+                l.sides = sides;
+            }
+        }
+        // The neighbours' sides on the range's outline follow it.
+        for c in c0..=c1 {
+            if r0 > 0 && !self.covered(r0 - 1, c) {
+                let (ar, ac) = self.anchor(r0 - 1, c);
+                let l = self.look_mut(ar, ac);
+                l.sides[3] = None;
+            }
+            if r1 + 1 < self.rows {
+                let (ar, ac) = self.anchor(r1 + 1, c);
+                let l = self.look_mut(ar, ac);
+                l.sides[1] = None;
+            }
+        }
+        for r in r0..=r1 {
+            if c0 > 0 {
+                let (ar, ac) = self.anchor(r, c0 - 1);
+                let l = self.look_mut(ar, ac);
+                l.sides[2] = None;
+            }
+            if c1 + 1 < self.cols {
+                let (ar, ac) = self.anchor(r, c1 + 1);
+                let l = self.look_mut(ar, ac);
+                l.sides[0] = None;
+            }
+        }
+        self.tidy_looks();
+    }
+    /// LibreOffice's «Definido por el usuario»: one line of the cells from (r0, c0) to (r1, c1)
+    /// on or off — 0 left, 1 top, 2 right, 3 bottom of the range, 4 between its rows, 5 between
+    /// its columns.
+    pub fn set_border_line(&mut self, r0: usize, c0: usize, r1: usize, c1: usize, which: usize, line: CellLine) {
+        let (r1, c1) = (r1.min(self.rows - 1), c1.min(self.cols - 1));
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                if self.covered(r, c) {
+                    continue;
+                }
+                let span = self.merge_of(r, c).unwrap_or([r, c, r, c]);
+                let l = self.look_mut(r, c);
+                l.border = None;
+                match which {
+                    0 if span[1] == c0 => l.sides[0] = Some(line),
+                    1 if span[0] == r0 => l.sides[1] = Some(line),
+                    2 if span[3] == c1 => l.sides[2] = Some(line),
+                    3 if span[2] == r1 => l.sides[3] = Some(line),
+                    4 => {
+                        if span[0] > r0 {
+                            l.sides[1] = Some(line);
+                        }
+                        if span[2] < r1 {
+                            l.sides[3] = Some(line);
+                        }
+                    }
+                    5 => {
+                        if span[1] > c0 {
+                            l.sides[0] = Some(line);
+                        }
+                        if span[3] < c1 {
+                            l.sides[2] = Some(line);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // The neighbour's side across the range's outline goes with it.
+        let neighbours: Vec<(usize, usize, usize)> = match which {
+            0 if c0 > 0 => (r0..=r1).map(|r| (r, c0 - 1, 2)).collect(),
+            1 if r0 > 0 => (c0..=c1).map(|c| (r0 - 1, c, 3)).collect(),
+            2 if c1 + 1 < self.cols => (r0..=r1).map(|r| (r, c1 + 1, 0)).collect(),
+            3 if r1 + 1 < self.rows => (c0..=c1).map(|c| (r1 + 1, c, 1)).collect(),
+            _ => vec![],
+        };
+        for (r, c, side) in neighbours {
+            let (ar, ac) = self.anchor(r, c);
+            self.look_mut(ar, ac).sides[side] = None;
+        }
+        self.tidy_looks();
+    }
+    /// Whether one line of a range shows (see `set_border_line`): Some(true) all of it,
+    /// Some(false) none of it, None partly.
+    pub fn border_line_shows(&self, r0: usize, c0: usize, r1: usize, c1: usize, which: usize) -> Option<bool> {
+        let (r1, c1) = (r1.min(self.rows - 1), c1.min(self.cols - 1));
+        let mut seen: Vec<bool> = vec![];
+        match which {
+            0 | 2 => {
+                let k = if which == 0 { c0 } else { c1 + 1 };
+                for r in r0..=r1 {
+                    seen.push(self.v_edge(k, r).is_some());
+                }
+            }
+            1 | 3 => {
+                let k = if which == 1 { r0 } else { r1 + 1 };
+                for c in c0..=c1 {
+                    seen.push(self.h_edge(k, c).is_some());
+                }
+            }
+            4 => {
+                for k in r0 + 1..=r1 {
+                    for c in c0..=c1 {
+                        if self.anchor(k - 1, c) != self.anchor(k, c) {
+                            seen.push(self.h_edge(k, c).is_some());
+                        }
+                    }
+                }
+            }
+            _ => {
+                for k in c0 + 1..=c1 {
+                    for r in r0..=r1 {
+                        if self.anchor(r, k - 1) != self.anchor(r, k) {
+                            seen.push(self.v_edge(k, r).is_some());
+                        }
+                    }
+                }
+            }
+        }
+        if seen.is_empty() {
+            return Some(false);
+        }
+        if seen.iter().all(|v| *v) {
+            Some(true)
+        } else if seen.iter().all(|v| !*v) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+    /// The looks of row `from` copied to the new row `to` (an inserted row takes after its
+    /// neighbour).
+    fn copy_row_looks(&mut self, from: usize, to: usize) {
+        let copies: Vec<CellLook> = self.cell_looks.iter().filter(|l| l.row == from).map(|l| CellLook { row: to, ..l.clone() }).collect();
+        self.cell_looks.extend(copies);
+    }
+    fn copy_col_looks(&mut self, from: usize, to: usize) {
+        let copies: Vec<CellLook> = self.cell_looks.iter().filter(|l| l.col == from).map(|l| CellLook { col: to, ..l.clone() }).collect();
+        self.cell_looks.extend(copies);
     }
 }
 
 fn yes() -> bool {
     true
+}
+
+/// The kinds of PDF a document is saved as (Guardar como ▸ Tipo de PDF). All keep the editable
+/// document inside, as PressCraft reads it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PdfKind {
+    /// PDF/X-4 (ISO 15930-7): ready for print, with transparency, layers and colour profiles.
+    #[default]
+    X4,
+    /// PDF/A-3b (ISO 19005-3): for keeping, with the editable document attached.
+    A3b,
+    /// PDF 1.7 (ISO 32000-1): for any use.
+    Standard,
+}
+
+impl PdfKind {
+    pub const ALL: [PdfKind; 3] = [PdfKind::X4, PdfKind::A3b, PdfKind::Standard];
+    pub fn name(self) -> &'static str {
+        match self {
+            PdfKind::X4 => "PDF/X-4 (preimpresión)",
+            PdfKind::A3b => "PDF/A-3b (archivo)",
+            PdfKind::Standard => "PDF 1.7 (estándar)",
+        }
+    }
+    pub fn tip(self) -> &'static str {
+        match self {
+            PdfKind::X4 => "Para imprenta: conserva transparencias, capas y perfiles de color, con las marcas de PDF/X",
+            PdfKind::A3b => "Para archivar a largo plazo: PDF/A con el documento editable adjunto",
+            PdfKind::Standard => "Para cualquier uso: el PDF de siempre",
+        }
+    }
+}
+
+fn middle() -> VAlign {
+    VAlign::Center
+}
+
+fn all_rules() -> [bool; 3] {
+    [true; 3]
 }
 
 /// A picture or a graphic held by a table cell.
@@ -2069,6 +2669,10 @@ impl TableData {
             heads: 1,
             repeat_header: true,
             keep_whole: true,
+            valign: VAlign::Center,
+            line_style: LineKind::Solid,
+            rules: [true; 3],
+            pads: None,
             merges: vec![],
             objects: vec![],
             cell_looks: vec![],
@@ -2410,6 +3014,17 @@ impl TableData {
                 o.row += 1;
             }
         }
+        for l in &mut self.cell_looks {
+            if l.row >= at {
+                l.row += 1;
+            }
+        }
+        // Its cells look like the row it goes in front of (or, at the end, the last one).
+        if at < self.rows {
+            self.copy_row_looks(at + 1, at);
+        } else if at > 0 {
+            self.copy_row_looks(at - 1, at);
+        }
         // The new row as tall as the one it goes in front of (or the last); the table grows.
         let mut hs = self.row_heights();
         let h = hs.get(at).or(hs.last()).copied().unwrap_or(20.0);
@@ -2450,6 +3065,12 @@ impl TableData {
                 o.row -= 1;
             }
         }
+        self.cell_looks.retain(|l| l.row != at);
+        for l in &mut self.cell_looks {
+            if l.row > at {
+                l.row -= 1;
+            }
+        }
         let mut hs = self.row_heights();
         hs.remove(at);
         self.cells.drain(at * self.cols..(at + 1) * self.cols);
@@ -2471,6 +3092,16 @@ impl TableData {
             if o.col >= at {
                 o.col += 1;
             }
+        }
+        for l in &mut self.cell_looks {
+            if l.col >= at {
+                l.col += 1;
+            }
+        }
+        if at < self.cols {
+            self.copy_col_looks(at + 1, at);
+        } else if at > 0 {
+            self.copy_col_looks(at - 1, at);
         }
         // The new column as wide as the one it goes in front of (or the last); the table grows.
         let mut ws = self.col_widths();
@@ -2502,6 +3133,12 @@ impl TableData {
         for o in &mut self.objects {
             if o.col > at {
                 o.col -= 1;
+            }
+        }
+        self.cell_looks.retain(|l| l.col != at);
+        for l in &mut self.cell_looks {
+            if l.col > at {
+                l.col -= 1;
             }
         }
         let mut ws = self.col_widths();

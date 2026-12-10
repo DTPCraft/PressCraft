@@ -1,0 +1,22 @@
+SET UTF-8
+COMPOUNDBEGIN x
+COMPOUNDMIDDLE y
+COMPOUNDEND z
+COMPOUNDPERMITFLAG c
+ONLYINCOMPOUND o
+COMPOUNDMIN 2
+NEEDAFFIX h
+FORBIDDENWORD d
+CHECKCOMPOUNDDUP
+WORDCHARS -.
+
+BREAK 2
+BREAK -
+BREAK .
+
+# the linking s: allowed inside a compound (c), and it lets the word begin one (x)
+SFX S Y 1
+SFX S 0 s/xc .
+
+SFX F Y 1
+SFX F 0 en .

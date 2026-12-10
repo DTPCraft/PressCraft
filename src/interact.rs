@@ -272,7 +272,13 @@ impl App {
                 let tab = &self.docs[self.active];
                 let hit = tab.pages().get(page).and_then(|pg| hit_test(pg, pt, tol, true));
                 let hit_text = hit.filter(|id| matches!(tab.doc.get(*id).map(|n| &n.kind), Some(Kind::Text(_))));
-                if let Some(id) = hit_text {
+                let hit_table = hit.is_some_and(|id| matches!(tab.doc.get(id).map(|n| &n.kind), Some(Kind::Shape(s)) if matches!(s.geom, Geom::Table(_))));
+                if hit_table {
+                    // A table (in a text frame or on its own): its cells, as in Board — a click
+                    // types into one, a drag chooses several.
+                    self.docs[self.active].text = None;
+                    self.cell_press(page, pt, mods.shift);
+                } else if let Some(id) = hit_text {
                     self.begin_text_edit(id, Some(pt), mods.shift);
                     self.drag = Drag::TextSelect { node: id };
                 } else if self.type_on_outline(page, pt, tol * 1.5) {
@@ -290,7 +296,8 @@ impl App {
             // On the chosen object's gradient, its ends and stops are dragged; elsewhere a drag
             // lays a new gradient.
             Tool::Gradient => {
-                if !self.press_grad_handle(pos) {
+                // A pattern, texture, dots or procedural fill: its tile's handles first.
+                if !self.press_grad_handle(pos) && !self.press_fill_gizmo(pos) {
                     self.drag = Drag::GradientDrag { page, start: pt, cur: pt };
                 }
             }
@@ -1707,7 +1714,7 @@ impl App {
         tab.snapshot("Texto artístico");
         let sid = tab.doc.new_id();
         let id = tab.doc.new_id();
-        tab.doc.stories.push(Story { id: sid, paras: vec![Para::new("", "[Párrafo básico]", fmt.clone(), ParaFmt::default())], frames: vec![id] });
+        tab.doc.stories.push(Story::new(sid, vec![Para::new("", "[Párrafo básico]", fmt.clone(), ParaFmt::default())], vec![id]));
         let t = TextData { kind: TextKind::Artistic, w: 10.0, h: fmt.size * 1.2, xf: Xf::translate(pt.x, pt.y - fmt.size * 0.9), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
         tab.insert(page, Node::new(id, "Texto artístico", Kind::Text(t)));
         tab.text = Some(TextEdit { node: id, story: sid, caret: (0, 0), anchor: (0, 0) });
@@ -1978,16 +1985,32 @@ impl App {
                     let inv = s.xf.a().inverse();
                     let (ls, le) = (inv * start, inv * end);
                     let u = |p: Point| [(p.x - bb.x0) / bb.width().max(1e-6), (p.y - bb.y0) / bb.height().max(1e-6)];
-                    // Patterns and textures: the drag sets the motif's angle and size.
+                    // Patterns, textures, dots and procedural fills: the drag starts the motif where
+                    // it starts, and sets its size (and angle) by its length (and direction).
+                    let d = le - ls;
+                    let (len, deg) = (d.hypot().max(2.0), d.y.atan2(d.x).to_degrees());
                     match &mut s.fill {
                         Paint::Pattern(p) => {
-                            let d = end - start;
-                            p.angle = d.y.atan2(d.x).to_degrees();
-                            p.scale = d.hypot().max(2.0);
+                            p.offset = [ls.x, ls.y];
+                            p.angle = deg;
+                            p.scale = len;
                             continue;
                         }
                         Paint::Texture(t) => {
-                            t.scale = (end - start).hypot().max(2.0);
+                            t.offset = [ls.x, ls.y];
+                            t.scale = len;
+                            continue;
+                        }
+                        Paint::Dots(dt) => {
+                            dt.offset = [ls.x, ls.y];
+                            dt.angle = deg;
+                            dt.spacing = len.max(dt.size * 0.5);
+                            continue;
+                        }
+                        Paint::Procedural(pf) => {
+                            pf.offset = [ls.x, ls.y];
+                            pf.angle = deg;
+                            pf.scale = len;
                             continue;
                         }
                         Paint::Mesh(_) => continue,

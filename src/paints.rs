@@ -547,6 +547,157 @@ pub fn pattern_tile(pf: &PatternFill, k: f64) -> Pixmap {
                 pb.push_circle(cx + dx * r, cy + dy * r, r);
             }
         }
+        PatternKind::Argyle => {
+            // A diamond filling the tile, thin dashed lines crossing over it.
+            let mut d = tiny_skia::PathBuilder::new();
+            d.move_to(s / 2.0, 0.0);
+            d.line_to(s, s / 2.0);
+            d.line_to(s / 2.0, s);
+            d.line_to(0.0, s / 2.0);
+            d.close();
+            if let Some(p) = d.finish() {
+                pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            let mut st = tiny_skia::PathBuilder::new();
+            st.move_to(0.0, 0.0);
+            st.line_to(s, s);
+            st.move_to(s, 0.0);
+            st.line_to(0.0, s);
+            if let Some(p) = st.finish() {
+                let mut thin = paint.clone();
+                thin.set_color(skia_color(pf.bg));
+                let stroke = tiny_skia::Stroke { width: (line_w * 0.45).max(0.8), dash: tiny_skia::StrokeDash::new(vec![s * 0.05, s * 0.05], 0.0), ..Default::default() };
+                pm.stroke_path(&p, &thin, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Quatrefoil => {
+            let mut st = tiny_skia::PathBuilder::new();
+            let (cx, cy, r) = (s / 2.0, s / 2.0, s * 0.17);
+            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+                st.push_circle(cx + dx * r, cy + dy * r, r);
+            }
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Trellis => {
+            // A Moroccan trellis: bulging curves from each side's middle round the tile.
+            let mut st = tiny_skia::PathBuilder::new();
+            st.move_to(0.0, s * 0.5);
+            st.cubic_to(s * 0.25, s * 0.5, s * 0.25, 0.0, s * 0.5, 0.0);
+            st.cubic_to(s * 0.75, 0.0, s * 0.75, s * 0.5, s, s * 0.5);
+            st.move_to(0.0, s * 0.5);
+            st.cubic_to(s * 0.25, s * 0.5, s * 0.25, s, s * 0.5, s);
+            st.cubic_to(s * 0.75, s, s * 0.75, s * 0.5, s, s * 0.5);
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w * 1.2, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Seigaiha => {
+            // Japanese waves: fans of rings, each row over the one behind it.
+            let mut back = paint.clone();
+            back.set_color(skia_color(pf.bg));
+            for (cx, cy) in [(0.0, 0.0), (s, 0.0), (s * 0.5, s * 0.5), (0.0, s), (s, s)] {
+                let mut f = tiny_skia::PathBuilder::new();
+                f.push_circle(cx, cy, s * 0.5);
+                if let Some(p) = f.finish() {
+                    pm.fill_path(&p, &back, FillRule::Winding, Transform::identity(), None);
+                }
+                let mut st = tiny_skia::PathBuilder::new();
+                for k in [0.48f32, 0.34, 0.2] {
+                    st.push_circle(cx, cy, s * k);
+                }
+                if let Some(p) = st.finish() {
+                    let stroke = tiny_skia::Stroke { width: line_w * 0.8, ..Default::default() };
+                    pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+                }
+            }
+        }
+        PatternKind::Ogee => {
+            let mut st = tiny_skia::PathBuilder::new();
+            st.move_to(s * 0.5, 0.0);
+            st.cubic_to(s * 0.5, s * 0.25, s, s * 0.25, s, s * 0.5);
+            st.cubic_to(s, s * 0.75, s * 0.5, s * 0.75, s * 0.5, s);
+            st.cubic_to(s * 0.5, s * 0.75, 0.0, s * 0.75, 0.0, s * 0.5);
+            st.cubic_to(0.0, s * 0.25, s * 0.5, s * 0.25, s * 0.5, 0.0);
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Truchet => {
+            // Quarter circles in four squares, turned alternately (Truchet tiles).
+            let h = s / 2.0;
+            let k = 0.552_284_8f32;
+            let mut st = tiny_skia::PathBuilder::new();
+            let mut quarter = |st: &mut tiny_skia::PathBuilder, cx: f32, cy: f32, r: f32, a0: f32| {
+                let (s0, c0) = a0.sin_cos();
+                let (s1, c1) = (a0 + std::f32::consts::FRAC_PI_2).sin_cos();
+                st.move_to(cx + r * c0, cy + r * s0);
+                st.cubic_to(cx + r * c0 - k * r * s0, cy + r * s0 + k * r * c0, cx + r * c1 + k * r * s1, cy + r * s1 - k * r * c1, cx + r * c1, cy + r * s1);
+            };
+            for i in 0..2 {
+                for j in 0..2 {
+                    let (x0, y0) = (i as f32 * h, j as f32 * h);
+                    let half = std::f32::consts::FRAC_PI_2;
+                    if (i + j) % 2 == 0 {
+                        quarter(&mut st, x0, y0, h / 2.0, 0.0);
+                        quarter(&mut st, x0 + h, y0 + h, h / 2.0, half * 2.0);
+                    } else {
+                        quarter(&mut st, x0 + h, y0, h / 2.0, half);
+                        quarter(&mut st, x0, y0 + h, h / 2.0, half * 3.0);
+                    }
+                }
+            }
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w * 1.3, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        PatternKind::Pinwheel => {
+            let c = s / 2.0;
+            for (ax, ay, bx, by) in [(0.0, 0.0, c, 0.0), (s, 0.0, s, c), (s, s, c, s), (0.0, s, 0.0, c)] {
+                pb.move_to(ax, ay);
+                pb.line_to(bx, by);
+                pb.line_to(c, c);
+                pb.close();
+            }
+        }
+        PatternKind::Lattice => {
+            let w = line_w * 2.2;
+            rect(&mut pb, 0.0, s / 2.0 - w / 2.0, s, w);
+            rect(&mut pb, s / 2.0 - w / 2.0, 0.0, w, s);
+        }
+        PatternKind::Arrows => {
+            let (y0, y1, ym) = (s * 0.25, s * 0.75, s * 0.5);
+            pb.move_to(s * 0.15, y0);
+            pb.line_to(s * 0.45, y0);
+            pb.line_to(s * 0.8, ym);
+            pb.line_to(s * 0.45, y1);
+            pb.line_to(s * 0.15, y1);
+            pb.line_to(s * 0.5, ym);
+            pb.close();
+        }
+        PatternKind::Spirals => {
+            let mut st = tiny_skia::PathBuilder::new();
+            let (cx, cy) = (s / 2.0, s / 2.0);
+            for i in 0..=72 {
+                let t = i as f32 / 72.0 * std::f32::consts::TAU * 2.5;
+                let r = s * 0.42 * (i as f32 / 72.0);
+                let (x, y) = (cx + r * t.cos(), cy + r * t.sin());
+                if i == 0 {
+                    st.move_to(x, y);
+                } else {
+                    st.line_to(x, y);
+                }
+            }
+            if let Some(p) = st.finish() {
+                let stroke = tiny_skia::Stroke { width: line_w, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+        }
     }
     if let Some(p) = pb.finish() {
         pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
@@ -705,6 +856,46 @@ pub fn texture_value(t: &TextureFill, x: f64, y: f64) -> f32 {
             let line = 1.0 - ((d2 - d1) * 7.0).min(1.0);
             (line * line) as f32
         }
+        TextureKind::Fur => {
+            // Long hairs: noise stretched one way, with darker roots.
+            let n = fbm(u * 1.5, v * 9.0, t.seed, 4);
+            let streak = turbulence(u * 3.0, v * 14.0, t.seed ^ 5, 3);
+            (n * 0.6 + streak * 0.4).powf(1.2).clamp(0.0, 1.0)
+        }
+        TextureKind::Bark => {
+            let n = fbm(u * 4.0, v * 0.8, t.seed, 5) as f64;
+            (((n * 10.0).sin().abs()).powf(0.4) * 0.85 + fbm(u * 9.0, v * 9.0, t.seed ^ 3, 2) as f64 * 0.15) as f32
+        }
+        TextureKind::Crumpled => {
+            let (d1, d2) = cells(u * 2.5, v * 2.5, t.seed);
+            let ridge = (d2 - d1).min(1.0) as f32;
+            (0.55 + 0.4 * ridge - 0.15 * fbm(u * 8.0, v * 8.0, t.seed ^ 11, 3)).clamp(0.0, 1.0)
+        }
+        TextureKind::Ice => {
+            let (d1, d2) = cells(u * 1.8, v * 1.8, t.seed);
+            let edge = 1.0 - ((d2 - d1) * 10.0).min(1.0);
+            (0.55 * fbm(u * 3.0, v * 3.0, t.seed ^ 2, 4) + 0.45 * edge as f32).clamp(0.0, 1.0)
+        }
+        TextureKind::Moss => {
+            let n = fbm(u * 6.0, v * 6.0, t.seed, 5);
+            let patches = fbm(u * 1.2, v * 1.2, t.seed ^ 3, 3);
+            (n * 0.6 + patches * 0.4).powf(1.3)
+        }
+        TextureKind::Strata => {
+            let w = fbm(u * 0.8, v * 0.8, t.seed, 4) as f64;
+            ((((v * 4.0 + w * 3.0) * std::f64::consts::PI).sin() * 0.5 + 0.5) * 0.8 + fbm(u * 6.0, v * 6.0, t.seed ^ 9, 2) as f64 * 0.2) as f32
+        }
+        TextureKind::Burlap => {
+            let tau = std::f64::consts::TAU;
+            let a = (u * 8.0 * tau).sin() * 0.5 + 0.5;
+            let b = (v * 8.0 * tau).sin() * 0.5 + 0.5;
+            (a.max(b) as f32 * 0.7 + fbm(u * 20.0, v * 20.0, t.seed, 2) * 0.3).clamp(0.0, 1.0)
+        }
+        TextureKind::Snow => {
+            let n = fbm(u * 2.0, v * 2.0, t.seed, 4);
+            let sparkle = if hash((u * 40.0) as i32, (v * 40.0) as i32, t.seed) > 0.985 { 1.0 } else { 0.0 };
+            (0.8 + 0.15 * n + 0.05 * sparkle).min(1.0)
+        }
     }
 }
 
@@ -833,6 +1024,49 @@ pub fn proc_value(p: &ProcFill, x: f64, y: f64) -> f32 {
             let n = fbm(u * 1.5, v * 1.5, seed, oct) as f64;
             let w = ((n * 18.0).sin().abs()).powf(0.15);
             (1.0 - w) as f32
+        }
+        ProcKind::Ripples => {
+            let r = (u * u + v * v).sqrt();
+            ((r * TAU * 4.0 + fbm(u, v, seed, oct) as f64 * 2.0).sin() * 0.5 + 0.5) as f32
+        }
+        ProcKind::Contours => {
+            // Lines of equal height on a noise landscape (a map's contours).
+            let n = fbm(u * 0.8, v * 0.8, seed, oct) as f64;
+            let f = (n * 12.0).fract();
+            let d = f.min(1.0 - f) * 2.0;
+            (1.0 - (d * 6.0).min(1.0)) as f32
+        }
+        ProcKind::Crystals => {
+            let (d1, _) = cells(u * 2.0, v * 2.0, seed);
+            (d1 as f32 * 1.2 + hash((u * 2.0).floor() as i32, (v * 2.0).floor() as i32, seed) * 0.3).min(1.0)
+        }
+        ProcKind::Nebula => {
+            let n = fbm(u * 0.7, v * 0.7, seed, oct);
+            let t = turbulence(u * 1.5 + n as f64, v * 1.5, seed ^ 7, oct);
+            (n * 0.6 + t * 0.4).powf(1.4)
+        }
+        ProcKind::Zebra => {
+            let w = fbm(u * 0.6, v * 0.6, seed, oct.min(4)) as f64 * 4.0;
+            ((((u * 3.0 + w) * PI).sin() * 4.0).clamp(-1.0, 1.0) * 0.5 + 0.5) as f32
+        }
+        ProcKind::Bubbles => {
+            let (d1, _) = cells(u * 1.5, v * 1.5, seed);
+            let ring = 1.0 - ((d1 - 0.35).abs() * 12.0).min(1.0);
+            (ring as f32 * 0.9 + if d1 < 0.3 { 0.1 } else { 0.0 }).min(1.0)
+        }
+        ProcKind::Warp => {
+            // A checkerboard bent by noise.
+            let wu = u + fbm(u, v, seed, oct) as f64 * 1.5;
+            let wv = v + fbm(u + 5.2, v + 1.3, seed, oct) as f64 * 1.5;
+            if (wu.floor() as i64 + wv.floor() as i64).rem_euclid(2) == 0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ProcKind::Aurora => {
+            let curtain = ((u * 1.5 + fbm(u * 0.5, v * 0.3, seed, oct) as f64 * 4.0) * PI).sin().abs().powf(4.0);
+            (curtain as f32 * (0.4 + 0.6 * fbm(u * 0.3, v * 2.0, seed ^ 3, 3))).clamp(0.0, 1.0)
         }
     };
     (((raw - 0.5) as f64 * p.contrast.clamp(0.0, 3.0) + 0.5).clamp(0.0, 1.0)) as f32
@@ -966,6 +1200,43 @@ fn dot(pb: &mut tiny_skia::PathBuilder, shape: DotShape, c: kurbo::Point, r: f64
                 })
                 .collect();
             poly(pb, &pts);
+        }
+        DotShape::Octagon => {
+            let pts: Vec<(f32, f32)> = (0..8).map(|i| std::f32::consts::FRAC_PI_8 + i as f32 * std::f32::consts::TAU / 8.0).map(|t| (r * t.cos(), r * t.sin())).collect();
+            poly(pb, &pts);
+        }
+        DotShape::Pentagon => {
+            let pts: Vec<(f32, f32)> = (0..5).map(|i| -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0).map(|t| (r * t.cos(), r * t.sin())).collect();
+            poly(pb, &pts);
+        }
+        DotShape::Plus => {
+            let w = r * 0.18;
+            poly(pb, &[(-w, -r), (w, -r), (w, -w), (r, -w), (r, w), (w, w), (w, r), (-w, r), (-w, w), (-r, w), (-r, -w), (-w, -w)]);
+        }
+        DotShape::Asterisk => {
+            // Three thin bars through the middle.
+            let w = r * 0.14;
+            for k in 0..3 {
+                let t = k as f32 * std::f32::consts::PI / 3.0;
+                let (c, s) = (t.cos(), t.sin());
+                let rot = |x: f32, y: f32| (x * c - y * s, x * s + y * c);
+                poly(pb, &[rot(-r, -w), rot(r, -w), rot(r, w), rot(-r, w)]);
+            }
+        }
+        DotShape::Moon => {
+            // A crescent: the outer circle's left side, then the inner circle's left side back.
+            let mut pts: Vec<(f32, f32)> = (0..=20).map(|i| (40.0f32 + i as f32 * 14.0).to_radians()).map(|t| (r * t.cos(), r * t.sin())).collect();
+            let rr = r * 0.766;
+            pts.extend((0..=20).map(|i| (303.0f32 - i as f32 * (246.0 / 20.0)).to_radians()).map(|t| (r * 0.35 + rr * t.cos(), rr * t.sin())));
+            poly(pb, &pts);
+        }
+        DotShape::Flower => {
+            let pr = r * 0.42;
+            for i in 0..5 {
+                let t = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0;
+                let (px, py) = at(t.cos() * r * 0.55, t.sin() * r * 0.55);
+                pb.push_circle(px, py, pr);
+            }
         }
     }
 }

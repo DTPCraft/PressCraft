@@ -127,7 +127,7 @@ fn text_node(doc: &mut Document, t: &pr::TextItem) -> Option<Node> {
     let fmt = CharFmt { family, style: style.into(), size: t.size.clamp(0.5, 2000.0), color, ..CharFmt::default() };
     let sid = doc.new_id();
     let id = doc.new_id();
-    doc.stories.push(Story { id: sid, paras: vec![Para::new(&text, "[Párrafo básico]", fmt.clone(), ParaFmt::default())], frames: vec![id] });
+    doc.stories.push(Story::new(sid, vec![Para::new(&text, "[Párrafo básico]", fmt.clone(), ParaFmt::default())], vec![id]));
     let xf = t.xf * Affine::translate((0.0, -fmt.size * 0.9));
     let td = TextData { kind: TextKind::Artistic, w: t.advance.max(fmt.size), h: fmt.size * 1.2, xf: Xf::from(xf), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
     let short: String = text.chars().take(32).collect();

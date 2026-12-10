@@ -55,14 +55,18 @@ impl App {
         section(ui, &pal, "Matriz de repetición", None, |ui| self.repeat_section(ui));
         section(ui, &pal, "Organizar", None, |ui| self.arrange_section(ui, &sel));
         section(ui, &pal, "Alinear y distribuir", None, |ui| self.align_section(ui, sel.len(), nodes_chosen));
-        // A text's letters (its type and paragraphs) folded below.
-        if sel.iter().any(|n| matches!(n.kind, Kind::Text(_))) {
-            fold_section(ui, &pal, "prop-char", "Carácter", false, |ui| self.panel_character(ui));
-            fold_section(ui, &pal, "prop-para", "Párrafo", false, |ui| self.panel_paragraph(ui));
-        }
-        if sel.len() == 1 {
-            section(ui, &pal, "Extruir", None, |ui| self.vfx_parts(ui, true, false));
-        }
+        // A text's letters (its type and paragraphs) folded below; dimmed when no text is chosen.
+        let has_text = sel.iter().any(|n| matches!(n.kind, Kind::Text(_)));
+        fold_section(ui, &pal, "prop-char", "Carácter", false, |ui| {
+            ui.add_enabled_ui(has_text, |ui| self.panel_character(ui));
+        });
+        fold_section(ui, &pal, "prop-para", "Párrafo", false, |ui| {
+            ui.add_enabled_ui(has_text, |ui| self.panel_paragraph(ui));
+        });
+        // Extrusion works on one object at a time.
+        section(ui, &pal, "Extruir", None, |ui| {
+            ui.add_enabled_ui(sel.len() == 1, |ui| self.vfx_parts(ui, true, false));
+        });
         section(ui, &pal, "Efectos", None, |ui| self.vfx_parts(ui, false, true));
     }
 

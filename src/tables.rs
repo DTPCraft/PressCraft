@@ -1,14 +1,24 @@
-//! Drawing tables: the background, the header row and alternate row tints, the rules between
-//! cells, and each cell's text set in the table's font, wrapped to the cell's width and clipped
-//! to it.
+//! Drawing tables: the background, the header rows and alternate row tints, each cell's own
+//! fill, its picture or graphic, its text (in its own type, aligned across and down inside its
+//! padding, wrapped and clipped to the cell) and the lines along the cells' sides (a cell's own
+//! line over the table's, in its style: dashes, dots or two lines). One plan (`plan`) draws the
+//! same table on the Lienzo and in PDF (pdfwrite.rs).
 
 use crate::model::*;
 use crate::render::{skia_color, skia_xf, to_skia_path, Ctx};
-use kurbo::{Affine, Rect};
+use crate::text::{FontData, FontDb};
+use kurbo::{Affine, BezPath, Rect};
+use std::sync::Arc;
 use tiny_skia::{FillRule, Mask, Pixmap};
 
 /// Lines of a cell's text (greedy word wrap) with their widths, in points at `size`.
-pub fn wrap(font: &crate::text::FontData, text: &str, size: f64, width: f64) -> Vec<(String, f64)> {
+pub fn wrap(font: &FontData, text: &str, size: f64, width: f64) -> Vec<(String, f64)> {
+    wrap_paras(font, text, size, width).into_iter().map(|(l, w, _)| (l, w)).collect()
+}
+
+/// The same, each line also saying whether it ends its paragraph (justified text spreads the
+/// others).
+pub fn wrap_paras(font: &FontData, text: &str, size: f64, width: f64) -> Vec<(String, f64, bool)> {
     let measure = |s: &str| font.shape(s).iter().map(|g| g.adv).sum::<f64>() * size;
     let mut out = vec![];
     for para in text.split('\n') {
@@ -17,42 +27,240 @@ pub fn wrap(font: &crate::text::FontData, text: &str, size: f64, width: f64) -> 
             let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
             if !line.is_empty() && measure(&cand) > width {
                 let w = measure(&line);
-                out.push((std::mem::take(&mut line), w));
+                out.push((std::mem::take(&mut line), w, false));
                 line = word.to_string();
             } else {
                 line = cand;
             }
         }
         let w = measure(&line);
-        out.push((line, w));
+        out.push((line, w, true));
     }
     out
 }
 
-pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Option<&Mask>) {
-    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
-    let fill_rect = |target: &mut Pixmap, paint: &mut tiny_skia::Paint, r: Rect, c: Rgba| {
-        if let Some(sp) = to_skia_path(&kurbo::Shape::to_path(&r, 0.1)) {
-            paint.set_color(skia_color(c));
-            target.fill_path(&sp, paint, FillRule::Winding, skia_xf(a), clip);
-        }
-    };
-    fill_rect(target, &mut paint, Rect::new(0.0, 0.0, t.w, t.h), t.fill);
+/// One cell's text, laid out: its box (the clip), font, size, colour and runs (the text, the x
+/// where it starts and its baseline).
+pub struct CellText {
+    pub clip: Rect,
+    pub font: Arc<FontData>,
+    pub size: f64,
+    pub color: Rgba,
+    pub runs: Vec<(String, f64, f64)>,
+}
+
+/// A line to stroke along cells: its path, width, colour, dashes and whether its ends are
+/// square (unbroken lines, so corners close).
+pub struct PlanLine {
+    pub path: BezPath,
+    pub width: f64,
+    pub color: Rgba,
+    pub dashes: Vec<f64>,
+    pub square: bool,
+}
+
+/// What a table draws, back to front: fills, then (the caller's pictures and graphics) texts and
+/// lines, in the table's own units.
+pub struct TablePlan {
+    pub fills: Vec<(Rect, Rgba)>,
+    pub texts: Vec<CellText>,
+    pub lines: Vec<PlanLine>,
+}
+
+/// The face for a cell's type: its family and style, else the family's bold or regular, else
+/// the app's default family.
+pub fn face_for(fonts: &FontDb, family: &str, style: &str) -> Option<Arc<FontData>> {
+    fonts
+        .face(family, style)
+        .or_else(|| if style.contains("Bold") || style.contains("Negrita") { fonts.face(family, "Bold") } else { None })
+        .or_else(|| fonts.face(family, "Regular"))
+        .or_else(|| fonts.face(crate::text::DEFAULT_FAMILY, style))
+        .or_else(|| fonts.face(crate::text::DEFAULT_FAMILY, "Regular"))
+        .or_else(|| fonts.face("Helvetica", "Regular"))
+}
+
+/// The table's plan: fills, each cell's text and the lines.
+pub fn plan(t: &TableData, fonts: &FontDb) -> TablePlan {
+    TablePlan { fills: fills(t), texts: texts(t, fonts), lines: lines(t) }
+}
+
+fn fills(t: &TableData) -> Vec<(Rect, Rgba)> {
+    let mut out = vec![(Rect::new(0.0, 0.0, t.w, t.h), t.fill)];
     let heads = t.header_count();
     for r in 0..t.rows {
         let row = Rect::new(0.0, t.row_y(r), t.w, t.row_y(r + 1));
         if r < heads {
-            fill_rect(target, &mut paint, row, t.header_fill);
+            out.push((row, t.header_fill));
         } else if let Some(s) = t.stripe {
             if (r - heads) % 2 == 1 {
-                fill_rect(target, &mut paint, row, s);
+                out.push((row, s));
             }
         }
     }
     // Cells with a fill of their own.
     for l in &t.cell_looks {
         if let (Some(c), true) = (l.fill, l.row < t.rows && l.col < t.cols && !t.covered(l.row, l.col)) {
-            fill_rect(target, &mut paint, t.span_rect(l.row, l.col), c);
+            out.push((t.span_rect(l.row, l.col), c));
+        }
+    }
+    out
+}
+
+fn texts(t: &TableData, fonts: &FontDb) -> Vec<CellText> {
+    let mut out = vec![];
+    for r in 0..t.rows {
+        for c in 0..t.cols {
+            if t.covered(r, c) {
+                continue;
+            }
+            let text = t.display(r, c);
+            if text.is_empty() {
+                continue;
+            }
+            let (family, style, size, color) = t.cell_font(r, c);
+            let Some(font) = face_for(fonts, &family, &style) else { continue };
+            let inner = t.cell_inner(r, c);
+            if inner.width() <= 1.0 || inner.height() <= 0.5 {
+                continue;
+            }
+            let (align, valign) = t.cell_align(r, c);
+            // Numbers line up on the right in body cells (as spreadsheets do), unless the cell or
+            // the table is aligned otherwise.
+            let own = t.cell_look(r, c).is_some_and(|l| l.halign.is_some());
+            let numeric = !t.is_header(r) && !own && align == Align::Left && crate::chart::parse_number(&text).is_some();
+            let lines = wrap_paras(&font, &text, size, inner.width());
+            let n = lines.len().max(1);
+            let lh = size * 1.2;
+            let total = lh * n as f64;
+            // Each line's glyphs centred in its slot.
+            let (asc, desc) = (font.ascent.clamp(0.5, 1.2), font.descent.abs().min(0.6));
+            let first = (lh - size * (asc + desc)) / 2.0 + size * asc;
+            let (top, step) = match valign {
+                VAlign::Top => (inner.y0, lh),
+                VAlign::Bottom => ((inner.y1 - total).max(inner.y0), lh),
+                VAlign::Justify if n > 1 && inner.height() > total => (inner.y0, lh + (inner.height() - total) / (n - 1) as f64),
+                _ => ((inner.y0 + (inner.height() - total) / 2.0).max(inner.y0), lh),
+            };
+            let measure = |s: &str| font.shape(s).iter().map(|g| g.adv).sum::<f64>() * size;
+            let mut runs = vec![];
+            for (i, (line, lw, ends)) in lines.iter().enumerate() {
+                let y = top + first + step * i as f64;
+                let spread = match align {
+                    Align::Justify | Align::JustifyCenter | Align::JustifyRight => !ends,
+                    Align::JustifyAll => true,
+                    _ => false,
+                } && line.trim().contains(' ');
+                if spread {
+                    let words: Vec<&str> = line.split(' ').filter(|w| !w.is_empty()).collect();
+                    let widths: Vec<f64> = words.iter().map(|w| measure(w)).collect();
+                    let gaps = (words.len().max(2) - 1) as f64;
+                    let extra = ((inner.width() - widths.iter().sum::<f64>()) / gaps).max(0.0);
+                    let mut x = inner.x0;
+                    for (w, ww) in words.iter().zip(&widths) {
+                        runs.push((w.to_string(), x, y));
+                        x += ww + extra;
+                    }
+                    continue;
+                }
+                let x = match align {
+                    Align::Center | Align::JustifyCenter => inner.x0 + (inner.width() - lw) / 2.0,
+                    Align::Right | Align::JustifyRight => inner.x1 - lw,
+                    _ if numeric => inner.x1 - lw,
+                    _ => inner.x0,
+                };
+                runs.push((line.clone(), x, y));
+            }
+            out.push(CellText { clip: t.span_rect(r, c), font, size, color, runs });
+        }
+    }
+    out
+}
+
+/// The lines along the cells' sides, in runs of the same line, thinnest first (so a wider line
+/// shows over a thinner one where they cross).
+fn lines(t: &TableData) -> Vec<PlanLine> {
+    // (horizontal?, the edge's coordinate, from, to, line)
+    let mut runs: Vec<(bool, f64, f64, f64, CellLine)> = vec![];
+    for k in 0..=t.rows {
+        let y = if k == t.rows { t.h } else { t.row_y(k) };
+        let mut cur: Option<(f64, f64, CellLine)> = None;
+        for c in 0..t.cols {
+            let (x0, x1) = (t.col_x(c), t.col_x(c + 1));
+            let e = t.h_edge(k, c);
+            match (e, cur.as_mut()) {
+                (Some(l), Some(run)) if run.2 == l && (run.1 - x0).abs() < 1e-9 => run.1 = x1,
+                _ => {
+                    if let Some((a, b, l)) = cur.take() {
+                        runs.push((true, y, a, b, l));
+                    }
+                    cur = e.map(|l| (x0, x1, l));
+                }
+            }
+        }
+        if let Some((a, b, l)) = cur.take() {
+            runs.push((true, y, a, b, l));
+        }
+    }
+    for k in 0..=t.cols {
+        let x = if k == t.cols { t.w } else { t.col_x(k) };
+        let mut cur: Option<(f64, f64, CellLine)> = None;
+        for r in 0..t.rows {
+            let (y0, y1) = (t.row_y(r), t.row_y(r + 1));
+            let e = t.v_edge(k, r);
+            match (e, cur.as_mut()) {
+                (Some(l), Some(run)) if run.2 == l && (run.1 - y0).abs() < 1e-9 => run.1 = y1,
+                _ => {
+                    if let Some((a, b, l)) = cur.take() {
+                        runs.push((false, x, a, b, l));
+                    }
+                    cur = e.map(|l| (y0, y1, l));
+                }
+            }
+        }
+        if let Some((a, b, l)) = cur.take() {
+            runs.push((false, x, a, b, l));
+        }
+    }
+    runs.sort_by(|a, b| a.4.width.total_cmp(&b.4.width));
+    let mut out = vec![];
+    let seg = |horizontal: bool, at: f64, a: f64, b: f64| -> BezPath {
+        let mut p = BezPath::new();
+        if horizontal {
+            p.move_to((a, at));
+            p.line_to((b, at));
+        } else {
+            p.move_to((at, a));
+            p.line_to((at, b));
+        }
+        p
+    };
+    for (horizontal, at, a, b, l) in runs {
+        match l.style.double() {
+            Some((s1, _, s2)) => {
+                // Two lines inside the line's width, reaching its corners.
+                let (w1, w2) = (l.width * s1, l.width * s2);
+                let half = l.width / 2.0;
+                for (off, w) in [(-half + w1 / 2.0, w1), (half - w2 / 2.0, w2)] {
+                    out.push(PlanLine { path: seg(horizontal, at + off, a - half, b + half), width: w.max(0.1), color: l.color, dashes: vec![], square: false });
+                }
+            }
+            None => {
+                let dashes = l.style.dashes(l.width);
+                let square = dashes.is_empty();
+                out.push(PlanLine { path: seg(horizontal, at, a, b), width: l.width, color: l.color, dashes, square });
+            }
+        }
+    }
+    out
+}
+
+pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Option<&Mask>) {
+    let plan = plan(t, ctx.fonts);
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    for (r, c) in &plan.fills {
+        if let Some(sp) = to_skia_path(&kurbo::Shape::to_path(r, 0.1)) {
+            paint.set_color(skia_color(*c));
+            target.fill_path(&sp, &paint, FillRule::Winding, skia_xf(a), clip);
         }
     }
     // A cell's own clip (its box, merged cells together).
@@ -73,7 +281,7 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
             continue;
         }
         let cell = t.span_rect(o.row, o.col);
-        let inner = cell.inset(-t.pad);
+        let inner = t.cell_inner(o.row, o.col);
         if inner.width() <= 1.0 || inner.height() <= 1.0 {
             continue;
         }
@@ -107,93 +315,69 @@ pub fn draw(ctx: &Ctx, target: &mut Pixmap, t: &TableData, a: Affine, clip: Opti
             }
         }
     }
-    // Cell text (what formulas compute).
-    let face = ctx.fonts.face(&t.family, &t.style).or_else(|| ctx.fonts.face("Helvetica", "Regular"));
-    let bold = ctx.fonts.face(&t.family, "Bold").or_else(|| face.clone());
-    if let Some(face) = face {
-        for r in 0..t.rows {
-            for c in 0..t.cols {
-                if t.covered(r, c) {
-                    continue;
+    // Cell text (what formulas compute), each in its cell's type and clipped to it.
+    for ct in &plan.texts {
+        let cell_clip = cell_mask(target, ct.clip);
+        paint.set_color(skia_color(ct.color));
+        for (run, x0, y) in &ct.runs {
+            let mut x = *x0;
+            for g in ct.font.shape(run).iter() {
+                if let Some(gp) = ct.font.glyph_path(g.gid) {
+                    let ga = a * Affine::translate((x + g.dx * ct.size, y - g.dy * ct.size)) * Affine::scale(ct.size);
+                    target.fill_path(&gp, &paint, FillRule::Winding, skia_xf(ga), cell_clip.as_ref());
                 }
-                let text = t.display(r, c);
-                if text.is_empty() {
-                    continue;
-                }
-                let head = r < heads;
-                let font = if head { bold.clone().unwrap_or(face.clone()) } else { face.clone() };
-                let cell = t.span_rect(r, c);
-                let inner = cell.inset(-t.pad);
-                if inner.width() <= 1.0 || inner.height() <= 1.0 {
-                    continue;
-                }
-                let lines = wrap(&font, &text, t.size, inner.width());
-                let lh = t.size * 1.2;
-                let total = lh * lines.len() as f64;
-                let mut y = inner.y0 + ((inner.height() - total) / 2.0).max(0.0) + t.size * font.ascent.max(0.6) * 0.95;
-                let cell_clip = cell_mask(target, cell);
-                paint.set_color(skia_color(if head { t.header_color } else { t.color }));
-                // Numbers line up on the right in body cells (as spreadsheets do), unless centred.
-                let numeric = !head && t.align == Align::Left && crate::chart::parse_number(&text).is_some();
-                for (line, lw) in &lines {
-                    let x0 = match t.align {
-                        Align::Center | Align::Justify => inner.x0 + (inner.width() - lw) / 2.0,
-                        Align::Right => inner.x1 - lw,
-                        _ if numeric => inner.x1 - lw,
-                        _ => inner.x0,
-                    };
-                    let mut x = x0;
-                    for g in font.shape(line).iter() {
-                        if let Some(gp) = font.glyph_path(g.gid) {
-                            let ga = a * Affine::translate((x + g.dx * t.size, y - g.dy * t.size)) * Affine::scale(t.size);
-                            target.fill_path(&gp, &paint, FillRule::Winding, skia_xf(ga), cell_clip.as_ref());
-                        }
-                        x += g.adv * t.size;
-                    }
-                    y += lh;
-                }
+                x += g.adv * ct.size;
             }
         }
     }
-    // Rules: each cell's right and bottom sides (merged cells as one), and the outline.
-    if t.border_w > 0.0 {
-        let mut b = kurbo::BezPath::new();
-        for r in 0..t.rows {
-            for c in 0..t.cols {
-                if t.covered(r, c) {
-                    continue;
-                }
-                let cell = t.span_rect(r, c);
-                if cell.x1 < t.w - 1e-6 {
-                    b.move_to((cell.x1, cell.y0));
-                    b.line_to((cell.x1, cell.y1));
-                }
-                if cell.y1 < t.h - 1e-6 {
-                    b.move_to((cell.x0, cell.y1));
-                    b.line_to((cell.x1, cell.y1));
-                }
-            }
+    // The lines along the cells, each in its style.
+    for l in &plan.lines {
+        let Some(sp) = to_skia_path(&l.path) else { continue };
+        paint.set_color(skia_color(l.color));
+        let mut st = tiny_skia::Stroke { width: l.width as f32, line_cap: if l.square { tiny_skia::LineCap::Square } else { tiny_skia::LineCap::Butt }, ..Default::default() };
+        if !l.dashes.is_empty() {
+            st.dash = tiny_skia::StrokeDash::new(l.dashes.iter().map(|d| (*d as f32).max(0.05)).collect(), 0.0);
         }
-        let outer = kurbo::Shape::to_path(&Rect::new(0.0, 0.0, t.w, t.h), 0.1);
-        for el in outer.elements() {
-            b.push(*el);
-        }
-        if let Some(sp) = to_skia_path(&b) {
-            paint.set_color(skia_color(t.border));
-            let st = tiny_skia::Stroke { width: t.border_w as f32, ..Default::default() };
-            target.stroke_path(&sp, &paint, &st, skia_xf(a), clip);
-        }
+        target.stroke_path(&sp, &paint, &st, skia_xf(a), clip);
     }
-    // Cells with an outline of their own, over the table's rules.
-    for l in &t.cell_looks {
-        let Some((c, w)) = l.border else { continue };
-        if w <= 0.0 || l.row >= t.rows || l.col >= t.cols || t.covered(l.row, l.col) {
-            continue;
-        }
-        if let Some(sp) = to_skia_path(&kurbo::Shape::to_path(&t.span_rect(l.row, l.col), 0.1)) {
-            paint.set_color(skia_color(c));
-            let st = tiny_skia::Stroke { width: w as f32, ..Default::default() };
-            target.stroke_path(&sp, &paint, &st, skia_xf(a), clip);
-        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edges_take_the_cells_own_lines() {
+        let mut t = TableData::new(300.0, 100.0, 4, 3);
+        // The table's lines everywhere.
+        assert!(t.h_edge(0, 0).is_some() && t.h_edge(2, 1).is_some() && t.v_edge(1, 0).is_some());
+        // No inner lines: only the outline.
+        let line = CellLine { width: 1.0, color: Rgba::BLACK, style: LineKind::Dashed };
+        t.set_borders(0, 0, 3, 2, true, false, false, false, line);
+        assert!(t.h_edge(0, 1).is_some() && t.h_edge(4, 1).is_some() && t.v_edge(0, 2).is_some() && t.v_edge(3, 2).is_some());
+        assert!(t.h_edge(2, 1).is_none() && t.v_edge(1, 1).is_none());
+        // A range of cells with an outline of its own (LibreOffice's «Solo borde exterior»).
+        let thick = CellLine { width: 2.0, color: Rgba::hex(0xFF0000), style: LineKind::Double };
+        t.set_borders(1, 1, 2, 2, true, false, false, false, thick);
+        assert_eq!(t.h_edge(1, 1), Some(thick));
+        assert_eq!(t.v_edge(1, 2), Some(thick));
+        assert!(t.h_edge(2, 1).is_none());
+        // One side toggled off by hand.
+        t.set_border_line(1, 1, 2, 2, 1, CellLine::NONE);
+        assert!(t.h_edge(1, 1).is_none() && t.h_edge(1, 2).is_none());
+        assert_eq!(t.border_line_shows(1, 1, 2, 2, 3), Some(true));
+        // Merged cells have no line inside.
+        let mut m = TableData::new(200.0, 100.0, 3, 3);
+        m.merge(0, 0, 1, 1);
+        assert!(m.h_edge(1, 0).is_none() && m.v_edge(1, 0).is_none() && m.h_edge(2, 0).is_some());
+        // Looks follow inserted rows.
+        let mut r = TableData::new(200.0, 100.0, 3, 2);
+        r.look_mut(1, 0).valign = Some(VAlign::Bottom);
+        r.insert_row(1);
+        assert_eq!(r.cell_align(2, 0).1, VAlign::Bottom);
+        assert_eq!(r.cell_align(1, 0).1, VAlign::Bottom);
+        r.delete_row(1);
+        assert_eq!(r.cell_align(1, 0).1, VAlign::Bottom);
+        assert_eq!(r.cell_align(0, 0).1, VAlign::Center);
     }
 }

@@ -199,10 +199,9 @@ impl App {
                     Some(Geom::Rect { ck, .. }) => ck.map(|k| k[0]),
                     _ => Some(self.shape_opts.corner),
                 };
-                if let Some((k, v)) = shown.and_then(|k| k.shape().map(|v| (k, v))) {
-                    let mut f = v as f32;
-                    if pslider(ui, "Forma", &mut f, 0.0..=100.0, " %", 0, false).tip("Cuánto sale o entra el adorno de la esquina (en el Lienzo, su tirador redondo)").changed() {
-                        let nk = k.with_shape(f.round() as u8);
+                if let Some(k) = shown.filter(|k| k.shape().is_some()) {
+                    if let Some(v) = crate::palettes::corner_shape_slider(ui, k) {
+                        let nk = k.with_shape(v);
                         self.shape_opts.corner = nk;
                         if let Some(Geom::Rect { ck: Some(kinds), .. }) = &mut geom {
                             for x in kinds.iter_mut() {

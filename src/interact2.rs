@@ -492,8 +492,19 @@ impl App {
                 let pos = self.tab().map(|t| crate::canvas::page_to_screen(t, self.canvas_rect, page, p)).unwrap_or_default();
                 if self.table_press(page, p, pos, mods) {
                     true
-                } else {
+                } else if self.cell_under(page, p).is_some() {
                     self.cell_press(page, p, mods.shift)
+                } else {
+                    // On the empty Lienzo: the area a new table will fill, dragged.
+                    self.table_cell = None;
+                    self.table_cell_end = None;
+                    self.cell_typing = None;
+                    if let Some(t) = self.tab_mut() {
+                        t.sel.clear();
+                    }
+                    let start = self.snapped(page, p, &[], mods);
+                    self.drag = Drag::TableArea { page, start, cur: start };
+                    true
                 }
             }
             // Pack: a package where clicked (or the one clicked), then the selection tool.
@@ -645,6 +656,60 @@ impl App {
         let handled = match &mut drag {
             Drag::DeckNew { page, cur, .. } => {
                 *cur = self.to_page(*page, pos);
+                true
+            }
+            Drag::TableArea { page, cur, .. } => {
+                let p = self.to_page(*page, pos);
+                *cur = self.snapped(*page, p, &[], mods);
+                true
+            }
+            Drag::DeckResize { page, index, anchor, corner } => {
+                // In the view's own turn: from the corner that stays to the pointer; the larger
+                // of width and height (by the proportions) sets its size.
+                let q = self.to_page(*page, pos);
+                let (i, anchor, corner) = (*index, *anchor, *corner);
+                let aspect = self.tab().and_then(|t| t.doc.deck.as_deref().map(|d| d.aspect)).unwrap_or(16.0 / 9.0).max(0.1);
+                self.live_edit("Tamaño de la vista", |t| {
+                    if let Some(f) = t.doc.deck.as_deref_mut().and_then(|dk| dk.frames.get_mut(i)) {
+                        let turn = kurbo::Affine::rotate(f.angle.to_radians());
+                        let local = turn.inverse() * kurbo::Point::new(q.x - anchor.x, q.y - anchor.y);
+                        let w = local.x.abs().max(local.y.abs() * aspect).max(8.0);
+                        let h = w / aspect;
+                        // The corner dragged is on this side of the one that stays.
+                        let (sx, sy) = match corner {
+                            0 => (-1.0, -1.0),
+                            1 => (1.0, -1.0),
+                            2 => (1.0, 1.0),
+                            _ => (-1.0, 1.0),
+                        };
+                        let c = turn * kurbo::Point::new(sx * w / 2.0, sy * h / 2.0);
+                        f.cx = anchor.x + c.x;
+                        f.cy = anchor.y + c.y;
+                        f.w = w;
+                    }
+                });
+                true
+            }
+            Drag::DeckTurn { page, index, from, start } => {
+                let q = self.to_page(*page, pos);
+                let (i, from, start) = (*index, *from, *start);
+                let snap = mods.shift;
+                self.live_edit("Girar la vista", |t| {
+                    if let Some(f) = t.doc.deck.as_deref_mut().and_then(|dk| dk.frames.get_mut(i)) {
+                        let now = (q - kurbo::Point::new(f.cx, f.cy)).atan2().to_degrees();
+                        let mut a = from + (now - start);
+                        if snap {
+                            a = (a / 15.0).round() * 15.0;
+                        }
+                        while a > 180.0 {
+                            a -= 360.0;
+                        }
+                        while a < -180.0 {
+                            a += 360.0;
+                        }
+                        f.angle = a;
+                    }
+                });
                 true
             }
             Drag::DeckMove { page, index, start } => {
@@ -911,7 +976,18 @@ impl App {
                 }
                 true
             }
-            Drag::DeckMove { .. } => true,
+            Drag::DeckMove { .. } | Drag::DeckResize { .. } | Drag::DeckTurn { .. } => true,
+            // The table's area: «Crear tabla» for it; a click without dragging says how.
+            Drag::TableArea { page, start, cur } => {
+                let r = kurbo::Rect::from_points(start, cur);
+                let zoom = self.docs[ai].zoom;
+                if r.width() * zoom > 6.0 && r.height() * zoom > 6.0 {
+                    self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft { area: Some((page, r)), ..Default::default() }));
+                } else {
+                    self.table_hint = self.graph.now + 4.0;
+                }
+                true
+            }
             // The dragged width point takes its place in order along the line.
             Drag::Width { node, .. } => {
                 if let Some(g) = self.width_geometry().filter(|g| g.node == node) {
@@ -951,7 +1027,16 @@ impl App {
                 self.hint.clear();
                 true
             }
-            Drag::CellRange { .. } => true,
+            Drag::CellRange { table, .. } => {
+                // With a text tool, a click in a cell types into it (as in a text frame).
+                if matches!(self.tool(), Tool::ArtText | Tool::FrameText) && self.table_cell_end.is_none() {
+                    if let Some(cell) = self.table_cell.filter(|x| x.0 == table) {
+                        self.cell_typing = Some(cell);
+                        self.cell_focus = 0;
+                    }
+                }
+                true
+            }
             Drag::TableTabs { .. } | Drag::CellObject { .. } => true,
             Drag::Nib { .. } => {
                 self.hint.clear();

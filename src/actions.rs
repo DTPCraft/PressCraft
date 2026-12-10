@@ -198,7 +198,7 @@ impl App {
                     t.text = None;
                 }
             }
-            A::FindReplace => self.dialog = Some(Dialog::FindReplace { find: String::new(), replace: String::new(), case: false, found: None }),
+            A::FindReplace => self.dialog = Some(Dialog::FindReplace { find: String::new(), replace: String::new(), case: false, grep: false, found: None }),
             A::FillSelection => self.fill_pixel_selection(false, now),
             A::StrokeSelection => self.fill_pixel_selection(true, now),
             A::FreeTransform => self.set_tool(crate::tools::Tool::Move),
@@ -466,6 +466,7 @@ impl App {
                 self.settings.save();
             }
             A::TextStyle(k) => self.text_style_action(k, now),
+            A::TextMore(k) => self.text_more(k, now),
             A::TextFrameOptions => {
                 let t = self.tab().and_then(|t| t.selected().into_iter().find_map(|n| if let Kind::Text(t) = &n.kind { Some(t.clone()) } else { None }));
                 match t {
@@ -487,7 +488,7 @@ impl App {
             A::ShowTab(_, panel) => self.show_panel(panel),
             A::ColorHarmony => self.open_harmony(ctx),
             A::DataMerge => self.merge.open = true,
-            A::TableInText => self.table_in_text(),
+            A::TableInText => self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft { in_text: true, ..Default::default() })),
             A::UnlockNode(id) => {
                 self.edit("Desbloquear objeto", |t| {
                     if let Some(n) = t.doc.get_mut(id) {
@@ -749,7 +750,7 @@ impl App {
             }
             A::Insert(k) => self.insert_object(k),
             A::SetPersona(p) => self.set_persona(p),
-            A::CreateTable => self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft::default())),
+            A::CreateTable => self.arm_table(),
             A::InsertPack => {
                 let k = self.pack.kind;
                 self.pack_insert(k);

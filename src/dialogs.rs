@@ -75,7 +75,8 @@ pub enum Dialog {
     ImageSize { w: f64, h: f64, dpi: f64, keep: bool, resample: bool, w0: f64, h0: f64 },
     CanvasSize { w: f64, h: f64, anchor: (u8, u8) },
     StepRepeat { count: u32, dx: f64, dy: f64 },
-    FindReplace { find: String, replace: String, case: bool, found: Option<(u64, usize, usize)> },
+    /// `grep`: the text to find is a pattern (InDesign's GREP; $1… in the change).
+    FindReplace { find: String, replace: String, case: bool, grep: bool, found: Option<(u64, usize, usize)> },
     InsertPages { count: usize },
     GoToPage { page: usize },
     Margins { m: [f64; 4], columns: u32, gutter: f64, all: bool },
@@ -92,6 +93,13 @@ pub enum Dialog {
     Arrowhead(Box<crate::arrowedit::ArrowEdit>),
     /// «Crear tabla» (src/tablemode.rs): General, Opciones and Estilos.
     CreateTable(crate::tablemode::TableDraft),
+    /// «Guardar como»: the kind of PDF (PDF/X-4 first) before where to save it.
+    SavePdf { kind: crate::model::PdfKind },
+    /// Texto ▸ Revisión's windows (src/review.rs).
+    Review(Box<crate::review::ReviewDialog>),
+    /// Text windows (src/textdialogs.rs): styles' options, notes, baseline grid, contents,
+    /// fonts and importing text.
+    Text(Box<crate::textdialogs::TextDialog>),
 }
 
 impl Dialog {
@@ -186,6 +194,9 @@ impl Dialog {
             Dialog::Filter { filter, .. } => filter.name().into(),
             Dialog::Arrowhead(_) => "Editar punta de flecha".into(),
             Dialog::CreateTable(_) => "Crear tabla".into(),
+            Dialog::SavePdf { .. } => "Guardar como".into(),
+            Dialog::Review(r) => r.title(),
+            Dialog::Text(t) => t.title(),
             _ => String::new(),
         }
     }

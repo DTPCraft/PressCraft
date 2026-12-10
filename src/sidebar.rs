@@ -88,7 +88,7 @@ impl App {
         {
             let r = Rect::from_min_size(full.min + Vec2::new(10.0, 8.0), Vec2::new(full.width() - 20.0, 24.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Lienzos")], r.width());
+            crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Lienzos"), (2u8, "Estilos")], r.width());
             self.left_tab = tab;
         }
         let body = Rect::from_min_max(full.min + Vec2::new(8.0, 40.0), full.max - Vec2::new(8.0, 8.0));
@@ -98,6 +98,9 @@ impl App {
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         if tab == 1 {
             self.pages_panel(&mut child);
+        } else if tab == 2 {
+            // The text's paragraph and character styles, to apply, make, update and remove.
+            egui::ScrollArea::vertical().id_salt("styles-side").auto_shrink(false).show(&mut child, |ui| self.panel(ui, crate::studio::P_STYLES));
         } else {
             egui::ScrollArea::vertical().id_salt("layers-side").auto_shrink(false).show(&mut child, |ui| self.panel(ui, P_LAYERS));
         }

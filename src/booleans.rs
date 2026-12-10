@@ -45,9 +45,14 @@ pub fn node_contours(n: &Node) -> Option<Contours> {
 }
 
 pub fn flatten(path: &BezPath) -> Contours {
+    flatten_tol(path, 0.08)
+}
+
+/// The path as polygons, within `tol` of its curves.
+pub fn flatten_tol(path: &BezPath, tol: f64) -> Contours {
     let mut out: Contours = vec![];
     let mut cur: Vec<[f64; 2]> = vec![];
-    kurbo::flatten(path.elements().iter().cloned(), 0.08, |el| match el {
+    kurbo::flatten(path.elements().iter().cloned(), tol, |el| match el {
         kurbo::PathEl::MoveTo(p) => {
             if cur.len() > 2 {
                 out.push(std::mem::take(&mut cur));
@@ -71,6 +76,73 @@ pub fn flatten(path: &BezPath) -> Contours {
 }
 
 fn to_bez(shapes: &[Vec<Vec<[f64; 2]>>]) -> BezPath {
+    to_bez_acc(shapes, 0.12)
+}
+
+/// A polygon's signed area.
+fn poly_area(c: &[[f64; 2]]) -> f64 {
+    let n = c.len();
+    (0..n).map(|i| {
+        let (a, b) = (c[i], c[(i + 1) % n]);
+        a[0] * b[1] - b[0] * a[1]
+    }).sum::<f64>() / 2.0
+}
+
+/// A polygon without the points that lie on the straight line between their neighbours.
+fn drop_collinear(c: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let n = c.len();
+    if n < 4 {
+        return c;
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (p, q, r) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
+        let cross = (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0]);
+        let base = (r[0] - p[0]).hypot(r[1] - p[1]).max(1e-12);
+        let back = (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1]) < 0.0;
+        if (cross / base).abs() > 1e-4 || back {
+            out.push(q);
+        }
+    }
+    if out.len() >= 3 {
+        out
+    } else {
+        c
+    }
+}
+
+/// «Contornear trazado»: the area a line covers as one clean outline — its overlaps and the
+/// loops its joins make merged (non-zero), cut to the inside or outside of the closed `shape` it
+/// follows when the line is drawn there (`align` 1 inside, 2 outside, 0 centred), specks and
+/// slivers dropped, and fitted back to few smooth curves with its corners kept.
+pub fn clean_stroke_outline(area: &BezPath, shape: Option<&BezPath>, align: u8, width: f64) -> BezPath {
+    let tol = (width * 0.02).clamp(0.004, 0.08);
+    let a = flatten_tol(area, tol);
+    let empty: Contours = vec![];
+    let mut shapes = a.overlay(&empty, OverlayRule::Union, FillRule::NonZero);
+    if let (Some(sh), true) = (shape, align != 0) {
+        let s = flatten_tol(sh, tol);
+        let merged = shapes_to_contours(&shapes);
+        shapes = merged.overlay(&s, if align == 1 { OverlayRule::Intersect } else { OverlayRule::Difference }, FillRule::NonZero);
+    }
+    let min_area = (width * width * 0.02).max(1e-4);
+    let kept: Vec<Vec<Vec<[f64; 2]>>> = shapes
+        .into_iter()
+        .filter_map(|shape| {
+            let mut it = shape.into_iter();
+            let outer = it.next()?;
+            if poly_area(&outer).abs() <= min_area {
+                return None;
+            }
+            let mut v = vec![drop_collinear(outer)];
+            v.extend(it.filter(|c| poly_area(c).abs() > min_area).map(drop_collinear));
+            Some(v)
+        })
+        .collect();
+    to_bez_acc(&kept, (width * 0.01).clamp(0.01, 0.12))
+}
+
+fn to_bez_acc(shapes: &[Vec<Vec<[f64; 2]>>], accuracy: f64) -> BezPath {
     // Fit smooth curves back where the polygon came from curves; corners stay corners.
     // Flattened curves bend a few degrees per vertex; real corners turn much more. Each outline
     // on its own: fitted all together, one outline could run on into the next.
@@ -87,7 +159,7 @@ fn to_bez(shapes: &[Vec<Vec<[f64; 2]>>]) -> BezPath {
                 b.line_to((p[0], p[1]));
             }
             b.close_path();
-            let simplified = kurbo::simplify::simplify_bezpath(b.elements().iter().cloned(), 0.12, &opts);
+            let simplified = kurbo::simplify::simplify_bezpath(b.elements().iter().cloned(), accuracy, &opts);
             // A fit that strays outside the outline (a wild curve near a sharp turn) isn't kept.
             let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for p in c {

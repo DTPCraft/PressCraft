@@ -613,7 +613,8 @@ impl App {
                     let sw = Rect::from_center_size(egui::pos2(r.right() - 24.0, r.center().y), Vec2::new(32.0, 18.0));
                     switch(ui.painter(), sw, on, &pal);
                     let key = Persona::ALL.iter().position(|x| *x == p).unwrap_or(0) + 1;
-                    if resp.tip(crate::keys::os(&format!("{}\n{} con un clic; ⌃{key} cambia a este modo.", p.description(), if on { "Se oculta" } else { "Se muestra" }))).clicked() {
+                    let shortcut = if key <= 9 { format!("; ⌃{key} cambia a este modo") } else { String::new() };
+                    if resp.tip(crate::keys::os(&format!("{}\n{} con un clic{shortcut}.", p.description(), if on { "Se oculta" } else { "Se muestra" }))).clicked() {
                         toggle = Some(p);
                     }
                 }

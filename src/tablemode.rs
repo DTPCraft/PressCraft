@@ -8,6 +8,7 @@
 
 use crate::app::{App, DocTab};
 use crate::model::*;
+use crate::model_ext::{CellFont, CellLine, LineKind};
 use crate::tools::{Drag, Tool};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use kurbo::{Affine, Point};
@@ -26,11 +27,15 @@ pub struct TableDraft {
     pub style: usize,
     /// The section shown: 0 General, 1 Opciones, 2 Estilos.
     pub section: u8,
+    /// The area dragged on the Lienzo (its page and rectangle): the table fills it.
+    pub area: Option<(usize, kurbo::Rect)>,
+    /// For the text being typed in: the table goes in it, as wide as its column.
+    pub in_text: bool,
 }
 
 impl Default for TableDraft {
     fn default() -> Self {
-        TableDraft { name: "Tabla".into(), rows: 6, cols: 4, header: true, heads: 1, repeat_header: true, keep_whole: true, style: 0, section: 0 }
+        TableDraft { name: "Tabla".into(), rows: 6, cols: 4, header: true, heads: 1, repeat_header: true, keep_whole: true, style: 0, section: 0, area: None, in_text: false }
     }
 }
 
@@ -276,7 +281,7 @@ impl App {
         let zoom = (tab.zoom * xf.determinant().abs().sqrt()) as f32;
         let mut text = t.cell(r, c).to_string();
         let (rows, cols) = (t.rows, t.cols);
-        let size = (t.size as f32 * zoom).clamp(9.0, 40.0);
+        let size = (t.cell_font(r, c).2 as f32 * zoom).clamp(9.0, 40.0);
         // Its keys first, before the field takes them.
         let take = |key: egui::Key, shift: bool| -> bool {
             ctx.input_mut(|i| {
@@ -351,10 +356,17 @@ impl App {
     /// a row 22 points high; when it may be split and doesn't fit, a part on each next page
     /// (with the header rows again, when asked).
     pub(crate) fn create_table(&mut self, d: &TableDraft) {
-        let Some(tab) = self.tab() else { return };
+        if self.tab().is_none() {
+            return;
+        }
         // A text frame being typed in: the table goes in its text, at the caret, as wide as its
         // column (it flows on to the next column and frame).
-        let in_frame = tab.text.as_ref().is_some_and(|te| matches!(tab.doc.get(te.node).map(|n| &n.kind), Some(Kind::Text(t)) if t.kind == TextKind::Frame));
+        let in_frame = d.in_text || (d.area.is_none() && self.typing_in_frame());
+        if let (Some((page, r)), false) = (d.area, in_frame) {
+            self.create_table_in(d, page, r);
+            return;
+        }
+        let Some(tab) = self.tab() else { return };
         if in_frame {
             let (rows, cols) = (d.rows.clamp(1, 500), d.cols.clamp(1, 50));
             let heads = if d.header { d.heads.clamp(1, rows) } else { 0 };
@@ -463,25 +475,59 @@ impl App {
         }
     }
 
-    /// The best heights for the rows (what their text needs, wrapped) and widths for the
-    /// columns (their longest line), in points.
+    /// A table filling the area dragged on the Lienzo (Crear tabla's rows, columns, header and
+    /// look); it stays chosen, its first cell ready.
+    fn create_table_in(&mut self, d: &TableDraft, page: usize, area: kurbo::Rect) {
+        let (rows, cols) = (d.rows.clamp(1, 500), d.cols.clamp(1, 50));
+        let heads = if d.header { d.heads.clamp(1, rows) } else { 0 };
+        let mut t = TableData::new(area.width().max(12.0), area.height().max(6.0), rows, cols);
+        for k in 0..cols {
+            t.set_cell(0, k, if heads > 0 { "" } else { "" });
+        }
+        if heads > 0 {
+            for k in 0..cols {
+                t.set_cell(0, k, &format!("Columna {}", k + 1));
+            }
+        }
+        t.header = heads > 0;
+        t.heads = heads.max(1);
+        t.repeat_header = d.repeat_header;
+        t.keep_whole = d.keep_whole;
+        t.name = d.name.clone();
+        TABLE_STYLES[d.style % TABLE_STYLES.len()].apply(&mut t);
+        let name = if d.name.trim().is_empty() { "Tabla".to_string() } else { d.name.trim().to_string() };
+        let mut made = 0;
+        self.edit("Crear tabla", |tb| {
+            let id = tb.doc.new_id();
+            made = id;
+            tb.insert(page, Node::new(id, &name, Kind::Shape(ShapeData { geom: Geom::Table(Box::new(t)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::translate(area.x0, area.y0), frame: false })));
+            tb.page = page;
+            tb.sel = vec![id];
+        });
+        self.table_cell = Some((made, 0, 0));
+        self.table_cell_end = None;
+    }
+
+    /// The best heights for the rows (what their text needs, wrapped, in each cell's own type
+    /// and padding) and widths for the columns (their longest line), in points.
     fn optimal_heights(&self, t: &TableData) -> Vec<f64> {
-        let face = self.fonts.face(&t.family, &t.style).or_else(|| self.fonts.face(crate::text::DEFAULT_FAMILY, "Regular"));
-        let lh = t.size * 1.2;
         (0..t.rows)
             .map(|r| {
-                let mut best = lh + 2.0 * t.pad;
+                let [_, pt, _, pb] = t.table_pads();
+                let mut best = t.size * 1.2 + pt + pb;
                 for c in 0..t.cols {
                     if t.covered(r, c) || t.merge_of(r, c).is_some_and(|m| m[2] > m[0]) {
                         continue;
                     }
-                    let w = (t.span_rect(r, c).width() - 2.0 * t.pad).max(4.0);
+                    let (family, style, size, _) = t.cell_font(r, c);
+                    let [pl, pt, pr, pb] = t.cell_pads(r, c);
+                    let w = (t.span_rect(r, c).width() - pl - pr).max(4.0);
                     let txt = t.display(r, c);
-                    let lines = match &face {
-                        Some(f) if !txt.is_empty() => crate::tables::wrap(f, &txt, t.size, w).len(),
+                    let lines = match crate::tables::face_for(&self.fonts, &family, &style) {
+                        Some(f) if !txt.is_empty() => crate::tables::wrap(&f, &txt, size, w).len(),
                         _ => 1,
                     };
-                    let mut h = lines as f64 * lh + 2.0 * t.pad;
+                    let mut h = lines as f64 * size * 1.2 + pt + pb;
                     if t.object_at(r, c).is_some() {
                         h = h.max(48.0);
                     }
@@ -493,8 +539,6 @@ impl App {
     }
 
     fn optimal_widths(&self, t: &TableData) -> Vec<f64> {
-        let face = self.fonts.face(&t.family, &t.style).or_else(|| self.fonts.face(crate::text::DEFAULT_FAMILY, "Regular"));
-        let bold = self.fonts.face(&t.family, "Bold").or_else(|| face.clone());
         (0..t.cols)
             .map(|c| {
                 let mut best: f64 = 24.0;
@@ -503,24 +547,50 @@ impl App {
                         continue;
                     }
                     let txt = t.display(r, c);
-                    let f = if t.is_header(r) { &bold } else { &face };
-                    let w = txt.split('\n').map(|l| f.as_ref().map(|f| f.shape(l).iter().map(|g| g.adv).sum::<f64>() * t.size).unwrap_or(l.chars().count() as f64 * t.size * 0.55)).fold(0.0, f64::max);
-                    best = best.max(w + 2.0 * t.pad + 4.0);
+                    let (family, style, size, _) = t.cell_font(r, c);
+                    let [pl, _, pr, _] = t.cell_pads(r, c);
+                    let f = crate::tables::face_for(&self.fonts, &family, &style);
+                    let w = txt.split('\n').map(|l| f.as_ref().map(|f| f.shape(l).iter().map(|g| g.adv).sum::<f64>() * size).unwrap_or(l.chars().count() as f64 * size * 0.55)).fold(0.0, f64::max);
+                    best = best.max(w + pl + pr + 4.0);
                 }
                 best.ceil()
             })
             .collect()
     }
 
-    /// Tabla's palette: the table, its rows and columns, its cells, sizes, options and look.
+    /// «Crear tabla»: typing in a text frame, the dialog (the table goes in the text, as wide as
+    /// its column); otherwise the Celdas tool, ready to drag the table's area on the Lienzo, with
+    /// the tooltip that says so in the tool options.
+    pub(crate) fn arm_table(&mut self) {
+        if self.typing_in_frame() {
+            self.dialog = Some(crate::dialogs::Dialog::CreateTable(TableDraft { in_text: true, ..Default::default() }));
+            return;
+        }
+        self.set_tool(Tool::Cell);
+        self.table_hint = self.graph.now + 4.0;
+    }
+
+    /// Is a text frame being typed in?
+    pub(crate) fn typing_in_frame(&self) -> bool {
+        self.tab().is_some_and(|tab| tab.text.as_ref().is_some_and(|te| matches!(tab.doc.get(te.node).map(|n| &n.kind), Some(Kind::Text(t)) if t.kind == TextKind::Frame)))
+    }
+
+    /// Tabla's palette: the table, its rows and columns, its cells (their own fill, alignment,
+    /// type and content), the lines along them (Trazado de celda), sizes, options and look.
     pub(crate) fn table_palette(&mut self, ui: &mut egui::Ui) {
         use crate::theme::{fold_section, section};
         let pal = self.pal;
         let target = self.table_target();
+        let now = self.graph.now;
         section(ui, &pal, "Tabla", None, |ui| {
+            // A click on the Lienzo without dragging: how to make a table, as a tooltip here.
+            if self.table_hint > now {
+                hint_bubble(ui, &pal, "Defina el área de la tabla, arrastrando el puntero.");
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((self.table_hint - now).clamp(0.05, 5.0)));
+            }
             ui.horizontal_wrapped(|ui| {
-                if crate::dialogs_ui::primary(ui, &pal, "Crear tabla…") {
-                    self.dialog = Some(crate::dialogs::Dialog::CreateTable(TableDraft::default()));
+                if crate::dialogs_ui::primary_tip(ui, &pal, "Crear tabla", "Arrastra en el Lienzo el área que ocupará la tabla") {
+                    self.arm_table();
                 }
                 if let Some(id) = target {
                     if ui.button("Eliminar tabla").clicked() {
@@ -534,9 +604,7 @@ impl App {
                     }
                 }
             });
-            if target.is_none() {
-                crate::theme::note(ui, "Crea una tabla, o elige una con Selección o Celdas. Con Celdas, un clic elige una celda, arrastrar elige varias y doble clic escribe en ella.");
-            }
+            crate::theme::note(ui, "Con Celdas, arrastra en el Lienzo para crear una tabla. En una tabla: un clic elige una celda, arrastrar elige varias y doble clic escribe en ella.");
         });
         let Some(id) = target else { return };
         let Some((t0, _, _)) = self.table_of(id) else { return };
@@ -619,52 +687,21 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let merged_here = t0.merge_of(ra, ca).is_some();
-                    if action_tile(ui, &pal, "table-merge", "Combinar celdas", w).tip("Las celdas elegidas pasan a ser una").clicked() && (n_rows > 1 || n_cols > 1) {
-                        self.table_edit(id, "Combinar celdas", |tb| tb.merge(ra, ca, rb, cb));
-                        self.table_cell_end = None;
-                    }
-                    if action_tile(ui, &pal, "table-split", "Dividir celdas", w).tip("Las celdas combinadas vuelven a ser celdas sueltas").clicked() && merged_here {
-                        self.table_edit(id, "Dividir celdas", |tb| {
-                            tb.unmerge(ra, ca);
-                        });
-                    }
-                });
-            });
-            // The chosen cells' own fill and outline.
-            if range.is_some() {
-                ui.add_space(4.0);
-                let (look_fill, look_border) = t0.cell_look(t0.anchor(ra, ca).0, t0.anchor(ra, ca).1).map(|l| (l.fill, l.border)).unwrap_or((None, None));
-                let mut new_look: Option<(Option<Rgba>, Option<(Rgba, f64)>)> = None;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Relleno").size(12.0));
-                    let mut c = look_fill.unwrap_or(Rgba::CLEAR);
-                    if crate::colorui::edit_or_none(ui, &mut c) {
-                        new_look = Some(((c.a > 0.0).then_some(c), look_border));
-                    }
-                    ui.label(RichText::new("Contorno").size(12.0));
-                    let (mut bc, mut bw) = look_border.unwrap_or((Rgba::CLEAR, 1.0));
-                    if crate::colorui::edit_or_none(ui, &mut bc) {
-                        new_look = Some((look_fill, (bc.a > 0.0).then_some((bc, bw.max(0.25)))));
-                    }
-                    if look_border.is_some() && crate::theme::num_field!(ui, &mut bw, 0.0..=20.0, ui.add(crate::units::Num::new(&mut bw).range(0.0..=20.0).speed(0.1).max_decimals(2).suffix(" pt"))).changed() {
-                        new_look = Some((look_fill, Some((bc, bw))));
-                    }
-                });
-                if (look_fill.is_some() || look_border.is_some()) && ui.small_button("Como la tabla").tip("Quita el relleno y el contorno propios de las celdas elegidas").clicked() {
-                    new_look = Some((None, None));
-                }
-                if let Some((f, b)) = new_look {
-                    self.table_edit(id, "Relleno y contorno de celdas", |tb| {
-                        for r in ra..=rb {
-                            for c in ca..=cb {
-                                if !tb.covered(r, c) {
-                                    tb.set_cell_look(r, c, f, b);
-                                }
-                            }
+                    ui.add_enabled_ui(n_rows > 1 || n_cols > 1, |ui| {
+                        if action_tile(ui, &pal, "table-merge", "Combinar celdas", w).tip("Las celdas elegidas pasan a ser una").clicked() {
+                            self.table_edit(id, "Combinar celdas", |tb| tb.merge(ra, ca, rb, cb));
+                            self.table_cell_end = None;
                         }
                     });
-                }
-            }
+                    ui.add_enabled_ui(merged_here, |ui| {
+                        if action_tile(ui, &pal, "table-split", "Dividir celdas", w).tip("Las celdas combinadas vuelven a ser celdas sueltas").clicked() {
+                            self.table_edit(id, "Dividir celdas", |tb| {
+                                tb.unmerge(ra, ca);
+                            });
+                        }
+                    });
+                });
+            });
             if let Some((r, c, _, _)) = range {
                 let (r, c) = t0.anchor(r, c);
                 ui.add_space(4.0);
@@ -706,7 +743,7 @@ impl App {
                         let node = Node::new(0, "Gráfico", Kind::Shape(ShapeData { geom: Geom::Chart(Box::new(ch)), fill: Paint::None, stroke: StrokeStyle::default(), xf: Xf::default(), frame: false }));
                         self.table_edit(id, "Gráfico en la celda", |tb| tb.set_object(r, c, Some(CellContent::Graphic(Box::new(node)))));
                     }
-                    if t0.object_at(r, c).is_some() && ui.button("Quitar").tip("Quita la imagen o el gráfico de la celda").clicked() {
+                    if ui.add_enabled(t0.object_at(r, c).is_some(), egui::Button::new("Quitar")).tip("Quita la imagen o el gráfico de la celda").clicked() {
                         self.table_edit(id, "Quitar de la celda", |tb| tb.set_object(r, c, None));
                     }
                 });
@@ -720,6 +757,12 @@ impl App {
                 self.cell_object_card(ui, id, r, c, &o);
             }
         }
+        // The chosen cells' own fill, alignment and type, each cell apart from the others.
+        if let Some(rg) = range {
+            self.cell_props_card(ui, id, &t0, rg);
+        }
+        // Lines along the cells, LibreOffice's way: arrangement, style, colour, width, padding.
+        self.cell_lines_card(ui, id, &t0, range);
         // Size: rows' height and columns' width.
         section(ui, &pal, "Tamaño", None, |ui| {
             ui.add_enabled_ui(range.is_some(), |ui| {
@@ -728,18 +771,17 @@ impl App {
                 let u = format!(" {}", unit.short());
                 let hs = t0.row_heights();
                 let ws = t0.col_widths();
-                let mut h = hs.get(ra).copied().unwrap_or(20.0) / k;
-                let mut w = ws.get(ca).copied().unwrap_or(60.0) / k;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Altura").size(12.0));
-                    if crate::theme::num_field!(ui, &mut h, 0.1..=10000.0, ui.add(crate::units::Num::new(&mut h).range(0.1..=10000.0).speed(0.2).max_decimals(2).suffix(u.clone()))).changed() {
-                        let mut nh = hs.clone();
-                        for v in nh.iter_mut().take(rb + 1).skip(ra) {
-                            *v = h * k;
-                        }
-                        self.table_live(id, "Altura de las filas", |tb| tb.set_row_heights(&nh));
+                let mut h = (hs.get(ra).copied().unwrap_or(20.0) / k) as f32;
+                let mut w = (ws.get(ca).copied().unwrap_or(60.0) / k) as f32;
+                let hmax = (600.0 / k).max(1.0) as f32;
+                let wmax = (1200.0 / k).max(1.0) as f32;
+                if crate::theme::pslider(ui, "Altura", &mut h, (1.0 / k as f32)..=hmax, &u, 1, false).tip("La altura de las filas elegidas").changed() {
+                    let mut nh = hs.clone();
+                    for v in nh.iter_mut().take(rb + 1).skip(ra) {
+                        *v = h as f64 * k;
                     }
-                });
+                    self.table_live(id, "Altura de las filas", |tb| tb.set_row_heights(&nh));
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Altura óptima").tip("Cada fila elegida tan alta como su texto necesita").clicked() {
                         let best = self.optimal_heights(&t0);
@@ -755,16 +797,13 @@ impl App {
                     }
                 });
                 ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ancho").size(12.0));
-                    if crate::theme::num_field!(ui, &mut w, 0.1..=10000.0, ui.add(crate::units::Num::new(&mut w).range(0.1..=10000.0).speed(0.2).max_decimals(2).suffix(u.clone()))).changed() {
-                        let mut nw = ws.clone();
-                        for v in nw.iter_mut().take(cb + 1).skip(ca) {
-                            *v = w * k;
-                        }
-                        self.table_live(id, "Ancho de las columnas", |tb| tb.set_col_widths(&nw));
+                if crate::theme::pslider(ui, "Ancho", &mut w, (1.0 / k as f32)..=wmax, &u, 1, false).tip("El ancho de las columnas elegidas").changed() {
+                    let mut nw = ws.clone();
+                    for v in nw.iter_mut().take(cb + 1).skip(ca) {
+                        *v = w as f64 * k;
                     }
-                });
+                    self.table_live(id, "Ancho de las columnas", |tb| tb.set_col_widths(&nw));
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Ancho óptimo").tip("Cada columna elegida tan ancha como su texto más largo").clicked() {
                         let best = self.optimal_widths(&t0);
@@ -782,6 +821,7 @@ impl App {
             });
         });
         // Options: header rows and splitting.
+        let anchored = self.tab().is_some_and(|tab| tab.doc.stories.iter().any(|s| s.paras.iter().any(|p| p.anchor == Some(id))));
         fold_section(ui, &pal, "table-options", "Opciones", true, |ui| {
             let mut t = t0.clone();
             ui.horizontal(|ui| {
@@ -793,8 +833,12 @@ impl App {
                     }
                 });
             });
-            ui.checkbox(&mut t.repeat_header, "Repetir las filas de cabecera").tip("En cada Lienzo por el que siga la tabla");
-            ui.checkbox(&mut t.keep_whole, "No dividir la tabla en varios Lienzos");
+            ui.add_enabled_ui(t.header, |ui| {
+                ui.checkbox(&mut t.repeat_header, "Repetir las filas de cabecera").tip("En cada Lienzo, columna o marco por el que siga la tabla");
+            });
+            ui.add_enabled_ui(!anchored, |ui| {
+                ui.checkbox(&mut t.keep_whole, "No dividir la tabla en varios Lienzos").tip(if anchored { "Una tabla en un marco de texto sigue fila a fila en la columna o el marco siguiente" } else { "Sin esta opción, una tabla más alta que el Lienzo sigue en los siguientes" });
+            });
             if t != t0 {
                 self.table_live(id, "Opciones de la tabla", |tb| {
                     tb.header = t.header;
@@ -825,6 +869,372 @@ impl App {
             }
             self.table_look(ui, id, &t0);
         });
+    }
+
+    /// The chosen cells' own properties, each cell apart from the others: fill, alignment across
+    /// and down, and type (family, style, size, colour); «Como la tabla» takes them away again.
+    fn cell_props_card(&mut self, ui: &mut egui::Ui, id: u64, t0: &TableData, (ra, ca, rb, cb): (usize, usize, usize, usize)) {
+        let pal = self.pal;
+        let (ar, ac) = t0.anchor(ra, ca);
+        let look = t0.cell_look(ar, ac).cloned().unwrap_or_default();
+        let (align, valign) = t0.cell_align(ar, ac);
+        let (family, style, size, color) = t0.cell_font(ar, ac);
+        // What changes, for every chosen cell.
+        enum Set {
+            Fill(Option<Rgba>),
+            HAlign(Align),
+            VAlign(VAlign),
+            Font(String, String),
+            Size(f64),
+            Color(Rgba),
+            Plain,
+        }
+        let mut set: Option<Set> = None;
+        crate::theme::section(ui, &pal, "Propiedades de celda", None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Relleno").size(12.0));
+                let mut c = look.fill.unwrap_or(Rgba::CLEAR);
+                if crate::colorui::edit_or_none(ui, &mut c) {
+                    set = Some(Set::Fill((c.a > 0.0).then_some(c)));
+                }
+            });
+            ui.label(RichText::new("Alineación").size(11.0).color(pal.muted));
+            let mut a = align;
+            let opts = [(Align::Left, "icon:text-align-start"), (Align::Center, "icon:text-align-center"), (Align::Right, "icon:text-align-end"), (Align::Justify, "icon:text-align-justify")];
+            if crate::theme::segmented(ui, &pal, &mut a, &opts, ui.available_width()) {
+                set = Some(Set::HAlign(a));
+            }
+            let mut v = valign;
+            let vopts = [(VAlign::Top, "icon:align-start-horizontal"), (VAlign::Center, "icon:align-center-horizontal"), (VAlign::Bottom, "icon:align-end-horizontal")];
+            if crate::theme::segmented(ui, &pal, &mut v, &vopts, ui.available_width()) {
+                set = Some(Set::VAlign(v));
+            }
+            ui.label(RichText::new("Tipografía").size(11.0).color(pal.muted));
+            let cf = CharFmt { family: family.clone(), style: style.clone(), size, ..Default::default() };
+            let quiet = std::mem::replace(&mut self.no_font_preview, true);
+            let picked = ui.push_id("cell-font", |ui| ui.horizontal(|ui| self.font_picker(ui, &cf)).inner).inner;
+            self.no_font_preview = quiet;
+            if let Some((f, s)) = picked {
+                set = Some(Set::Font(f, s));
+            }
+            let mut sz = size as f32;
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 40.0).max(80.0);
+                if crate::theme::pslider_sized(ui, w, "Tamaño", &mut sz, 4.0..=96.0, " pt", 1, false).changed() {
+                    set = Some(Set::Size(sz as f64));
+                }
+                let mut col = color;
+                if crate::colorui::edit(ui, &mut col) {
+                    set = Some(Set::Color(col));
+                }
+            });
+            let own = t0.cell_looks.iter().any(|l| l.row >= ra && l.row <= rb && l.col >= ca && l.col <= cb && (l.fill.is_some() || l.halign.is_some() || l.valign.is_some() || l.font.is_some()));
+            ui.add_enabled_ui(own, |ui| {
+                if ui.button("Como la tabla").tip("Las celdas elegidas vuelven a tomar el relleno, la alineación y la tipografía de la tabla").clicked() {
+                    set = Some(Set::Plain);
+                }
+            });
+        });
+        let Some(set) = set else { return };
+        let live = matches!(set, Set::Size(_) | Set::Color(_) | Set::Fill(_));
+        let apply = move |tb: &mut TableData| {
+            for r in ra..=rb.min(tb.rows - 1) {
+                for c in ca..=cb.min(tb.cols - 1) {
+                    if tb.covered(r, c) {
+                        continue;
+                    }
+                    let l = tb.look_mut(r, c);
+                    match &set {
+                        Set::Fill(f) => l.fill = *f,
+                        Set::HAlign(a) => l.halign = Some(*a),
+                        Set::VAlign(v) => l.valign = Some(*v),
+                        Set::Font(f, s) => {
+                            let font = l.font.get_or_insert_with(CellFont::default);
+                            font.family = Some(f.clone());
+                            font.style = Some(s.clone());
+                        }
+                        Set::Size(s) => l.font.get_or_insert_with(CellFont::default).size = Some(*s),
+                        Set::Color(col) => l.font.get_or_insert_with(CellFont::default).color = Some(*col),
+                        Set::Plain => {
+                            l.fill = None;
+                            l.halign = None;
+                            l.valign = None;
+                            l.font = None;
+                        }
+                    }
+                }
+            }
+            tb.tidy_looks();
+        };
+        if live {
+            self.table_live(id, "Propiedades de celda", apply);
+        } else {
+            self.table_edit(id, "Propiedades de celda", apply);
+        }
+    }
+
+    /// «Trazado de celda», as LibreOffice's borders: the arrangement of lines (presets, or each
+    /// line of the chosen cells turned on and off in the picture), the line's style, colour and
+    /// width, and the padding inside the cells — for the chosen cells or the whole table.
+    fn cell_lines_card(&mut self, ui: &mut egui::Ui, id: u64, t0: &TableData, range: Option<(usize, usize, usize, usize)>) {
+        let pal = self.pal;
+        let scope_id = egui::Id::new(("table-lines-scope", id));
+        let mut whole: bool = ui.data(|d| d.get_temp(scope_id)).unwrap_or(range.is_none());
+        if range.is_none() {
+            whole = true;
+        }
+        let (r0, c0, r1, c1) = if whole { (0, 0, t0.rows - 1, t0.cols - 1) } else { range.unwrap_or((0, 0, t0.rows - 1, t0.cols - 1)) };
+        // The line being laid: the one the person chose last, else the table's.
+        let line_id = egui::Id::new(("table-line-tool", id));
+        let mut line: CellLine = ui.data(|d| d.get_temp(line_id)).unwrap_or(CellLine { width: t0.border_w.max(0.25), color: t0.border, style: t0.line_style });
+        let mut change: Option<Box<dyn FnOnce(&mut TableData)>> = None;
+        let mut label = "Trazado de celda";
+        crate::theme::fold_section(ui, &pal, "table-lines", "Trazado de celda", true, |ui| {
+            if range.is_some() {
+                let mut w = whole;
+                if crate::theme::segmented(ui, &pal, &mut w, &[(false, "Celdas elegidas"), (true, "Toda la tabla")], ui.available_width()) {
+                    whole = w;
+                }
+            }
+            ui.label(RichText::new("Disposición de líneas").size(11.0).color(pal.muted));
+            // LibreOffice's five presets.
+            let presets: [(&str, bool, bool, bool, bool); 5] = [
+                ("Sin bordes", false, false, false, false),
+                ("Solo borde exterior", true, false, false, false),
+                ("Borde exterior y líneas horizontales", true, true, false, false),
+                ("Borde exterior y todas las líneas interiores", true, true, true, false),
+                ("Borde exterior sin cambiar las líneas interiores", true, false, false, true),
+            ];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (name, outer, ih, iv, keep) in presets {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(34.0, 30.0), egui::Sense::click());
+                    let fill = if resp.hovered() { pal.hover } else { pal.field };
+                    ui.painter().rect_filled(r, 6.0, fill);
+                    paint_arrangement(ui.painter(), r.shrink(7.0), &pal, outer, ih, iv, keep);
+                    if resp.tip(name).clicked() {
+                        let l = line;
+                        change = Some(Box::new(move |tb: &mut TableData| tb.set_borders(r0, c0, r1, c1, outer, ih, iv, keep, l)));
+                        label = "Disposición de líneas";
+                    }
+                }
+            });
+            // Each line of the chosen cells (or the table), clicked on and off in the picture.
+            ui.add_space(2.0);
+            ui.label(RichText::new("Definido por el usuario").size(11.0).color(pal.muted));
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(220.0), 74.0), egui::Sense::click());
+            let p = ui.painter();
+            p.rect_filled(rect, 8.0, pal.field);
+            let b = rect.shrink2(Vec2::new(18.0, 12.0));
+            let mid = b.center();
+            let multi_r = r1 > r0;
+            let multi_c = c1 > c0;
+            // Where each line sits: left, top, right, bottom, between rows, between columns.
+            let segs: [(usize, egui::Pos2, egui::Pos2, bool); 6] = [
+                (0, b.left_top(), b.left_bottom(), true),
+                (1, b.left_top(), b.right_top(), true),
+                (2, b.right_top(), b.right_bottom(), true),
+                (3, b.left_bottom(), b.right_bottom(), true),
+                (4, egui::pos2(b.left(), mid.y), egui::pos2(b.right(), mid.y), multi_r),
+                (5, egui::pos2(mid.x, b.top()), egui::pos2(mid.x, b.bottom()), multi_c),
+            ];
+            // The cells' corners (LibreOffice's little marks).
+            for q in [b.left_top(), b.right_top(), b.left_bottom(), b.right_bottom()] {
+                p.circle_filled(q, 1.5, pal.muted);
+            }
+            let hover = resp.hover_pos();
+            let mut clicked_line = None;
+            for (which, a, z, there) in segs {
+                if !there {
+                    continue;
+                }
+                let state = t0.border_line_shows(r0, c0, r1, c1, which);
+                let near = hover.is_some_and(|h| dist_to_seg(h, a, z) < 7.0);
+                let stroke = match state {
+                    Some(true) => Stroke::new(2.4, if near { pal.accent } else { pal.ink }),
+                    None => Stroke::new(2.0, pal.muted),
+                    Some(false) => Stroke::new(1.0, if near { pal.accent } else { pal.faint }),
+                };
+                if state == Some(false) && !near {
+                    let n = (a.distance(z) / 6.0).max(1.0) as usize;
+                    for k in 0..n {
+                        if k % 2 == 0 {
+                            let t0p = k as f32 / n as f32;
+                            let t1p = ((k + 1) as f32 / n as f32).min(1.0);
+                            p.line_segment([a.lerp(z, t0p), a.lerp(z, t1p)], stroke);
+                        }
+                    }
+                } else {
+                    p.line_segment([a, z], stroke);
+                }
+                if resp.clicked() && near && clicked_line.is_none() {
+                    clicked_line = Some((which, state));
+                }
+            }
+            let resp = resp.tip("Haz clic en una línea para ponerla o quitarla");
+            if let Some((which, state)) = clicked_line {
+                let l = if state == Some(true) { CellLine::NONE } else { line };
+                change = Some(Box::new(move |tb: &mut TableData| tb.set_border_line(r0, c0, r1, c1, which, l)));
+                label = "Línea de celda";
+            }
+            let _ = resp;
+            // The line: style, colour and width; a change also goes to the lines shown.
+            ui.add_space(4.0);
+            ui.label(RichText::new("Línea").size(11.0).color(pal.muted));
+            let mut nl = line;
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("table-line-style", id))
+                    .width((ui.available_width() - 44.0).max(90.0))
+                    .selected_text(nl.style.name())
+                    .show_ui(ui, |ui| {
+                        for k in LineKind::ALL {
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(150.0, 20.0), egui::Sense::click());
+                            if resp.hovered() || nl.style == k {
+                                ui.painter().rect_filled(r, 4.0, if nl.style == k { pal.sel } else { pal.hover });
+                            }
+                            paint_line_kind(ui.painter(), egui::Rect::from_min_size(r.min + Vec2::new(6.0, 4.0), Vec2::new(54.0, 12.0)), k, pal.ink);
+                            ui.painter().text(r.min + Vec2::new(68.0, 10.0), egui::Align2::LEFT_CENTER, k.name(), egui::FontId::proportional(12.0), pal.ink);
+                            if resp.clicked() {
+                                nl.style = k;
+                            }
+                        }
+                    });
+                crate::colorui::edit(ui, &mut nl.color);
+            });
+            let mut wv = nl.width as f32;
+            if crate::theme::pslider(ui, "Anchura", &mut wv, 0.05..=9.0, " pt", 2, false).tip("El grosor de la línea").changed() {
+                nl.width = wv as f64;
+            }
+            if nl != line {
+                line = nl;
+                ui.data_mut(|d| d.insert_temp(line_id, line));
+                let l = line;
+                change = Some(Box::new(move |tb: &mut TableData| {
+                    if r0 == 0 && c0 == 0 && r1 + 1 == tb.rows && c1 + 1 == tb.cols {
+                        tb.border = l.color;
+                        tb.border_w = l.width;
+                        tb.line_style = l.style;
+                        for look in &mut tb.cell_looks {
+                            for s in look.sides.iter_mut().flatten() {
+                                if s.shows() {
+                                    *s = l;
+                                }
+                            }
+                        }
+                    } else {
+                        for which in 0..6 {
+                            if tb.border_line_shows(r0, c0, r1, c1, which) != Some(false) {
+                                tb.set_border_line(r0, c0, r1, c1, which, l);
+                            }
+                        }
+                    }
+                }));
+                label = "Línea de celda";
+            }
+            // The padding inside the cells (LibreOffice's «Relleno»), kept equal with Sincronizar.
+            ui.add_space(4.0);
+            let pads = if whole { t0.table_pads() } else { t0.cell_pads(r0, c0) };
+            let sync_id = egui::Id::new("table-pads-sync");
+            let mut sync: bool = ui.data(|d| d.get_temp(sync_id)).unwrap_or(pads.iter().all(|v| (v - pads[0]).abs() < 1e-6));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Márgenes internos").size(11.0).color(pal.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::theme::toggle(ui, &pal, &mut sync).changed() {
+                        ui.data_mut(|d| d.insert_temp(sync_id, sync));
+                    }
+                    ui.label(RichText::new("Sincronizar").size(11.0).color(pal.muted));
+                });
+            });
+            let mut np = pads;
+            for (k, name) in [(0usize, "Izquierda"), (2, "Derecha"), (1, "Arriba"), (3, "Abajo")] {
+                let mut v = np[k] as f32;
+                if crate::theme::pslider(ui, name, &mut v, 0.0..=36.0, " pt", 1, false).changed() {
+                    if sync {
+                        np = [v as f64; 4];
+                    } else {
+                        np[k] = v as f64;
+                    }
+                }
+            }
+            if np != pads {
+                change = Some(Box::new(move |tb: &mut TableData| {
+                    if whole {
+                        tb.pads = Some(np);
+                        tb.pad = np[0];
+                    } else {
+                        for r in r0..=r1.min(tb.rows - 1) {
+                            for c in c0..=c1.min(tb.cols - 1) {
+                                if !tb.covered(r, c) {
+                                    tb.look_mut(r, c).pad = Some(np);
+                                }
+                            }
+                        }
+                    }
+                }));
+                label = "Márgenes internos";
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(scope_id, whole));
+        if let Some(f) = change {
+            if label == "Márgenes internos" || label == "Línea de celda" {
+                self.table_live(id, label, f);
+            } else {
+                self.table_edit(id, label, f);
+            }
+        }
+    }
+
+    /// Each part of a table's look: its type (family, style, size, colour), where text sits in
+    /// its cells, the header, alternate rows and the background.
+    fn table_look(&mut self, ui: &mut egui::Ui, id: u64, t0: &TableData) {
+        let pal = self.pal;
+        let mut t = t0.clone();
+        ui.label(RichText::new("Tipografía").size(11.0).color(pal.muted));
+        let cf = CharFmt { family: t.family.clone(), style: t.style.clone(), size: t.size, ..Default::default() };
+        let quiet = std::mem::replace(&mut self.no_font_preview, true);
+        let picked = ui.push_id("table-font", |ui| ui.horizontal(|ui| self.font_picker(ui, &cf)).inner).inner;
+        self.no_font_preview = quiet;
+        if let Some((f, s)) = picked {
+            t.family = f;
+            t.style = s;
+        }
+        let mut sz = t.size as f32;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 40.0).max(80.0);
+            if crate::theme::pslider_sized(ui, w, "Tamaño", &mut sz, 4.0..=96.0, " pt", 1, false).changed() {
+                t.size = sz as f64;
+            }
+            crate::colorui::edit(ui, &mut t.color);
+        });
+        ui.label(RichText::new("Alineación").size(11.0).color(pal.muted));
+        crate::theme::segmented(ui, &pal, &mut t.align, &[(Align::Left, "icon:text-align-start"), (Align::Center, "icon:text-align-center"), (Align::Right, "icon:text-align-end"), (Align::Justify, "icon:text-align-justify")], ui.available_width());
+        crate::theme::segmented(ui, &pal, &mut t.valign, &[(VAlign::Top, "icon:align-start-horizontal"), (VAlign::Center, "icon:align-center-horizontal"), (VAlign::Bottom, "icon:align-end-horizontal")], ui.available_width());
+        ui.add_space(4.0);
+        egui::Grid::new("table-look").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label("Cabecera");
+            ui.horizontal(|ui| {
+                crate::colorui::edit(ui, &mut t.header_fill);
+                crate::colorui::edit(ui, &mut t.header_color);
+            });
+            ui.end_row();
+            ui.label("Filas alternas");
+            ui.horizontal(|ui| {
+                let mut on = t.stripe.is_some();
+                if crate::theme::toggle(ui, &pal, &mut on).changed() {
+                    t.stripe = on.then_some(Rgba::hex(0xF2F2F7));
+                }
+                if let Some(s) = &mut t.stripe {
+                    crate::colorui::edit(ui, s);
+                }
+            });
+            ui.end_row();
+            ui.label("Fondo");
+            crate::colorui::edit(ui, &mut t.fill);
+            ui.end_row();
+        });
+        if t != *t0 {
+            self.table_live(id, "Estilo de tabla", |tb| *tb = t);
+        }
     }
 
     /// A cell's picture or graphic: how it fits, its size, turn, slant, flips, where it sits and
@@ -892,55 +1302,6 @@ impl App {
         });
     }
 
-    /// Each part of a table's look: text, header, rows, background, lines, inner margin.
-    fn table_look(&mut self, ui: &mut egui::Ui, id: u64, t0: &TableData) {
-        let pal = self.pal;
-        let mut t = t0.clone();
-        egui::Grid::new("table-look").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Tamaño");
-            crate::theme::num_field!(ui, &mut t.size, 4.0..=96.0, ui.add(crate::units::Num::new(&mut t.size).range(4.0..=96.0).suffix(" pt")));
-            ui.end_row();
-            ui.label("Alineación");
-            crate::theme::segmented(ui, &pal, &mut t.align, &[(Align::Left, "icon:text-align-start"), (Align::Center, "icon:text-align-center"), (Align::Right, "icon:text-align-end")], 120.0);
-            ui.end_row();
-            ui.label("Texto");
-            crate::colorui::edit(ui, &mut t.color);
-            ui.end_row();
-            ui.label("Cabecera");
-            ui.horizontal(|ui| {
-                crate::colorui::edit(ui, &mut t.header_fill);
-                crate::colorui::edit(ui, &mut t.header_color);
-            });
-            ui.end_row();
-            ui.label("Filas alternas");
-            ui.horizontal(|ui| {
-                let mut on = t.stripe.is_some();
-                if ui.checkbox(&mut on, "").changed() {
-                    t.stripe = on.then_some(Rgba::hex(0xF2F2F7));
-                }
-                if let Some(s) = &mut t.stripe {
-                    crate::colorui::edit(ui, s);
-                }
-            });
-            ui.end_row();
-            ui.label("Fondo");
-            crate::colorui::edit(ui, &mut t.fill);
-            ui.end_row();
-            ui.label("Líneas");
-            ui.horizontal(|ui| {
-                crate::colorui::edit(ui, &mut t.border);
-                crate::theme::num_field!(ui, &mut t.border_w, 0.0..=20.0, ui.add(crate::units::Num::new(&mut t.border_w).range(0.0..=20.0).speed(0.05).suffix(" pt")));
-            });
-            ui.end_row();
-            ui.label("Margen interno");
-            crate::theme::num_field!(ui, &mut t.pad, 0.0..=60.0, ui.add(crate::units::Num::new(&mut t.pad).range(0.0..=60.0).suffix(" pt")));
-            ui.end_row();
-        });
-        if t != *t0 {
-            self.table_live(id, "Estilo de tabla", |tb| *tb = t);
-        }
-    }
-
     /// The «Crear tabla» dialog's body: General, Opciones and Estilos; true when it closes.
     pub(crate) fn table_dialog(&mut self, ui: &mut egui::Ui, d: &mut TableDraft, escape: bool) -> bool {
         let pal = self.pal;
@@ -977,7 +1338,10 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.label(RichText::new("Lienzos").font(crate::theme::semibold(12.5)));
-                ui.checkbox(&mut d.keep_whole, "No dividir la tabla en varios Lienzos").tip("Sin esta opción, una tabla más alta que el Lienzo sigue en los siguientes (se añaden los que hagan falta).");
+                let in_text = d.in_text;
+                ui.add_enabled_ui(!in_text && d.area.is_none(), |ui| {
+                    ui.checkbox(&mut d.keep_whole, "No dividir la tabla en varios Lienzos").tip(if in_text { "En un marco de texto, la tabla sigue fila a fila en la columna o el marco siguiente" } else { "Sin esta opción, una tabla más alta que el Lienzo sigue en los siguientes (se añaden los que hagan falta)." });
+                });
             }
             _ => {
                 // Four to a row, each with its name under it, all inside the dialog.
@@ -1015,8 +1379,11 @@ impl App {
             if crate::dialogs_ui::primary(ui, &pal, "Crear tabla") {
                 let draft = d.clone();
                 self.create_table(&draft);
-                // Made, the table stays chosen with the selection tool.
-                self.set_tool(Tool::Move);
+                // Made, the table stays chosen with the selection tool (in text, typing goes on
+                // after it).
+                if !draft.in_text {
+                    self.set_tool(Tool::Move);
+                }
                 close = true;
             }
         });
@@ -1119,4 +1486,71 @@ fn action_tile(ui: &mut egui::Ui, pal: &crate::theme::Pal, icon: &str, label: &s
     crate::icons::paint(ui, icon, egui::Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(18.0)), ink);
     ui.painter().text(r.center() + Vec2::new(0.0, 13.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(9.5), ink);
     resp
+}
+
+/// A tooltip in the tool options (a short message with the accent's edge).
+fn hint_bubble(ui: &mut egui::Ui, pal: &crate::theme::Pal, text: &str) {
+    egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.accent)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+            crate::icons::paint(ui, "info", r, pal.accent);
+            ui.label(RichText::new(text).size(12.0).color(pal.ink));
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// A small picture of one of LibreOffice's line arrangements: a 2 × 2 grid with its outline
+/// and inner lines drawn or dotted.
+fn paint_arrangement(p: &egui::Painter, r: egui::Rect, pal: &crate::theme::Pal, outer: bool, ih: bool, iv: bool, keep: bool) {
+    let on = Stroke::new(1.6, pal.ink);
+    let off = Stroke::new(0.8, pal.faint);
+    let kept = Stroke::new(1.0, pal.muted);
+    let mid = r.center();
+    let o = if outer { on } else { off };
+    p.line_segment([r.left_top(), r.right_top()], o);
+    p.line_segment([r.left_bottom(), r.right_bottom()], o);
+    p.line_segment([r.left_top(), r.left_bottom()], o);
+    p.line_segment([r.right_top(), r.right_bottom()], o);
+    let h = if keep { kept } else if ih { on } else { off };
+    let v = if keep { kept } else if iv { on } else { off };
+    p.line_segment([egui::pos2(r.left(), mid.y), egui::pos2(r.right(), mid.y)], h);
+    p.line_segment([egui::pos2(mid.x, r.top()), egui::pos2(mid.x, r.bottom())], v);
+}
+
+/// A line drawn in one of the line styles (Trazado de celda ▸ Estilo).
+fn paint_line_kind(p: &egui::Painter, r: egui::Rect, k: LineKind, ink: Color32) {
+    let y = r.center().y;
+    match k.double() {
+        Some((a, _, b)) => {
+            let w = 4.0;
+            p.line_segment([egui::pos2(r.left(), y - w / 2.0 + a as f32 * w / 2.0), egui::pos2(r.right(), y - w / 2.0 + a as f32 * w / 2.0)], Stroke::new((a as f32 * w).max(0.8), ink));
+            p.line_segment([egui::pos2(r.left(), y + w / 2.0 - b as f32 * w / 2.0), egui::pos2(r.right(), y + w / 2.0 - b as f32 * w / 2.0)], Stroke::new((b as f32 * w).max(0.8), ink));
+        }
+        None => {
+            let d = k.dashes(1.5);
+            if d.is_empty() {
+                p.line_segment([egui::pos2(r.left(), y), egui::pos2(r.right(), y)], Stroke::new(1.5, ink));
+                return;
+            }
+            let mut x = r.left();
+            let mut i = 0;
+            while x < r.right() {
+                let len = d[i % d.len()] as f32;
+                if i % 2 == 0 {
+                    p.line_segment([egui::pos2(x, y), egui::pos2((x + len).min(r.right()), y)], Stroke::new(1.5, ink));
+                }
+                x += len;
+                i += 1;
+            }
+        }
+    }
+}
+
+/// How far a point is from a segment (screen points).
+fn dist_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }

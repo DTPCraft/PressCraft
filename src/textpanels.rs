@@ -38,13 +38,13 @@ fn triple(ui: &mut egui::Ui, v: &mut [f64; 3], range: std::ops::RangeInclusive<f
 }
 
 /// The character fields that differ between `a` and `b`, put on `f`.
-fn char_changes(a: &CharFmt, b: &CharFmt, f: &mut CharFmt) {
+pub(crate) fn char_changes(a: &CharFmt, b: &CharFmt, f: &mut CharFmt) {
     macro_rules! take {
         ($($x:ident),*) => {
             $( if a.$x != b.$x { f.$x = b.$x.clone(); } )*
         };
     }
-    take!(size, color, tracking, baseline, underline, strike, caps, position, kerning, kern, hscale, vscale, skew, lang, nobreak);
+    take!(family, style, size, color, tracking, baseline, underline, strike, caps, position, kerning, kern, hscale, vscale, skew, lang, nobreak, highlight, under, strike_opts, link);
     // OpenType features one by one, so mixed text keeps what wasn't touched.
     macro_rules! take_ot {
         ($($x:ident),*) => {
@@ -59,13 +59,13 @@ fn char_changes(a: &CharFmt, b: &CharFmt, f: &mut CharFmt) {
 }
 
 /// The paragraph fields that differ between `a` and `b`, put on `p`.
-fn para_changes(a: &ParaFmt, b: &ParaFmt, p: &mut ParaFmt) {
+pub(crate) fn para_changes(a: &ParaFmt, b: &ParaFmt, p: &mut ParaFmt) {
     macro_rules! take {
         ($($x:ident),*) => {
             $( if a.$x != b.$x { p.$x = b.$x.clone(); } )*
         };
     }
-    take!(align, first_indent, left_indent, right_indent, last_indent, space_before, space_after, leading, drop_lines, drop_chars, list, hyphenate, keep_next, keep_together, keep_start, start, hyph, justify, composer, rule_above, rule_below, shading, tabs, tab_every, list_style, hang);
+    take!(align, first_indent, left_indent, right_indent, last_indent, space_before, space_after, leading, drop_lines, drop_chars, list, hyphenate, keep_next, keep_together, keep_start, start, hyph, justify, composer, rule_above, rule_below, shading, tabs, tab_every, list_style, hang, list_level, restart, grid, border, nested, grep);
 }
 
 impl App {
@@ -76,17 +76,36 @@ impl App {
     }
 
     fn panel_character_body(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
         let cf = self.current_char_fmt();
-        ui.horizontal(|ui| {
-            if let Some((fam, sty)) = self.font_picker(ui, &cf) {
-                self.format_text("Fuente", &move |f| {
-                    f.family = fam.clone();
-                    f.style = sty.clone();
-                });
-            }
-        });
         let mut v = cf.clone();
+        if let Some((fam, sty)) = self.char_fields(ui, &mut v) {
+            self.format_text("Fuente", &move |f| {
+                f.family = fam.clone();
+                f.style = sty.clone();
+            });
+            return;
+        }
+        if v != cf {
+            // Manual kerning at a caret goes between the two letters there.
+            let kern_only = v.kern != cf.kern && { let mut a = cf.clone(); a.kern = v.kern; a == v };
+            if kern_only && self.tab().and_then(|t| t.text.as_ref()).is_some_and(|te| !te.has_sel()) {
+                let k = v.kern;
+                self.format_before_caret("Interletraje", &move |f| f.kern = k);
+            } else {
+                let (a, b) = (cf.clone(), v.clone());
+                self.format_text("Carácter", &move |f| char_changes(&a, &b, f));
+            }
+        }
+    }
+
+    /// The Character panel's fields on `v` (also the paragraph style window's): a font chosen in
+    /// the list comes back on its own.
+    pub(crate) fn char_fields(&mut self, ui: &mut egui::Ui, v: &mut CharFmt) -> Option<(String, String)> {
+        let pal = self.pal;
+        let cf = v.clone();
+        let mut picked = None;
+        // The font row's place, kept at the top; it's drawn after the rest (see the end).
+        let font_row = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover()).0;
         row(ui, "Tamaño", |ui| {
             num(ui, &mut v.size, 1.0..=1296.0, " pt");
         });
@@ -115,6 +134,15 @@ impl App {
         });
         row(ui, "Color", |ui| {
             crate::colorui::edit(ui, &mut v.color);
+        });
+        row(ui, "Resaltado", |ui| {
+            let mut on = v.highlight.is_some();
+            if ui.checkbox(&mut on, "").tip("Un color detrás de las letras, como un rotulador").changed() {
+                v.highlight = on.then_some(Rgba::hex(0xFFF176));
+            }
+            if let Some(c) = &mut v.highlight {
+                crate::colorui::edit(ui, c);
+            }
         });
         row(ui, "Idioma", |ui| {
             let code = if v.lang.is_empty() { "es".to_string() } else { v.lang.clone() };
@@ -177,17 +205,35 @@ impl App {
                 });
             }
         });
-        if v != cf {
-            // Manual kerning at a caret goes between the two letters there.
-            let kern_only = v.kern != cf.kern && { let mut a = cf.clone(); a.kern = v.kern; a == v };
-            if kern_only && self.tab().and_then(|t| t.text.as_ref()).is_some_and(|te| !te.has_sel()) {
-                let k = v.kern;
-                self.format_before_caret("Interletraje", &move |f| f.kern = k);
-            } else {
-                let (a, b) = (cf.clone(), v.clone());
-                self.format_text("Carácter", &move |f| char_changes(&a, &b, f));
+        // InDesign's Underline and Strikethrough Options.
+        fold_section(ui, &pal, "char-lines", "Subrayado y tachado", false, |ui| {
+            for (title, o) in [("Subrayado", &mut v.under), ("Tachado", &mut v.strike_opts)] {
+                ui.label(RichText::new(title).size(11.0).color(pal.muted));
+                row(ui, "Grosor", |ui| {
+                    num(ui, &mut o.weight, 0.0..=100.0, " pt").tip("0: el de la fuente");
+                });
+                row(ui, "Desplazamiento", |ui| {
+                    num(ui, &mut o.offset, -100.0..=100.0, " pt");
+                });
+                row(ui, "Color", |ui| {
+                    let mut own = o.color.is_some();
+                    if ui.checkbox(&mut own, "").tip("Sin marcar: el color del texto").changed() {
+                        o.color = own.then_some(v.color);
+                    }
+                    if let Some(c) = &mut o.color {
+                        crate::colorui::edit(ui, c);
+                    }
+                    ui.checkbox(&mut o.double, "Doble");
+                });
             }
-        }
+        });
+        // The font row, drawn last into its place: its family and style lists are the panel's
+        // last controls, so nothing under them answers for them (Accessibility's hit test, which
+        // font managers such as FontCraft use to pick a style, goes by that order).
+        ui.scope_builder(egui::UiBuilder::new().max_rect(font_row).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            picked = self.font_picker(ui, &cf);
+        });
+        picked
     }
 
     pub(crate) fn panel_paragraph(&mut self, ui: &mut egui::Ui) {
@@ -203,6 +249,17 @@ impl App {
             return;
         };
         let mut v = pf.clone();
+        self.para_fields(ui, &mut v);
+        if v != pf {
+            let (a, b) = (pf.clone(), v.clone());
+            self.format_para("Párrafo", &move |p| para_changes(&a, &b, p));
+        }
+    }
+
+    /// The Paragraph panel's fields on `v` (also the paragraph style window's).
+    pub(crate) fn para_fields(&mut self, ui: &mut egui::Ui, v: &mut ParaFmt) {
+        let pal = self.pal;
+        let char_styles: Vec<String> = self.tab().map(|t| t.doc.char_styles.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
         // Alignment: the four usual ones, then how a justified paragraph's last line goes and
         // the spine (InDesign's nine).
         ui.horizontal(|ui| {
@@ -291,6 +348,18 @@ impl App {
             row(ui, "Sangría de la marca", |ui| {
                 num(ui, &mut v.list_style.indent, 0.0..=200.0, " pt").tip("0: según el tamaño del texto");
             });
+            row(ui, "Nivel", |ui| {
+                let mut lv = v.list_level + 1;
+                if crate::theme::num_field!(ui, &mut lv, 1..=9, ui.add(crate::units::Num::new(&mut lv).range(1..=9))).changed() {
+                    v.list_level = lv.clamp(1, 9) - 1;
+                }
+            });
+            if v.list == ListKind::Number {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut v.list_style.chain, "Con los niveles superiores").tip("1.1, 1.2, 1.2.1…");
+                    ui.checkbox(&mut v.restart, "Reiniciar la numeración");
+                });
+            }
         }
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut v.hyphenate, "Separación de sílabas");
@@ -359,7 +428,7 @@ impl App {
                 num(ui, &mut v.tab_every, 4.0..=500.0, " pt");
             });
         });
-        fold_section(ui, &pal, "para-rules", "Filetes y sombreado", false, |ui| {
+        fold_section(ui, &pal, "para-rules", "Filetes, sombreado y borde", false, |ui| {
             for (title, rule) in [("Filete superior", &mut v.rule_above), ("Filete inferior", &mut v.rule_below)] {
                 let mut on = rule.is_some();
                 if ui.checkbox(&mut on, title).changed() {
@@ -395,6 +464,26 @@ impl App {
                     num(ui, &mut s.pad[3], 0.0..=100.0, "");
                 });
             }
+            // InDesign's Paragraph Border: each side its own weight.
+            let mut on = v.border.is_some();
+            if ui.checkbox(&mut on, "Borde").changed() {
+                v.border = on.then(ParaBorder::default);
+            }
+            if let Some(b) = &mut v.border {
+                row(ui, "Color", |ui| {
+                    crate::colorui::edit(ui, &mut b.color);
+                });
+                row(ui, "Grosor", |ui| {
+                    for k in 0..4 {
+                        num(ui, &mut b.weight[k], 0.0..=50.0, "").tip(["Arriba", "Derecha", "Abajo", "Izquierda"][k]);
+                    }
+                });
+                row(ui, "Margen", |ui| {
+                    for k in 0..4 {
+                        num(ui, &mut b.pad[k], 0.0..=100.0, "").tip(["Arriba", "Derecha", "Abajo", "Izquierda"][k]);
+                    }
+                });
+            }
         });
         fold_section(ui, &pal, "para-keep", "Opciones de conservación", false, |ui| {
             row(ui, "Con las siguientes", |ui| {
@@ -405,18 +494,87 @@ impl App {
             });
             ui.checkbox(&mut v.keep_together, "Mantener todas las líneas juntas");
             row(ui, "Empieza", |ui| {
-                let names = [(ParaStart::Anywhere, "En cualquier lugar"), (ParaStart::NextColumn, "En la columna siguiente"), (ParaStart::NextFrame, "En el marco siguiente")];
+                let names = [(ParaStart::Anywhere, "En cualquier lugar"), (ParaStart::NextColumn, "En la columna siguiente"), (ParaStart::NextFrame, "En el marco siguiente"), (ParaStart::NextPage, "En el Lienzo siguiente"), (ParaStart::OddPage, "En el siguiente Lienzo impar"), (ParaStart::EvenPage, "En el siguiente Lienzo par")];
                 let shown = names.iter().find(|(s, _)| *s == v.start).map(|(_, n)| *n).unwrap_or("En cualquier lugar");
-                crate::theme::combo("para-start").width(140.0).selected_text(shown).show_ui(ui, |ui| {
+                crate::theme::combo("para-start").width(150.0).selected_text(shown).show_ui(ui, |ui| {
                     for (s, n) in names {
                         ui.selectable_value(&mut v.start, s, n);
                     }
                 });
             });
         });
-        if v != pf {
-            let (a, b) = (pf.clone(), v.clone());
-            self.format_para("Párrafo", &move |p| para_changes(&a, &b, p));
-        }
+        // The document's baseline grid.
+        fold_section(ui, &pal, "para-grid", "Cuadrícula base", false, |ui| {
+            let w = ui.available_width();
+            crate::theme::segmented(ui, &pal, &mut v.grid, &[(GridAlign::None, "No alinear"), (GridAlign::All, "Todas las líneas"), (GridAlign::First, "Solo la primera")], w);
+        });
+        // InDesign's Nested Styles (Affinity's Initial Words): character styles on the start.
+        fold_section(ui, &pal, "para-nested", "Estilos anidados", false, |ui| {
+            if char_styles.is_empty() {
+                small_label(ui, &pal, "Crea un estilo de carácter para usarlo aquí.");
+            }
+            let mut del = None;
+            for (i, ns) in v.nested.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    crate::theme::combo(("nested-style", i)).width(92.0).selected_text(if ns.style.is_empty() { "[Ninguno]" } else { ns.style.as_str() }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut ns.style, String::new(), "[Ninguno]");
+                        for c in &char_styles {
+                            ui.selectable_value(&mut ns.style, c.clone(), c);
+                        }
+                    });
+                    crate::theme::combo(("nested-through", i)).width(56.0).selected_text(if ns.through { "hasta, incl." } else { "hasta" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut ns.through, true, "hasta, incluido");
+                        ui.selectable_value(&mut ns.through, false, "hasta, sin incluir");
+                    });
+                    crate::theme::num_field!(ui, &mut ns.count, 1..=999, ui.add(crate::units::Num::new(&mut ns.count).range(1..=999)));
+                    let units = [NestUnit::Words, NestUnit::Chars, NestUnit::Letters, NestUnit::Digits, NestUnit::Sentences, NestUnit::Tabs, NestUnit::Char(":".into())];
+                    crate::theme::combo(("nested-unit", i)).width(74.0).selected_text(ns.unit.name()).show_ui(ui, |ui| {
+                        for u in units {
+                            let on = std::mem::discriminant(&u) == std::mem::discriminant(&ns.unit);
+                            if ui.selectable_label(on, u.name()).clicked() && !on {
+                                ns.unit = u;
+                            }
+                        }
+                    });
+                    if let NestUnit::Char(c) = &mut ns.unit {
+                        ui.add(egui::TextEdit::singleline(c).desired_width(22.0)).tip("Los caracteres que lo terminan");
+                    }
+                    if icon_button(ui, &pal, "minus", 20.0, false, "Quitar").clicked() {
+                        del = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = del {
+                v.nested.remove(i);
+            }
+            if ui.button("+ Estilo anidado").clicked() {
+                v.nested.push(NestedStyle { style: char_styles.first().cloned().unwrap_or_default(), count: 1, unit: NestUnit::Words, through: true });
+            }
+        });
+        // InDesign's GREP Styles: a character style on what a pattern finds.
+        fold_section(ui, &pal, "para-grep", "Estilos GREP", false, |ui| {
+            let mut del = None;
+            for (i, gs) in v.grep.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    crate::theme::combo(("grep-style", i)).width(92.0).selected_text(if gs.style.is_empty() { "[Ninguno]" } else { gs.style.as_str() }).show_ui(ui, |ui| {
+                        for c in &char_styles {
+                            ui.selectable_value(&mut gs.style, c.clone(), c);
+                        }
+                    });
+                    let ok = gs.pattern.is_empty() || crate::compose::grep_regex(&gs.pattern).is_some();
+                    let w = (ui.available_width() - 30.0).max(60.0);
+                    ui.add(egui::TextEdit::singleline(&mut gs.pattern).desired_width(w).hint_text("\\d+").text_color_opt((!ok).then_some(pal.warn))).tip(if ok { "Patrón (GREP): \\d+ cifras, [A-Z]+ mayúsculas, \\bpalabra\\b…" } else { "El patrón no es válido" });
+                    if icon_button(ui, &pal, "minus", 20.0, false, "Quitar").clicked() {
+                        del = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = del {
+                v.grep.remove(i);
+            }
+            if ui.button("+ Estilo GREP").clicked() {
+                v.grep.push(GrepStyle { style: char_styles.first().cloned().unwrap_or_default(), pattern: String::new() });
+            }
+        });
     }
 }

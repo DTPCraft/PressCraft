@@ -302,6 +302,8 @@ pub fn icon_button(ui: &mut Ui, pal: &Pal, icon: &str, size: f32, on: bool, tip:
         let isz = (size * 0.62).round().clamp(12.0, 22.0);
         crate::icons::paint(ui, icon, Rect::from_center_size(rect.center(), Vec2::splat(isz)), col);
     }
+    let name = if tip.is_empty() { icon.to_string() } else { tip.lines().next().unwrap_or(tip).to_string() };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
     if tip.is_empty() {
         resp
     } else {
@@ -448,7 +450,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, opt
     // Never wider than the room it is in (a card never grows past its sidebar); the labels get
     // smaller when the segments can't hold them.
     let width = width.min(ui.available_width()).max(30.0 * n);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    // Its segments' ids come from its own place in the layout: two controls with the same
+    // options in sibling cards (which share `ui.id()`) no longer clash.
+    let (rect, base) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     capsule_track(ui.painter(), rect, pal);
     let w = rect.width() / n;
     let widest = options.iter().filter(|(_, l)| !l.starts_with("icon:")).map(|(_, l)| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.0), pal.ink).size().x).fold(0.0, f32::max);
@@ -456,7 +460,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, pal: &Pal, value: &mut T, opt
     let mut changed = false;
     for (i, (v, label)) in options.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(rect.left() + w * i as f32, rect.top()), Vec2::new(w, h)).shrink(2.0);
-        let resp = ui.interact(r, ui.id().with(("seg", i, label)), Sense::click());
+        let resp = ui.interact(r, base.id.with(("seg", i)), Sense::click());
         let on = *value == *v;
         if on {
             capsule_knob(ui.painter(), r, pal, false);
@@ -612,7 +616,8 @@ pub fn toggle(ui: &mut Ui, pal: &Pal, on: &mut bool) -> Response {
 /// The switch drawn in a given place (over a row that answers clicks of its own: a section's
 /// title row, which has one switch at most).
 pub fn toggle_in(ui: &mut Ui, pal: &Pal, r: Rect, on: &mut bool) -> Response {
-    let resp = ui.interact(r, ui.id().with("section-switch"), Sense::click());
+    // An id of its own place (sibling cards share `ui.id()`).
+    let resp = ui.interact(r, ui.next_auto_id().with("section-switch"), Sense::click());
     toggle_paint(ui, pal, r, resp, on)
 }
 

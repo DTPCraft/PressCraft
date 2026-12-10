@@ -466,7 +466,7 @@ fn hyphen_lang(lang: &str) -> hypher::Lang {
     }
 }
 
-fn shape_para(fonts: &FontDb, p: &Para) -> ShapedPara {
+fn shape_para(fonts: &FontDb, p: &Para, marks: &Marks) -> ShapedPara {
     let chars: Vec<char> = p.text.chars().collect();
     let n = chars.len();
     let mut sp = ShapedPara {
@@ -540,9 +540,22 @@ fn shape_para(fonts: &FontDb, p: &Para) -> ShapedPara {
                 sp.adv[ci] += g.adv * size_k * sx;
             }
         }
-        // A character the font lacks is drawn with a font that has it, instead of an empty box.
+        // A character the font lacks is drawn with a font that has it, instead of an empty box;
+        // notes' marks and fields show what they stand for.
         for ci in start..end {
             let c = chars[ci];
+            if let Some((shown, raised)) = marks.text_for(c) {
+                let k = if raised { 0.62 } else { 1.0 };
+                let lift = if raised { f.size * 0.33 } else { 0.0 };
+                sp.glyphs[ci].clear();
+                sp.adv[ci] = 0.0;
+                for g in font.shape(&shown).iter() {
+                    let off: f64 = sp.glyphs[ci].iter().map(|(_, w)| *w).sum();
+                    sp.glyphs[ci].push((Proto { font: font.clone(), gid: g.gid, dx: g.dx * size * k * sx + off, dy: -g.dy * size * k - shift - lift, size: size * k, color: f.color, sx, sy, skew }, g.adv * size * k * sx));
+                    sp.adv[ci] += g.adv * size * k * sx;
+                }
+                continue;
+            }
             if c.is_whitespace() || c.is_control() || !sp.glyphs[ci].iter().any(|(g, _)| g.gid == 0) {
                 continue;
             }
@@ -621,6 +634,420 @@ fn shape_para(fonts: &FontDb, p: &Para) -> ShapedPara {
         }
     }
     sp
+}
+
+/// What a story's special characters show: its notes' numbers (raised or not) and the text
+/// variables (page number, page count, date, title).
+#[derive(Clone, Default)]
+pub struct Marks {
+    pub notes: std::collections::HashMap<u32, String>,
+    pub superscript: bool,
+    pub page: String,
+    pub pages: String,
+    pub date: String,
+    pub title: String,
+}
+
+impl Marks {
+    /// The numbers of a story's notes in the order of their marks (footnotes and endnotes each
+    /// counting on their own; footnotes again from the start on every Lienzo when `pages` says
+    /// where each fell), and the fields' values.
+    pub fn for_story(doc: &Document, story: &Story, pages: Option<&std::collections::HashMap<u32, usize>>) -> Marks {
+        let o = &doc.note_opts;
+        let mut m = Marks { superscript: o.superscript, ..Default::default() };
+        let (mut foot, mut end) = (o.start.max(1), 1u32);
+        let mut last_page: Option<usize> = None;
+        for id in story.note_order() {
+            let Some(n) = story.note(id) else { continue };
+            let text = if n.end {
+                end += 1;
+                list_number(end - 1, o.end_numbers)
+            } else {
+                if let Some(pg) = pages.and_then(|p| p.get(&id)).copied() {
+                    if last_page.is_some_and(|l| l != pg) {
+                        foot = o.start.max(1);
+                    }
+                    last_page = Some(pg);
+                }
+                foot += 1;
+                list_number(foot - 1, o.numbers)
+            };
+            m.notes.insert(id, text);
+        }
+        let page = story.frames.first().and_then(|f| doc.find(*f)).filter(|p| !p.master).map(|p| doc.page_number(p.page));
+        m.page = page.map(|n| n.to_string()).unwrap_or_else(|| "#".into());
+        m.pages = doc.pages.len().to_string();
+        m.date = today();
+        m.title = doc.title.clone();
+        m
+    }
+    /// A note's number as its note starts with it.
+    pub fn label(&self, id: u32, o: &NoteOpts) -> String {
+        format!("{}{}{}", o.prefix, self.notes.get(&id).cloned().unwrap_or_default(), o.suffix)
+    }
+    fn text_for(&self, c: char) -> Option<(String, bool)> {
+        // Index marks are in the text but show nothing.
+        if index_of(c).is_some() {
+            return Some((String::new(), false));
+        }
+        if let Some(id) = note_of(c) {
+            return Some((self.notes.get(&id).cloned().unwrap_or_default(), self.superscript));
+        }
+        match c {
+            FIELD_PAGE => Some((self.page.clone(), false)),
+            FIELD_PAGES => Some((self.pages.clone(), false)),
+            FIELD_DATE => Some((self.date.clone(), false)),
+            FIELD_TITLE => Some((self.title.clone(), false)),
+            _ => None,
+        }
+    }
+}
+
+/// Today's date, written out in Spanish ("9 de diciembre de 2026").
+pub fn today() -> String {
+    const MONTHS: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    // Days since 1970 to a civil date (Howard Hinnant's method).
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{d} de {} de {y}", MONTHS[(m as usize).saturating_sub(1).min(11)])
+}
+
+thread_local! {
+    static GREP_CACHE: std::cell::RefCell<std::collections::HashMap<String, Option<regex::Regex>>> = Default::default();
+}
+
+/// A GREP style's pattern, compiled once (None when it isn't a valid pattern).
+pub fn grep_regex(pat: &str) -> Option<regex::Regex> {
+    GREP_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if !c.contains_key(pat) {
+            let re = regex::RegexBuilder::new(pat).size_limit(1 << 20).build().ok();
+            c.insert(pat.to_string(), re);
+        }
+        c.get(pat).cloned().flatten()
+    })
+}
+
+/// Where a nested style that starts at `pos` ends.
+fn nested_end(chars: &[char], pos: usize, ns: &NestedStyle) -> usize {
+    let n = chars.len();
+    let count = ns.count.max(1);
+    let mut seen = 0u32;
+    let mut i = pos;
+    // Up to (or through) the count-th character that `hit` picks.
+    let mut upto = |hit: &dyn Fn(char) -> bool| -> usize {
+        while i < n {
+            if hit(chars[i]) {
+                seen += 1;
+                if seen == count {
+                    return if ns.through { i + 1 } else { i };
+                }
+            }
+            i += 1;
+        }
+        n
+    };
+    match &ns.unit {
+        NestUnit::Chars => (pos + count as usize).min(n),
+        NestUnit::Letters | NestUnit::Digits => {
+            let letters = matches!(ns.unit, NestUnit::Letters);
+            let mut k = pos;
+            let mut got = 0;
+            while k < n {
+                let ok = if letters { chars[k].is_alphabetic() } else { chars[k].is_ascii_digit() };
+                k += 1;
+                if ok {
+                    got += 1;
+                    if got == count {
+                        return k;
+                    }
+                }
+            }
+            n
+        }
+        NestUnit::Words => {
+            let mut k = pos;
+            let mut got = 0;
+            while k < n {
+                while k < n && chars[k].is_whitespace() {
+                    k += 1;
+                }
+                if k >= n {
+                    break;
+                }
+                while k < n && !chars[k].is_whitespace() {
+                    k += 1;
+                }
+                got += 1;
+                if got == count {
+                    return if ns.through { (k + 1).min(n) } else { k };
+                }
+            }
+            n
+        }
+        NestUnit::Sentences => upto(&|c| matches!(c, '.' | '!' | '?' | '…')),
+        NestUnit::Tabs => upto(&|c| c == '\t'),
+        NestUnit::Char(set) => {
+            let set: Vec<char> = set.chars().collect();
+            upto(&|c| set.contains(&c))
+        }
+    }
+}
+
+/// A paragraph with its nested styles (on its start) and GREP styles (on what their patterns
+/// match) applied; the paragraph itself when it has none.
+pub fn styled_para<'a>(doc: &Document, p: &'a Para) -> std::borrow::Cow<'a, Para> {
+    if p.fmt.nested.is_empty() && p.fmt.grep.is_empty() {
+        return std::borrow::Cow::Borrowed(p);
+    }
+    let mut q = p.clone();
+    let chars: Vec<char> = p.text.chars().collect();
+    let mut pos = 0;
+    for ns in &p.fmt.nested {
+        if pos >= chars.len() {
+            break;
+        }
+        let end = nested_end(&chars, pos, ns).max(pos);
+        if end > pos {
+            if let Some(cs) = doc.char_style(&ns.style) {
+                q.format_range(pos, end, &|f| cs.apply(f));
+            }
+        }
+        pos = end;
+    }
+    for gs in &p.fmt.grep {
+        let (Some(cs), Some(re)) = (doc.char_style(&gs.style), grep_regex(&gs.pattern)) else { continue };
+        for m in re.find_iter(&p.text) {
+            let a = p.text[..m.start()].chars().count();
+            let b = a + m.as_str().chars().count();
+            if b > a {
+                q.format_range(a, b, &|f| cs.apply(f));
+            }
+        }
+    }
+    std::borrow::Cow::Owned(q)
+}
+
+/// The paragraphs a story's endnotes are set as after its own: a title, then each note with its
+/// number.
+fn endnote_paras(doc: &Document, fonts: &FontDb, story: &Story, marks: &Marks) -> Vec<Para> {
+    let ends: Vec<&Note> = story.note_order().into_iter().filter_map(|id| story.note(id)).filter(|n| n.end).collect();
+    if ends.is_empty() {
+        return vec![];
+    }
+    let o = &doc.note_opts;
+    let base = story.paras.iter().find(|p| p.len() > 0).map(|p| p.fmt_at(0).clone()).unwrap_or_default();
+    let mut out = vec![];
+    if !o.end_title.trim().is_empty() {
+        let mut tf = base.clone();
+        tf.size = (base.size * 1.25).round();
+        if fonts.face(&tf.family, "Bold").is_some() {
+            tf.style = "Bold".into();
+        }
+        let tp = ParaFmt { space_before: base.size * 1.5, space_after: base.size * 0.5, keep_next: 2, ..ParaFmt::default() };
+        out.push(Para::new(&o.end_title, "", tf, tp));
+    }
+    for n in ends {
+        let label = marks.label(n.id, o);
+        for (k, p) in n.paras.iter().enumerate() {
+            let mut q = p.clone();
+            q.anchor = None;
+            if k == 0 {
+                let f = q.runs.first().map(|r| r.fmt.clone()).unwrap_or_default();
+                q.insert(0, &label, f);
+            }
+            out.push(q);
+        }
+    }
+    out
+}
+
+/// A story's footnotes while it's set: those marked in the current column (they go at its foot),
+/// the room they take there, each one set at a width (kept: it's measured, then placed), and
+/// those placed so far with the frame each went to.
+#[derive(Default)]
+struct NoteState {
+    col: Vec<u32>,
+    h: f64,
+    cache: std::collections::HashMap<(u32, i64), Arc<NoteBlock>>,
+    placed: Vec<(u32, u64)>,
+}
+
+impl NoteState {
+    fn block(&mut self, doc: &Document, fonts: &FontDb, story: &Story, marks: &Marks, id: u32, w: f64) -> Arc<NoteBlock> {
+        let key = (id, (w * 10.0) as i64);
+        self.cache.entry(key).or_insert_with(|| Arc::new(story.note(id).map(|n| layout_note(fonts, n, &marks.label(id, &doc.note_opts), w, marks)).unwrap_or_default())).clone()
+    }
+
+    /// Sets the column's footnotes at its foot, under a short rule.
+    fn flush(&mut self, cur: &mut FrameLayout, col: (f64, f64, f64, f64), doc: &Document, fonts: &FontDb, story: &Story, marks: &Marks) {
+        if self.col.is_empty() {
+            return;
+        }
+        let o = &doc.note_opts;
+        let (nx0, nx1, _, nb) = col;
+        let width = (nx1 - nx0).max(10.0);
+        let bottom = if nb > 1.0e5 { cur.lines.last().map(|l| l.bottom).unwrap_or(0.0) + self.h } else { nb };
+        let mut ny = bottom - self.h;
+        if o.rule && o.rule_weight > 0.0 {
+            let rw = if o.rule_width > 0.0 { o.rule_width.min(width) } else { width };
+            cur.decos.push(Deco { x0: nx0, x1: nx0 + rw, y: ny + o.space_above * 0.35, thick: o.rule_weight, color: o.rule_color });
+        }
+        ny += o.space_above;
+        let ids = std::mem::take(&mut self.col);
+        for (k, id) in ids.iter().enumerate() {
+            if k > 0 {
+                ny += o.between;
+            }
+            let b = self.block(doc, fonts, story, marks, *id, width);
+            for g in &b.glyphs {
+                let mut g = g.clone();
+                g.x += nx0;
+                g.y += ny;
+                cur.glyphs.push(g);
+            }
+            for d in &b.decos {
+                cur.decos.push(Deco { x0: d.x0 + nx0, x1: d.x1 + nx0, y: d.y + ny, thick: d.thick, color: d.color });
+            }
+            for f in &b.fills {
+                cur.fills.push(Fill { rect: f.rect + kurbo::Vec2::new(nx0, ny), color: f.color });
+            }
+            ny += b.height;
+            self.placed.push((*id, cur.node));
+        }
+        self.h = 0.0;
+    }
+}
+
+/// A footnote set in lines `width` wide, from its top left corner.
+#[derive(Clone, Default)]
+struct NoteBlock {
+    glyphs: Vec<LGlyph>,
+    decos: Vec<Deco>,
+    fills: Vec<Fill>,
+    height: f64,
+}
+
+fn layout_note(fonts: &FontDb, note: &Note, label: &str, width: f64, marks: &Marks) -> NoteBlock {
+    let mut out = NoteBlock::default();
+    let mut y = 0.0;
+    let count = note.paras.len();
+    for (k, p0) in note.paras.iter().enumerate() {
+        let mut p = p0.clone();
+        p.anchor = None;
+        if k == 0 && !label.is_empty() {
+            let f = p.runs.first().map(|r| r.fmt.clone()).unwrap_or_default();
+            p.insert(0, label, f);
+        }
+        let sp = shape_para(fonts, &p, marks);
+        let n = sp.chars.len();
+        let pf = &p.fmt;
+        let lead = |sz: f64| match pf.leading {
+            Leading::Auto(pct) => sz * pct / 100.0,
+            Leading::Fixed(v) => v,
+        };
+        if k > 0 {
+            y += pf.space_before;
+        }
+        let mut i = 0usize;
+        let mut first = true;
+        loop {
+            let ind = pf.left_indent + if first { pf.first_indent } else { 0.0 };
+            let avail = (width - ind - pf.right_indent).max(10.0);
+            let mut w = 0.0;
+            let mut j = i;
+            let mut last_break: Option<usize> = None;
+            let mut forced = false;
+            while j < n {
+                let c = sp.chars[j];
+                if forces_break(c) {
+                    j += 1;
+                    forced = true;
+                    break;
+                }
+                let cw = if c == '\t' { tab_advance(pf, ind + w, 0.0, 0.0).0 } else { sp.adv[j] };
+                if w + cw > avail && !is_space(c) && j > i {
+                    break;
+                }
+                w += cw;
+                if is_break_after(c) {
+                    last_break = Some(j + 1);
+                }
+                j += 1;
+            }
+            let end = if j >= n || forced { j.min(n) } else { last_break.filter(|&b| b > i).unwrap_or(j.max(i + 1)).min(n) };
+            let size = if n == 0 { p.runs.first().map(|r| r.fmt.size).unwrap_or(9.0) } else { (i..end).map(|k| sp.size[k]).fold(0.0, f64::max).max(1.0) };
+            let lh = lead(size).max(1.0);
+            let asc = if n == 0 { size * 0.8 } else { (i..end).map(|k| sp.ascent[k]).fold(0.0, f64::max).max(size * 0.7) };
+            let baseline = y + asc.min(lh);
+            let mut trail = end;
+            while trail > i && (is_space(sp.chars[trail - 1]) || forces_break(sp.chars[trail - 1])) {
+                trail -= 1;
+            }
+            let line_w: f64 = (i..trail).map(|k| sp.adv[k]).sum();
+            let mut pen = ind + match pf.align {
+                Align::Center => (avail - line_w) / 2.0,
+                Align::Right => avail - line_w,
+                _ => 0.0,
+            };
+            for k in i..end {
+                let c = sp.chars[k];
+                let a = if c == '\t' { tab_advance(pf, pen, 0.0, 0.0).0 } else { sp.adv[k] };
+                let f = &p.runs[sp.fmt_idx[k].min(p.runs.len().saturating_sub(1))].fmt;
+                if let Some(hc) = f.highlight {
+                    out.fills.push(Fill { rect: Rect::new(pen, baseline - asc, pen + a, baseline + size * 0.22), color: hc });
+                }
+                if !(is_space(c) || c == '\t' || forces_break(c) || c == '\u{00AD}' || c == '\u{200B}') {
+                    for (g, _) in &sp.glyphs[k] {
+                        out.glyphs.push(LGlyph { font: g.font.clone(), gid: g.gid, x: pen + g.dx, y: baseline + g.dy, size: g.size, color: g.color, sx: g.sx, sy: g.sy, skew: g.skew, turn: NO_TURN });
+                    }
+                    if f.underline {
+                        if let Some((g, _)) = sp.glyphs[k].first() {
+                            out.decos.push(Deco { x0: pen, x1: pen + a, y: baseline + g.font.underline_pos * f.size, thick: (g.font.underline_thick * f.size).max(0.4), color: f.color });
+                        }
+                    }
+                }
+                pen += a;
+            }
+            y += lh;
+            first = false;
+            if end >= n {
+                break;
+            }
+            i = end;
+        }
+        if k + 1 < count {
+            y += pf.space_after;
+        }
+    }
+    out.height = y;
+    out
+}
+
+/// A line's baseline moved down onto the document's baseline grid (the frame's top is where it
+/// sits on its Lienzo).
+fn grid_snap(doc: &Document, frame: &(u64, TextData), y: f64) -> f64 {
+    let g = &doc.baseline_grid;
+    if g.every < 1.0 {
+        return y;
+    }
+    let ty = frame.1.xf.0[5];
+    let top = if g.from_margin {
+        doc.find(frame.0).and_then(|p| doc.page_list(p.master).get(p.page)).map(|pg| pg.margins[0]).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let first = top + g.start;
+    let k = ((y + ty - first) / g.every - 1e-6).ceil().max(0.0);
+    first + k * g.every - ty
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1001,7 +1428,65 @@ pub fn layout_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayou
             set_on_path(f, tp, align);
         }
     }
+    if !artistic && doc.line_numbers.on {
+        number_lines(doc, fonts, story, &mut out);
+    }
     out
+}
+
+/// Line numbers in the margin (Texto ▸ Revisión ▸ Numeración de renglones): every so many lines
+/// of the story's frames, beside the column each line is in (left, right, inside or outside),
+/// counted through the story or again on each Lienzo; drawn as letters of the layout.
+fn number_lines(doc: &Document, fonts: &FontDb, story: &Story, out: &mut StoryLayout) {
+    let ln = &doc.line_numbers;
+    let family = if ln.family.is_empty() { story.paras.first().and_then(|p| p.runs.first()).map(|r| r.fmt.family.clone()).unwrap_or_else(|| crate::text::DEFAULT_FAMILY.to_string()) } else { ln.family.clone() };
+    let Some(font) = fonts.face(&family, "Regular").or_else(|| fonts.face(crate::text::DEFAULT_FAMILY, "Regular")) else { return };
+    let every = ln.every.max(1);
+    let first = ln.start.max(1) - 1;
+    let mut n = first;
+    let mut last_page: Option<usize> = None;
+    for f in &mut out.frames {
+        let Some(Node { kind: Kind::Text(td), .. }) = doc.get(f.node) else { continue };
+        let cols = frame_columns(td);
+        if cols.is_empty() {
+            continue;
+        }
+        let page = doc.find(f.node).filter(|p| !p.master).map(|p| p.page);
+        if ln.restart_page && page != last_page {
+            n = first;
+        }
+        last_page = page;
+        let left_hand = doc.facing && page.is_some_and(|p| p % 2 == 1);
+        let right = match ln.side {
+            0 => false,
+            1 => true,
+            // Inside: towards the spine (left on a right-hand Lienzo); outside: away from it.
+            2 => left_hand,
+            _ => !left_hand,
+        };
+        let mut add = vec![];
+        for l in &f.lines {
+            let blank = l.end <= l.start;
+            if blank && !ln.count_blank {
+                continue;
+            }
+            n += 1;
+            if n % every != 0 {
+                continue;
+            }
+            let x_line = l.carets.first().copied().unwrap_or(0.0);
+            let col = cols.iter().find(|c| x_line >= c.0 - 1.0 && x_line <= c.1 + 1.0).copied().unwrap_or(cols[0]);
+            let label = n.to_string();
+            let shaped = font.shape(&label);
+            let width: f64 = shaped.iter().map(|g| g.adv).sum::<f64>() * ln.size;
+            let mut x = if right { col.1 + ln.distance } else { col.0 - ln.distance - width };
+            for g in shaped.iter() {
+                add.push(LGlyph { font: font.clone(), gid: g.gid, x: x + g.dx * ln.size, y: l.baseline - g.dy * ln.size, size: ln.size, color: ln.color, sx: 1.0, sy: 1.0, skew: 0.0, turn: NO_TURN });
+                x += g.adv * ln.size;
+            }
+        }
+        f.glyphs.extend(add);
+    }
 }
 
 /// Sets a frame's lines one after another along a path: each letter placed and turned at its
@@ -1177,6 +1662,21 @@ fn set_on_path(f: &mut FrameLayout, tp: &TextPath, align: Align) {
 
 /// Sets a story into its frames (layout_story adds artistic text's alignment).
 fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
+    let marks = Marks::for_story(doc, story, None);
+    let (out, placed) = compose_with(doc, fonts, story, &marks);
+    // Footnote numbers that start again on every Lienzo: numbered by where they fell, then set
+    // again with those numbers.
+    if doc.note_opts.restart_page && !placed.is_empty() {
+        let pages: std::collections::HashMap<u32, usize> = placed.iter().filter_map(|(id, fid)| doc.find(*fid).map(|p| (*id, p.page))).collect();
+        let marks = Marks::for_story(doc, story, Some(&pages));
+        return compose_with(doc, fonts, story, &marks).0;
+    }
+    out
+}
+
+/// Sets a story with its notes' numbers and fields as `marks` gives them; also says which frame
+/// each footnote went to.
+fn compose_with(doc: &Document, fonts: &FontDb, story: &Story, marks: &Marks) -> (StoryLayout, Vec<(u32, u64)>) {
     let mut out = StoryLayout { story: story.id, frames: vec![], overset: false };
     let frames: Vec<(u64, TextData)> = story
         .frames
@@ -1187,11 +1687,16 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
         })
         .collect();
     if frames.is_empty() {
-        return out;
+        return (out, vec![]);
     }
     // Which side of the spread each frame is on (alignment towards or away from the spine).
     let left_page = |id: u64| doc.find(id).map(|p| !p.master && doc.facing && doc.is_left_page(p.page)).unwrap_or(false);
-    let shaped: Vec<ShapedPara> = story.paras.iter().map(|p| shape_para(fonts, p)).collect();
+    // The paragraphs with their nested and GREP styles applied, then the endnotes after the
+    // story's own (set like paragraphs, but not edited in place).
+    let n_real = story.paras.len();
+    let mut eff: Vec<std::borrow::Cow<Para>> = story.paras.iter().map(|p| styled_para(doc, p)).collect();
+    eff.extend(endnote_paras(doc, fonts, story, marks).into_iter().map(std::borrow::Cow::Owned));
+    let shaped: Vec<ShapedPara> = eff.iter().map(|p| shape_para(fonts, p, marks)).collect();
     let mut fi = 0usize;
     let mut col = 0usize;
     let mut cols = frame_columns(&frames[0].1);
@@ -1202,16 +1707,23 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
     let mut col_lines_start = 0usize;
     let mut col_glyphs_start = 0usize;
     let mut col_decos_start = 0usize;
-    let mut number = 0u32;
-    let mut last_list: Option<NumStyle> = None;
+    let mut col_fills_start = 0usize;
+    // Each list level's count and numbering style.
+    let mut counters = [0u32; 9];
+    let mut count_styles: [Option<NumStyle>; 9] = [None; 9];
     let artistic = frames[0].1.kind == TextKind::Artistic;
     let mut max_w: f64 = 0.0;
     let mut hyph_run = 0u32;
+    // Footnotes: those marked in this column (set at its foot), the room they take there, and
+    // those set so far.
+    let mut notes = NoteState::default();
+    let nopts = &doc.note_opts;
 
     // Moves to the next column or frame; false when there is none left (overset).
     macro_rules! next_column {
         () => {{
-            finish_column(&mut cur, (col_lines_start, col_glyphs_start, col_decos_start), cols[col], frames[fi].1.valign);
+            finish_column(&mut cur, (col_lines_start, col_glyphs_start, col_decos_start, col_fills_start), cols[col], frames[fi].1.valign);
+            notes.flush(&mut cur, cols[col], doc, fonts, story, marks);
             col += 1;
             if col >= cols.len() {
                 out.frames.push(std::mem::take(&mut cur));
@@ -1228,6 +1740,7 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
                     col_lines_start = 0;
                     col_glyphs_start = 0;
                     col_decos_start = 0;
+                    col_fills_start = 0;
                     true
                 }
             } else {
@@ -1236,29 +1749,79 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
                 col_lines_start = cur.lines.len();
                 col_glyphs_start = cur.glyphs.len();
                 col_decos_start = cur.decos.len();
+                col_fills_start = cur.fills.len();
                 true
             }
         }};
     }
 
-    'paras: for (pi, para) in story.paras.iter().enumerate() {
+    'paras: for (pi, para) in eff.iter().enumerate() {
+        let para: &Para = para;
         let sp = &shaped[pi];
         let pf = &para.fmt;
         let n = sp.chars.len();
-        // Lists: numbers count on through paragraphs of the same style, from where it starts.
-        if pf.list == ListKind::Number {
-            if last_list != Some(pf.list_style.numbers) || number == 0 {
-                number = pf.list_style.start.max(1) - 1;
+        // Lists: each level counts on through its paragraphs (from where it starts, or again
+        // where a paragraph says so); a level ends the deeper ones' counts, and a paragraph
+        // outside lists ends them all.
+        let lvl = (pf.list_level as usize).min(8);
+        match pf.list {
+            ListKind::Number => {
+                for c in counters.iter_mut().skip(lvl + 1) {
+                    *c = 0;
+                }
+                if pf.restart || counters[lvl] == 0 || count_styles[lvl] != Some(pf.list_style.numbers) {
+                    counters[lvl] = pf.list_style.start.max(1) - 1;
+                }
+                counters[lvl] += 1;
+                count_styles[lvl] = Some(pf.list_style.numbers);
             }
-            number += 1;
-            last_list = Some(pf.list_style.numbers);
-        } else {
-            number = 0;
-            last_list = None;
+            ListKind::Bullet => {
+                for c in counters.iter_mut().skip(lvl + 1) {
+                    *c = 0;
+                }
+            }
+            ListKind::None => {
+                counters = [0; 9];
+                count_styles = [None; 9];
+            }
+        }
+        // On an odd or even Lienzo: where it is already when it's at the top of one.
+        let page_of = |id: u64| doc.find(id).map(|p| p.page).unwrap_or(0);
+        let parity_ok = |pg: usize| match pf.start {
+            ParaStart::OddPage => doc.page_number(pg) % 2 == 1,
+            ParaStart::EvenPage => doc.page_number(pg) % 2 == 0,
+            _ => true,
+        };
+        if !artistic && matches!(pf.start, ParaStart::OddPage | ParaStart::EvenPage) && first_in_col && col == 0 && !parity_ok(page_of(frames[fi].0)) {
+            let from_page = page_of(frames[fi].0);
+            loop {
+                if !next_column!() {
+                    out.overset = true;
+                    break 'paras;
+                }
+                let pg = page_of(frames[fi].0);
+                if col == 0 && pg != from_page && parity_ok(pg) {
+                    break;
+                }
+            }
         }
         // Where the paragraph starts.
         if !artistic && !first_in_col {
             match pf.start {
+                ParaStart::NextPage | ParaStart::OddPage | ParaStart::EvenPage => {
+                    // On to the first frame of a later Lienzo (odd or even when it says so).
+                    let from_page = page_of(frames[fi].0);
+                    loop {
+                        if !next_column!() {
+                            out.overset = true;
+                            break 'paras;
+                        }
+                        let pg = page_of(frames[fi].0);
+                        if col == 0 && pg != from_page && parity_ok(pg) {
+                            break;
+                        }
+                    }
+                }
                 ParaStart::NextColumn => {
                     if !next_column!() {
                         out.overset = true;
@@ -1398,7 +1961,18 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
         let marker: Option<String> = match pf.list {
             ListKind::None => None,
             ListKind::Bullet => Some(if pf.list_style.bullet.is_empty() { "•".into() } else { pf.list_style.bullet.clone() }),
-            ListKind::Number => Some(format!("{}{}", list_number(number, pf.list_style.numbers), pf.list_style.sep)),
+            ListKind::Number => {
+                let own = list_number(counters[lvl], pf.list_style.numbers);
+                // With the levels above first: 1.2, 1.2.1...
+                let shown = if pf.list_style.chain && lvl > 0 {
+                    let mut parts: Vec<String> = (0..lvl).map(|l| list_number(counters[l].max(1), count_styles[l].unwrap_or(NumStyle::Arabic))).collect();
+                    parts.push(own);
+                    parts.join(".")
+                } else {
+                    own
+                };
+                Some(format!("{}{}", shown, pf.list_style.sep))
+            }
         };
         let marker_w = if marker.is_some() { if pf.list_style.indent > 0.0 { pf.list_style.indent } else { base_size * 1.4 } } else { 0.0 };
         let spine_left = left_page(frames[fi].0);
@@ -1440,6 +2014,8 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
             let line_size = if n == 0 { base_size } else { (i..n).take(64).map(|k| sp.size[k]).fold(0.0, f64::max).max(1.0) };
             let lh = line_h_for(line_size).max(1.0);
             let (cx0, cx1, _ctop, cbottom) = cols[col];
+            // The column's footnotes take its foot.
+            let cbottom = cbottom - notes.h;
             // Find a span on this band.
             let band_top = y;
             let band_bottom = y + lh;
@@ -1470,6 +2046,7 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
                 continue;
             };
             let start = i;
+            let plan_before = plan_k;
             // The line's end: from the composer's plan, or filled line by line.
             let mut hyphen_end = false;
             let mut forced = false;
@@ -1539,6 +2116,71 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
                         }
                     }
                 };
+            }
+            let asc = if n == 0 { line_size * 0.8 } else { (start..end.max(start + 1).min(n)).map(|k| if k < drop_n { 0.0 } else { sp.ascent[k] }).fold(0.0, f64::max).max(line_size * 0.7) };
+            let desc = if n == 0 { line_size * 0.2 } else { (start..end.max(start + 1).min(n)).map(|k| sp.descent[k]).fold(0.0, f64::max) };
+            // The first line of a column: where its baseline sits (InDesign's First Baseline).
+            let first_of_col = first_in_col && cur.lines.len() == col_lines_start;
+            let baseline = if first_of_col {
+                match frames[fi].1.opts.first_baseline {
+                    FirstBaseline::Ascent => y + asc,
+                    FirstBaseline::CapHeight => y + (start..end.max(start + 1).min(n)).map(|k| sp.cap.get(k).copied().unwrap_or(0.0)).fold(0.0, f64::max).max(line_size * 0.68),
+                    FirstBaseline::XHeight => y + (start..end.max(start + 1).min(n)).map(|k| sp.xheight.get(k).copied().unwrap_or(0.0)).fold(0.0, f64::max).max(line_size * 0.45),
+                    FirstBaseline::Leading => y + lh,
+                    FirstBaseline::Fixed(v) => y + v,
+                }
+            } else {
+                y + lh - desc.min(lh * 0.3)
+            };
+            // The baseline grid: the line moves down onto the next grid line, and on to the next
+            // column when that takes it past the foot of this one.
+            let on_grid = !artistic && (pf.grid == GridAlign::All || (pf.grid == GridAlign::First && first_line));
+            let baseline = if on_grid { grid_snap(doc, &frames[fi], baseline) } else { baseline };
+            if on_grid && !first_of_col && baseline + desc > cbottom + 0.01 {
+                plan_k = plan_before;
+                if !next_column!() {
+                    out.overset = true;
+                    break 'paras;
+                }
+                let (nx0, nx1, _, _) = cols[col];
+                if (nx1 - nx0 - (cx1 - cx0)).abs() > 0.5 {
+                    planned = None;
+                }
+                continue;
+            }
+            // Footnotes marked on this line take room at the column's foot: when they don't fit
+            // under it, the line goes on to the next column with them.
+            if !artistic {
+                let mut fresh: Vec<u32> = vec![];
+                for k in start..end.min(n) {
+                    if let Some(id) = note_of(sp.chars[k]) {
+                        if pi < n_real && story.note(id).is_some_and(|nt| !nt.end) && !notes.col.contains(&id) && !fresh.contains(&id) && !notes.placed.iter().any(|(p, _)| *p == id) {
+                            fresh.push(id);
+                        }
+                    }
+                }
+                if !fresh.is_empty() {
+                    let width = (cx1 - cx0).max(10.0);
+                    let mut add = 0.0;
+                    for (k, id) in fresh.iter().enumerate() {
+                        add += if notes.col.is_empty() && k == 0 { nopts.space_above } else { nopts.between };
+                        add += notes.block(doc, fonts, story, marks, *id, width).height;
+                    }
+                    if baseline + desc + add > cbottom + 0.01 && !first_of_col {
+                        plan_k = plan_before;
+                        if !next_column!() {
+                            out.overset = true;
+                            break 'paras;
+                        }
+                        let (nx0, nx1, _, _) = cols[col];
+                        if (nx1 - nx0 - (cx1 - cx0)).abs() > 0.5 {
+                            planned = None;
+                        }
+                        continue;
+                    }
+                    notes.col.extend(fresh);
+                    notes.h += add;
+                }
             }
             i = end;
             let is_last = i >= n;
@@ -1687,21 +2329,6 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
             if pf.hang && start < trail && start >= drop_n {
                 x -= sp.adv[start] * hang_share(sp.chars[start]);
             }
-            let asc = if n == 0 { line_size * 0.8 } else { (start..end.max(start + 1).min(n)).map(|k| if k < drop_n { 0.0 } else { sp.ascent[k] }).fold(0.0, f64::max).max(line_size * 0.7) };
-            let desc = if n == 0 { line_size * 0.2 } else { (start..end.max(start + 1).min(n)).map(|k| sp.descent[k]).fold(0.0, f64::max) };
-            // The first line of a column: where its baseline sits (InDesign's First Baseline).
-            let first_of_col = first_in_col && cur.lines.len() == col_lines_start;
-            let baseline = if first_of_col {
-                match frames[fi].1.opts.first_baseline {
-                    FirstBaseline::Ascent => y + asc,
-                    FirstBaseline::CapHeight => y + (start..end.max(start + 1).min(n)).map(|k| sp.cap.get(k).copied().unwrap_or(0.0)).fold(0.0, f64::max).max(line_size * 0.68),
-                    FirstBaseline::XHeight => y + (start..end.max(start + 1).min(n)).map(|k| sp.xheight.get(k).copied().unwrap_or(0.0)).fold(0.0, f64::max).max(line_size * 0.45),
-                    FirstBaseline::Leading => y + lh,
-                    FirstBaseline::Fixed(v) => y + v,
-                }
-            } else {
-                y + lh - desc.min(lh * 0.3)
-            };
             let top = baseline - asc;
             let bottom = baseline + desc;
             let mut carets = Vec::with_capacity(end - start + 1);
@@ -1745,17 +2372,38 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
                         }
                     }
                 }
-                // Underline and strike-through.
+                // Highlight, underline and strike-through.
                 let f = &para.runs[sp.fmt_idx[k]].fmt;
+                if let Some(hc) = f.highlight {
+                    if !forces_break(c) && a > 0.0 {
+                        let (ht, hb) = (baseline - sp.ascent[k].max(f.size * 0.75), baseline + sp.descent[k].max(f.size * 0.2));
+                        match cur.fills.last_mut() {
+                            Some(last) if last.color == hc && (last.rect.y0 - ht).abs() < 0.01 && (last.rect.y1 - hb).abs() < 0.01 && (last.rect.x1 - pen).abs() < 0.6 => last.rect.x1 = pen + a,
+                            _ => cur.fills.push(Fill { rect: Rect::new(pen, ht, pen + a, hb), color: hc }),
+                        }
+                    }
+                }
                 if (f.underline || f.strike) && !forces_break(c) {
                     let font = sp.glyphs[k].first().map(|(g, _)| g.font.clone());
                     if let Some(font) = font {
                         let size = effective_size(f);
+                        let mut line = |o: &LineOpts, y: f64, up: bool| {
+                            let thick = if o.weight > 0.0 { o.weight } else { (font.underline_thick * size).max(0.5) };
+                            let y = if up { y - o.offset } else { y + o.offset };
+                            let color = o.color.unwrap_or(f.color);
+                            if o.double {
+                                let t = (thick * 0.6).max(0.4);
+                                cur.decos.push(Deco { x0: pen, x1: pen + a, y: y - thick * 0.7, thick: t, color });
+                                cur.decos.push(Deco { x0: pen, x1: pen + a, y: y + thick * 0.7, thick: t, color });
+                            } else {
+                                cur.decos.push(Deco { x0: pen, x1: pen + a, y, thick, color });
+                            }
+                        };
                         if f.underline {
-                            cur.decos.push(Deco { x0: pen, x1: pen + a, y: baseline + font.underline_pos * size, thick: (font.underline_thick * size).max(0.5), color: f.color });
+                            line(&f.under, baseline + font.underline_pos * size, false);
                         }
                         if f.strike {
-                            cur.decos.push(Deco { x0: pen, x1: pen + a, y: baseline - font.cap * size * 0.45, thick: (font.underline_thick * size).max(0.5), color: f.color });
+                            line(&f.strike_opts, baseline - font.cap * size * 0.45, true);
                         }
                     }
                 }
@@ -1834,8 +2482,9 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
         y += pf.space_after;
     }
     if !out.overset && fi < frames.len() {
-        finish_column(&mut cur, (col_lines_start, col_glyphs_start, col_decos_start), cols[col.min(cols.len() - 1)], frames[fi.min(frames.len() - 1)].1.valign);
-        let used_h = cur.lines.last().map(|l| l.bottom).unwrap_or(0.0);
+        finish_column(&mut cur, (col_lines_start, col_glyphs_start, col_decos_start, col_fills_start), cols[col.min(cols.len() - 1)], frames[fi.min(frames.len() - 1)].1.valign);
+        let used_h = cur.lines.last().map(|l| l.bottom).unwrap_or(0.0) + notes.h;
+        notes.flush(&mut cur, cols[col.min(cols.len() - 1)], doc, fonts, story, marks);
         cur.natural = (max_w, used_h);
         out.frames.push(cur);
         // Frames the story didn't reach stay empty.
@@ -1843,13 +2492,19 @@ fn compose_story(doc: &Document, fonts: &FontDb, story: &Story) -> StoryLayout {
             out.frames.push(FrameLayout { node: *id, ..Default::default() });
         }
     }
-    out
+    // The endnotes' lines show but aren't the story's own paragraphs.
+    if eff.len() > n_real {
+        for f in &mut out.frames {
+            f.lines.retain(|l| l.para < n_real);
+        }
+    }
+    (out, notes.placed)
 }
 
 /// A paragraph's shading behind its lines and its rules above and below (InDesign's Paragraph
 /// Shading and Rules): the lines from `from` that belong to paragraph `pi`.
 fn decorate_para(cur: &mut FrameLayout, from: usize, pi: usize, pf: &ParaFmt, cols: &[(f64, f64, f64, f64)]) {
-    if pf.shading.is_none() && pf.rule_above.is_none() && pf.rule_below.is_none() {
+    if pf.shading.is_none() && pf.rule_above.is_none() && pf.rule_below.is_none() && pf.border.is_none() {
         return;
     }
     let lines: Vec<&LLine> = cur.lines[from.min(cur.lines.len())..].iter().filter(|l| l.para == pi).collect();
@@ -1864,6 +2519,24 @@ fn decorate_para(cur: &mut FrameLayout, from: usize, pi: usize, pf: &ParaFmt, co
         let bottom = lines.iter().map(|l| l.bottom).fold(f64::MIN, f64::max);
         cur.fills.push(Fill { rect: Rect::new(c0 - s.pad[3], top - s.pad[0], c1 + s.pad[1], bottom + s.pad[2]), color: s.color });
     }
+    // The border round it: each side its own weight, over the shading.
+    if let Some(b) = &pf.border {
+        let top = lines.iter().map(|l| l.top).fold(f64::MAX, f64::min);
+        let bottom = lines.iter().map(|l| l.bottom).fold(f64::MIN, f64::max);
+        let r = Rect::new(c0 - b.pad[3], top - b.pad[0], c1 + b.pad[1], bottom + b.pad[2]);
+        let [wt, wr, wb, wl] = b.weight;
+        let sides = [
+            (wt, Rect::new(r.x0 - wl / 2.0, r.y0 - wt / 2.0, r.x1 + wr / 2.0, r.y0 + wt / 2.0)),
+            (wb, Rect::new(r.x0 - wl / 2.0, r.y1 - wb / 2.0, r.x1 + wr / 2.0, r.y1 + wb / 2.0)),
+            (wl, Rect::new(r.x0 - wl / 2.0, r.y0 - wt / 2.0, r.x0 + wl / 2.0, r.y1 + wb / 2.0)),
+            (wr, Rect::new(r.x1 - wr / 2.0, r.y0 - wt / 2.0, r.x1 + wr / 2.0, r.y1 + wb / 2.0)),
+        ];
+        for (w, rect) in sides {
+            if w > 0.0 {
+                cur.fills.push(Fill { rect, color: b.color });
+            }
+        }
+    }
     if let Some(r) = &pf.rule_above {
         let (x0, x1) = if r.column { (c0, c1) } else { text_w(first) };
         cur.decos.push(Deco { x0: x0 + r.left, x1: x1 - r.right, y: first.top - r.offset, thick: r.weight.max(0.1), color: r.color });
@@ -1876,8 +2549,8 @@ fn decorate_para(cur: &mut FrameLayout, from: usize, pi: usize, pf: &ParaFmt, co
 
 /// Vertical alignment of the lines set in one column (lines, glyphs and decorations from `from`):
 /// top, centre, bottom, or spread over the column (vertical justification).
-fn finish_column(cur: &mut FrameLayout, from: (usize, usize, usize), col: (f64, f64, f64, f64), va: VAlign) {
-    let (lf, gf, df) = from;
+fn finish_column(cur: &mut FrameLayout, from: (usize, usize, usize, usize), col: (f64, f64, f64, f64), va: VAlign) {
+    let (lf, gf, df, ff) = from;
     if va == VAlign::Top || lf >= cur.lines.len() || col.3 > 1.0e5 {
         return;
     }
@@ -1916,7 +2589,125 @@ fn finish_column(cur: &mut FrameLayout, from: (usize, usize, usize), col: (f64, 
     for g in &mut cur.glyphs[gf..] {
         g.y += dy_at(g.y);
     }
-    for d in &mut cur.decos[df..] {
+    let (dn, fnn) = (cur.decos.len(), cur.fills.len());
+    for d in &mut cur.decos[df.min(dn)..] {
         d.y += dy_at(d.y);
+    }
+    for f in &mut cur.fills[ff.min(fnn)..] {
+        let dy = dy_at(f.rect.center().y);
+        f.rect = f.rect + kurbo::Vec2::new(0.0, dy);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(pages: usize) -> Document {
+        crate::sample::new_document(&crate::sample::NewDoc {
+            title: "t".into(),
+            kind: DocKind::Layout,
+            w: 300.0,
+            h: 400.0,
+            pages,
+            facing: false,
+            margins: 20.0,
+            columns: 1,
+            gutter: 0.0,
+            bleed: 0.0,
+            dpi: 72.0,
+            unit: Unit::Pt,
+            color: ColorMode::Rgb,
+            profile: None,
+            transparent: false,
+        })
+    }
+
+    fn cf() -> CharFmt {
+        CharFmt { family: "Georgia".into(), style: "Regular".into(), size: 10.0, ..Default::default() }
+    }
+
+    /// A frame `h` tall on page `page`, in story `sid`.
+    fn frame(d: &mut Document, page: usize, fid: u64, sid: u64, h: f64) {
+        let t = TextData { kind: TextKind::Frame, w: 200.0, h, xf: Xf::translate(20.0, 20.0), story: sid, columns: 1, gutter: 0.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
+        d.pages[page].layers[0].children.push(Node::new(fid, "f", Kind::Text(t)));
+    }
+
+    #[test]
+    fn footnotes_sit_at_the_foot_and_endnotes_after() {
+        let fonts = FontDb::quick();
+        let mut d = doc(1);
+        let (sid, fid) = (500, 501);
+        let mut p = Para::new("Texto con nota", "[Párrafo básico]", cf(), ParaFmt::default());
+        p.insert(5, &note_char(1).to_string(), cf());
+        let mut q = Para::new("Otra", "[Párrafo básico]", cf(), ParaFmt::default());
+        q.insert(4, &note_char(2).to_string(), cf());
+        let mut s = Story::new(sid, vec![p, q], vec![fid]);
+        s.notes.push(Note { id: 1, end: false, paras: vec![Para::new("Una nota al pie.", "[Párrafo básico]", CharFmt { size: 8.0, ..cf() }, ParaFmt::default())] });
+        s.notes.push(Note { id: 2, end: true, paras: vec![Para::new("Una nota al final.", "[Párrafo básico]", cf(), ParaFmt::default())] });
+        d.stories.push(s.clone());
+        frame(&mut d, 0, fid, sid, 300.0);
+        let l = layout_story(&d, &fonts, &s);
+        let f = l.frame(fid).expect("frame");
+        // The note's glyphs at the foot of the frame, under a rule.
+        assert!(f.glyphs.iter().any(|g| g.y > 270.0), "footnote at the foot");
+        assert!(f.decos.iter().any(|dc| dc.y > 250.0 && (dc.x1 - dc.x0) > 30.0), "rule above the notes");
+        // The mark shows its number (glyphs where its character is).
+        let line = &f.lines[0];
+        assert!(line.carets[6] > line.carets[5], "the mark takes room");
+        // The endnote: a title and its text after the story's own lines, which stay two.
+        assert_eq!(f.lines.len(), 2);
+        let last_body = f.lines.iter().map(|x| x.baseline).fold(0.0, f64::max);
+        assert!(f.glyphs.iter().filter(|g| g.y > last_body + 5.0 && g.y < 250.0).count() > 10, "endnotes after the text");
+    }
+
+    #[test]
+    fn lists_levels_grid_highlight_pages_nested_grep() {
+        let fonts = FontDb::quick();
+        let mut d = doc(2);
+        d.char_styles.push(CharStyle { name: "Rojo".into(), color: Some(Rgba::hex(0xFF0000)), ..Default::default() });
+        d.baseline_grid = BaselineGrid { start: 30.0, every: 20.0, ..Default::default() };
+        let (sid, f1, f2) = (600, 601, 602);
+        let num = |lvl: u32| {
+            let mut pf = ParaFmt { list: ListKind::Number, list_level: lvl, ..Default::default() };
+            pf.list_style.chain = true;
+            Para::new("a", "[Párrafo básico]", cf(), pf)
+        };
+        let mut hl = Para::new("resaltado", "[Párrafo básico]", CharFmt { highlight: Some(Rgba::hex(0xFFFF00)), under: LineOpts { double: true, ..Default::default() }, underline: true, ..cf() }, ParaFmt::default());
+        hl.fmt.grid = GridAlign::All;
+        let mut nested = Para::new("Primera palabra y 2024", "[Párrafo básico]", cf(), ParaFmt::default());
+        nested.fmt.nested = vec![NestedStyle { style: "Rojo".into(), count: 1, unit: NestUnit::Words, through: false }];
+        nested.fmt.grep = vec![GrepStyle { style: "Rojo".into(), pattern: r"\d+".into() }];
+        let mut next_page = Para::new("Lienzo dos", "[Párrafo básico]", cf(), ParaFmt::default());
+        next_page.fmt.start = ParaStart::NextPage;
+        let s = Story::new(sid, vec![num(0), num(1), num(1), hl, nested, next_page], vec![f1, f2]);
+        d.stories.push(s.clone());
+        frame(&mut d, 0, f1, sid, 300.0);
+        frame(&mut d, 1, f2, sid, 300.0);
+        let l = layout_story(&d, &fonts, &s);
+        let a = l.frame(f1).expect("first frame");
+        // Marks: "1." then "1.1." and "1.2." (two and four glyphs before the "a").
+        let glyphs_on = |li: usize| {
+            let b = a.lines[li].baseline;
+            a.glyphs.iter().filter(|g| (g.y - b).abs() < 0.5).count()
+        };
+        assert_eq!(glyphs_on(0), 3);
+        assert_eq!(glyphs_on(1), 5);
+        assert_eq!(glyphs_on(2), 5);
+        // The highlighted line sits on the baseline grid (page y = 30 + k·20).
+        let hl_line = a.lines.iter().find(|x| x.para == 3).expect("highlight line");
+        let page_y = hl_line.baseline + 20.0;
+        assert!(((page_y - 30.0) / 20.0 - ((page_y - 30.0) / 20.0).round()).abs() < 1e-6, "on the grid: {page_y}");
+        assert!(a.fills.iter().any(|f| f.color == Rgba::hex(0xFFFF00) && f.rect.width() > 20.0), "highlight behind the text");
+        let b = hl_line.baseline;
+        assert!(a.decos.iter().filter(|dc| dc.y > b && dc.y < b + 6.0).count() >= 2, "double underline");
+        // Nested style on the first word, GREP style on the digits, the rest as it was.
+        let nl = a.lines.iter().find(|x| x.para == 4).expect("nested line");
+        let red = a.glyphs.iter().filter(|g| (g.y - nl.baseline).abs() < 0.5 && g.color == Rgba::hex(0xFF0000)).count();
+        assert_eq!(red, "Primera".len() + "2024".len());
+        // The last paragraph starts on the next Lienzo's frame.
+        let b2 = l.frame(f2).expect("second frame");
+        assert!(b2.lines.iter().any(|x| x.para == 5));
+        assert!(!a.lines.iter().any(|x| x.para == 5));
     }
 }

@@ -28,6 +28,8 @@ mod fileio;
 mod fontfile;
 mod fontmode;
 mod keys;
+#[cfg(target_os = "macos")]
+mod macbundle;
 mod fillgizmo;
 mod gradedit;
 mod chart;
@@ -89,6 +91,7 @@ mod print_ui;
 mod raster;
 mod render;
 mod repeat;
+mod review;
 mod richtext;
 mod sample;
 mod selftest;
@@ -103,11 +106,16 @@ mod tables;
 mod tabruler;
 mod text;
 mod textedit;
+mod textstyles;
+mod textdialogs;
+mod textimport;
+pub mod docimport;
 mod textpanels;
 mod textpath;
 mod shapes2;
 mod shapelib;
 mod snapping;
+mod spell;
 mod spot;
 mod theme;
 mod toolstrip;
@@ -119,6 +127,7 @@ mod trace;
 mod traceui;
 mod widths;
 mod topbar;
+mod vectorimport;
 mod vfx;
 
 use eframe::egui;
@@ -127,6 +136,15 @@ use std::path::PathBuf;
 /// Runs PressCraft with the program's arguments (desktop, iOS and iPadOS).
 pub fn run() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // macOS: started from the bare program file, PressCraft runs again from an app bundle beside
+    // it, so the system (and FontCraft) knows it as PressCraft.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(code) = macbundle::relaunch_in_bundle(&args) {
+            std::process::exit(code);
+        }
+        macbundle::follow_parent();
+    }
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(if selftest::run() { 0 } else { 1 });
     }

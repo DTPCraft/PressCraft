@@ -94,8 +94,17 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
 pub fn save_native(tab: &DocTab, fonts: &FontDb, path: &Path) -> Result<(), String> {
     let data = crate::fileio::document_bytes(&tab.doc)?;
     let pages: Vec<usize> = (0..tab.doc.pages.len()).collect();
-    let intent = doc_intent(&tab.doc);
-    let bytes = crate::pdfwrite::vector_pdf(tab, fonts, &pages, Some(&data), intent_ref(&intent));
+    let kind = tab.doc.pdf_kind;
+    // PDF/X always names its printing condition: a document without one (LAB) takes the
+    // default CMYK one.
+    let intent = doc_intent(&tab.doc).or_else(|| {
+        if kind != PdfKind::X4 {
+            return None;
+        }
+        let name = crate::icc::default_for(ColorMode::Cmyk)?;
+        Some((name.clone(), crate::icc::bytes(&name)?, crate::icc::channels(&name)?))
+    });
+    let bytes = crate::pdfwrite::vector_pdf_as(tab, fonts, &pages, Some(&data), intent_ref(&intent), kind);
     let tmp = path.with_extension("pdf-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())

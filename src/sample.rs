@@ -122,6 +122,12 @@ pub fn new_document(nd: &NewDoc) -> Document {
         styles: vec![],
         symbols: vec![],
         schemes: vec![],
+        baseline_grid: BaselineGrid::default(),
+        note_opts: NoteOpts::default(),
+        tocs: vec![],
+        pdf_kind: PdfKind::default(),
+        line_numbers: LineNumbering::default(),
+        index_marks: vec![],
     };
     if nd.kind == DocKind::Layout {
         let mid = doc.new_id();
@@ -164,7 +170,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
 pub fn text_node(doc: &mut Document, name: &str, x: f64, y: f64, w: f64, h: f64, paras: Vec<Para>, cols: u32) -> (Node, u64) {
     let sid = doc.new_id();
     let id = doc.new_id();
-    doc.stories.push(Story { id: sid, paras, frames: vec![id] });
+    doc.stories.push(Story::new(sid, paras, vec![id]));
     let t = TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(x, y), story: sid, columns: cols, gutter: 14.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() };
     (Node::new(id, name, Kind::Text(t)), sid)
 }

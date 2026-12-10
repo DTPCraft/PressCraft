@@ -1,11 +1,19 @@
 //! Font files for the Font mode: writes TrueType (`glyf`) and OpenType/CFF fonts, wraps them in
-//! WOFF 1.0, and reads TTF, OTF and TTC files back into editable glyphs.
+//! WOFF 1.0, WOFF 2.0 and EOT, and exports SVG fonts, UFO and PostScript Type 1; reads all of those
+//! (and TTC collections) back into editable glyphs with [`read_any`].
 //!
 //! Outlines are [`BezPath`]s in font units with y pointing up. The writers fix each contour's
 //! direction from its nesting depth, so contours may be drawn either way round, but they must not
 //! overlap (union them first). Kerning is written to `kern` and `GPOS`, ligatures to `GSUB` `liga`.
+//!
+//! Every reader checks its input (sizes are capped, offsets bounds-checked) and answers damaged
+//! files with a Spanish error; none of them prints.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Write};
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::sync::OnceLock;
 
 use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveArea, PathEl, PathSeg, Point, QuadBez, Rect, Shape};
 use ttf_parser::{Face, GlyphId, PlatformId, Tag};
@@ -20,6 +28,14 @@ const COORD_LIMIT: f64 = 16383.0;
 const MAX_CLASS_PAIRS: usize = 20_000;
 /// Upper bound on pair records read from GPOS, against hostile files.
 const MAX_LISTED_PAIRS: usize = 1_000_000;
+/// Most bytes a font may unpack to (WOFF tables, Brotli streams, zip entries): compression bombs.
+const MAX_FONT_BYTES: usize = 256 << 20;
+/// Most tables a container may list.
+const MAX_TABLES: usize = 1024;
+/// Kerning expanded from classes or groups (SVG, UFO) stops at this many pairs.
+const MAX_EXPANDED_PAIRS: usize = 100_000;
+/// Most glyphs taken from a file that has no glyph count of its own.
+const MAX_GLYPHS: usize = 65_535;
 
 // ── Public data ─────────────────────────────────────────────────────────────────────────────
 
@@ -115,10 +131,124 @@ pub struct FontData {
     pub ligatures: Vec<(Vec<String>, String)>,
 }
 
+/// A font file format. [`read_any`] reads all of them; the writers cover every one but TTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontFormat {
+    /// TrueType outlines (`glyf`) in an sfnt file.
+    Ttf,
+    /// PostScript outlines (`CFF `) in an sfnt file.
+    Otf,
+    /// Several sfnt fonts in one file.
+    Ttc,
+    /// WOFF 1.0 (zlib-compressed tables).
+    Woff,
+    /// WOFF 2.0 (Brotli-compressed tables).
+    Woff2,
+    /// Embedded OpenType (Internet Explorer's font file).
+    Eot,
+    /// A font drawn in an SVG file (`<font>` with `<glyph>` elements).
+    Svg,
+    /// PostScript Type 1: PFA (text) or PFB (binary segments).
+    Type1,
+    /// Unified Font Object: a `.ufo` folder or a `.ufoz` zip.
+    Ufo,
+}
+
+impl FontFormat {
+    /// The format of `bytes`, from their first bytes (or their text for SVG and PFA). `ext` (a file
+    /// extension, with or without the dot, in any case) decides only when the content says
+    /// nothing; a `.ufo` is a folder, so it is told by its extension alone (pass empty `bytes`),
+    /// and a `.ufoz` is a zip.
+    pub fn detect(bytes: &[u8], ext: &str) -> Option<FontFormat> {
+        let ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+        if bytes.starts_with(b"PK\x03\x04") {
+            return (ext == "ufoz" || zip_holds_ufo(bytes)).then_some(FontFormat::Ufo);
+        }
+        format_by_content(bytes).or(match ext.as_str() {
+            "ttf" => Some(FontFormat::Ttf),
+            "otf" => Some(FontFormat::Otf),
+            "ttc" | "otc" => Some(FontFormat::Ttc),
+            "woff" => Some(FontFormat::Woff),
+            "woff2" => Some(FontFormat::Woff2),
+            "eot" => Some(FontFormat::Eot),
+            "svg" => Some(FontFormat::Svg),
+            "pfa" | "pfb" | "t1" => Some(FontFormat::Type1),
+            "ufo" | "ufoz" => Some(FontFormat::Ufo),
+            _ => None,
+        })
+    }
+
+    /// The format's name for menus and messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            FontFormat::Ttf => "TrueType",
+            FontFormat::Otf => "OpenType (CFF)",
+            FontFormat::Ttc => "Colección TrueType",
+            FontFormat::Woff => "WOFF 1.0",
+            FontFormat::Woff2 => "WOFF 2.0",
+            FontFormat::Eot => "Embedded OpenType",
+            FontFormat::Svg => "Fuente SVG",
+            FontFormat::Type1 => "PostScript Type 1",
+            FontFormat::Ufo => "UFO",
+        }
+    }
+}
+
+/// Extended metadata for WOFF and WOFF2 files (stored as compressed XML).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WoffMeta {
+    /// Who made or sells the font.
+    pub vendor: String,
+    /// The vendor's web address.
+    pub vendor_url: String,
+    /// The license text.
+    pub license: String,
+    /// Where the license can be read.
+    pub license_url: String,
+    /// What the font is.
+    pub description: String,
+}
+
+/// How [`write_woff2`] packs a font.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Woff2Options {
+    /// Brotli quality, 0–11: 11 packs best and is slowest.
+    pub quality: u8,
+    /// Extended metadata block, if any.
+    pub meta: Option<WoffMeta>,
+    /// Apply WOFF2's glyph transform to TrueType outlines (about a tenth smaller). Fonts whose
+    /// glyph data cannot be taken apart are stored untransformed anyway.
+    pub transform: bool,
+}
+
+impl Default for Woff2Options {
+    fn default() -> Self {
+        Woff2Options { quality: 11, meta: None, transform: true }
+    }
+}
+
+/// Options for [`write_ttf_with`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TtfOptions {
+    /// Write glyph names (`post` version 2.0); without them the font is smaller (version 3.0).
+    pub glyph_names: bool,
+}
+
+impl Default for TtfOptions {
+    fn default() -> Self {
+        TtfOptions { glyph_names: true }
+    }
+}
+
 // ── Public functions ────────────────────────────────────────────────────────────────────────
 
 /// Writes a TrueType font (`glyf` outlines; cubics become quadratic splines within half a unit).
 pub fn write_ttf(f: &FontData) -> Result<Vec<u8>, String> {
+    write_ttf_with(f, &TtfOptions::default())
+}
+
+/// [`write_ttf`] with options (glyph names in `post` or not).
+pub fn write_ttf_with(f: &FontData, o: &TtfOptions) -> Result<Vec<u8>, String> {
     let p = prepare(f)?;
     let (mut glyf, mut offsets, mut boxes) = (Vec::new(), vec![0], Vec::new());
     let (mut max_points, mut max_contours) = (0u16, 0u16);
@@ -127,7 +257,7 @@ pub fn write_ttf(f: &FontData) -> Result<Vec<u8>, String> {
             contours.iter().map(|c| tt_contour(&reversed(c))).filter(|c| !c.is_empty()).collect();
         let total: usize = points.iter().map(Vec::len).sum();
         let (Ok(total), Ok(n)) = (u16::try_from(total), i16::try_from(points.len())) else {
-            return Err(format!("glyph '{name}' has too many points"));
+            return Err(format!("El glifo «{name}» tiene demasiados puntos."));
         };
         max_points = max_points.max(total);
         max_contours = max_contours.max(n.unsigned_abs());
@@ -139,12 +269,12 @@ pub fn write_ttf(f: &FontData) -> Result<Vec<u8>, String> {
     let mut loca = Vec::new();
     for o in offsets {
         if long {
-            loca.u32(u32::try_from(o).map_err(|_| "glyph data too large")?);
+            loca.u32(u32::try_from(o).map_err(|_| "Los datos de los glifos son demasiado grandes.")?);
         } else {
             loca.u16((o / 2) as u16);
         }
     }
-    build_font(&p, &boxes, Outlines::Glyf { glyf, loca, long, max_points, max_contours })
+    build_font(&p, &boxes, Outlines::Glyf { glyf, loca, long, max_points, max_contours, names: o.glyph_names })
 }
 
 /// Writes an OpenType font with CFF outlines (`OTTO`), hint-free Type 2 charstrings.
@@ -154,7 +284,7 @@ pub fn write_otf(f: &FontData) -> Result<Vec<u8>, String> {
     let (mut charstrings, mut boxes) = (Vec::new(), Vec::new());
     for ((contours, name), &advance) in p.outlines.iter().zip(&p.names).zip(&p.advances) {
         let width = (i32::from(advance) != default_width).then_some(i32::from(advance) - nominal_width);
-        let (cs, bbox) = charstring(contours, width).map_err(|e| format!("glyph '{name}': {e}"))?;
+        let (cs, bbox) = charstring(contours, width).map_err(|e| format!("Glifo «{name}»: {e}"))?;
         charstrings.push(cs);
         boxes.push(bbox);
     }
@@ -164,14 +294,19 @@ pub fn write_otf(f: &FontData) -> Result<Vec<u8>, String> {
 
 /// Wraps a TrueType or CFF font (not a collection) in WOFF 1.0, zlib-compressing each table.
 pub fn write_woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
-    let short = || "the font is truncated".to_string();
+    write_woff_with(sfnt, None)
+}
+
+/// [`write_woff`] plus an extended metadata block (vendor, license, description) when given.
+pub fn write_woff_with(sfnt: &[u8], meta: Option<&WoffMeta>) -> Result<Vec<u8>, String> {
+    let short = || "La fuente está incompleta.".to_string();
     let flavor = rd32(sfnt, 0).ok_or_else(short)?;
     if !matches!(&flavor.to_be_bytes(), b"\0\x01\0\0" | b"OTTO" | b"true") {
-        return Err("not a single TrueType or OpenType font".into());
+        return Err("No es una fuente TrueType u OpenType suelta.".into());
     }
     let count = usize::from(rd16(sfnt, 4).ok_or_else(short)?);
     if count == 0 {
-        return Err("the font has no tables".into());
+        return Err("La fuente no tiene tablas.".into());
     }
     // (tag, checksum, original offset, original length, stored bytes)
     let mut tables = Vec::with_capacity(count);
@@ -192,13 +327,24 @@ pub fn write_woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
         end += pad4(tables[i].4.len());
     }
     let sfnt_size = 12 + 16 * count + tables.iter().map(|t| pad4(t.3)).sum::<usize>();
-    let to32 = |v: usize| u32::try_from(v).map_err(|_| "font too large for WOFF".to_string());
+    let to32 = |v: usize| u32::try_from(v).map_err(|_| "La fuente es demasiado grande para WOFF.".to_string());
     let revision = tables.iter().find(|t| &t.0 == b"head").and_then(|t| rd32(sfnt, t.2 + 4)).unwrap_or(0x0001_0000);
-    let mut out = Vec::with_capacity(end);
+    // The metadata block follows the (4-byte aligned) tables, zlib-compressed.
+    let meta_xml = meta.and_then(meta_xml);
+    let packed_meta = meta_xml.as_ref().map(|xml| miniz_oxide::deflate::compress_to_vec_zlib(xml.as_bytes(), 9));
+    let meta_fields = match (&packed_meta, &meta_xml) {
+        (Some(z), Some(xml)) => [to32(end)?, to32(z.len())?, to32(xml.len())?],
+        _ => [0; 3],
+    };
+    let total = end + packed_meta.as_ref().map_or(0, |z| pad4(z.len()));
+    let mut out = Vec::with_capacity(total);
     out.tag(b"wOFF");
-    for v in [flavor, to32(end)?, (count as u32) << 16, to32(sfnt_size)?, revision, 0, 0, 0, 0, 0] {
-        out.u32(v); // numTables + reserved, version from head, no metadata or private data
+    for v in [flavor, to32(total)?, (count as u32) << 16, to32(sfnt_size)?, revision] {
+        out.u32(v); // numTables + reserved; the version is the head's fontRevision
     }
+    meta_fields.iter().for_each(|&v| out.u32(v));
+    out.u32(0); // no private data
+    out.u32(0);
     for (t, &at) in tables.iter().zip(&placed) {
         out.tag(&t.0);
         for v in [to32(at)?, to32(t.4.len())?, to32(t.3)?, t.1] {
@@ -209,6 +355,10 @@ pub fn write_woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&tables[i].4);
         out.pad4();
     }
+    if let Some(z) = &packed_meta {
+        out.extend_from_slice(z);
+        out.pad4();
+    }
     Ok(out)
 }
 
@@ -216,11 +366,11 @@ pub fn write_woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
 /// quadratics), advances, code points, glyph names, kerning and `liga` ligatures.
 pub fn read_font(bytes: &[u8], index: u32) -> Result<FontData, String> {
     // ttf-parser has debug assertions that damaged files can trip; they become errors too.
-    std::panic::catch_unwind(|| read_face(bytes, index)).unwrap_or_else(|_| Err("the font is damaged".into()))
+    std::panic::catch_unwind(|| read_face(bytes, index)).unwrap_or_else(|_| Err("El archivo de fuente está dañado.".into()))
 }
 
 fn read_face(bytes: &[u8], index: u32) -> Result<FontData, String> {
-    let face = Face::parse(bytes, index).map_err(|e| format!("cannot read the font: {e}"))?;
+    let face = Face::parse(bytes, index).map_err(|e| format!("No se puede leer la fuente ({e})."))?;
     let count = face.number_of_glyphs();
     let name = |id| read_name(&face, id);
     let hhea = face.tables().hhea;
@@ -337,7 +487,7 @@ fn prepare(f: &FontData) -> Result<Prepared, String> {
         .chain(f.glyphs.iter().enumerate().filter(|&(i, _)| Some(i) != notdef).map(|(_, g)| g))
         .collect();
     if order.len() > 0xFFFF {
-        return Err(format!("{} glyphs; a font holds at most 65535", order.len()));
+        return Err(format!("{} glifos: una fuente admite 65535 como máximo.", order.len()));
     }
     let (mut used, mut ids, mut cmap) = (HashSet::new(), HashMap::new(), BTreeMap::new());
     let (mut names, mut outlines) = (Vec::new(), Vec::new());
@@ -345,7 +495,7 @@ fn prepare(f: &FontData) -> Result<Prepared, String> {
         let name = if gid == 0 { ".notdef".to_string() } else { output_name(g, gid) };
         names.push(unique_name(&name, &mut used, 63));
         ids.entry(g.name.as_str()).or_insert(gid as u16);
-        outlines.push(orient(contours_of(&g.outline).map_err(|e| format!("glyph '{}': {e}", g.name))?));
+        outlines.push(orient(contours_of(&g.outline).map_err(|e| format!("Glifo «{}»: {e}", g.name))?));
         for &cp in g.unicodes.iter().filter(|_| gid > 0) {
             if cp <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&cp) {
                 cmap.entry(cp).or_insert(gid as u16);
@@ -384,7 +534,7 @@ fn effective_info(f: &FontData) -> Result<FontInfo, String> {
     let mut i = f.info.clone();
     i.upm = if i.upm == 0 { 1000 } else { i.upm };
     if !(16..=16384).contains(&i.upm) {
-        return Err(format!("units per em must be 16–16384, not {}", i.upm));
+        return Err(format!("Las unidades por em deben estar entre 16 y 16384, no {}.", i.upm));
     }
     let scaled = |k: f64| (f64::from(i.upm) * k).round() as i16;
     let or = |s: &str, default: &str| if s.trim().is_empty() { default.to_string() } else { s.trim().to_string() };
@@ -560,7 +710,7 @@ fn contours_of(path: &BezPath) -> Result<Vec<Contour>, String> {
     }
     let check = |p: Point| {
         let ok = |v: f64| v.is_finite() && v.abs() <= COORD_LIMIT;
-        if ok(p.x) && ok(p.y) { Ok(p) } else { Err(format!("point ({}, {}) is outside ±{COORD_LIMIT}", p.x, p.y)) }
+        if ok(p.x) && ok(p.y) { Ok(p) } else { Err(format!("El punto ({}, {}) queda fuera de ±{COORD_LIMIT}.", p.x, p.y)) }
     };
     let (mut out, mut cur, mut start, mut last) = (Vec::new(), Vec::new(), Point::ZERO, Point::ZERO);
     for el in path.elements() {
@@ -792,9 +942,16 @@ fn encode_simple_glyph(contours: &[Vec<TtPoint>], glyf: &mut Vec<u8>) -> Option<
         glyf.u16((end - 1) as u16);
     }
     glyf.u16(0); // no instructions
+    push_points(&all, false, glyf);
+    Some(bbox)
+}
+
+/// Appends a simple glyph's flags and coordinates (the part after the instructions); `overlap`
+/// sets the OVERLAP_SIMPLE flag on the first point.
+fn push_points(all: &[TtPoint], overlap: bool, glyf: &mut Vec<u8>) {
     let (mut flags, mut xs, mut ys, mut prev) = (Vec::new(), Vec::new(), Vec::new(), (0, 0));
-    for p in &all {
-        let mut flag = u8::from(p.on);
+    for (i, p) in all.iter().enumerate() {
+        let mut flag = u8::from(p.on) | if overlap && i == 0 { 0x40 } else { 0 };
         push_delta(p.x - prev.0, &mut flag, 0x02, 0x10, &mut xs);
         push_delta(p.y - prev.1, &mut flag, 0x04, 0x20, &mut ys);
         flags.push(flag);
@@ -813,7 +970,6 @@ fn encode_simple_glyph(contours: &[Vec<TtPoint>], glyf: &mut Vec<u8>) -> Option<
     }
     glyf.extend(xs);
     glyf.extend(ys);
-    Some(bbox)
 }
 
 /// Writes one coordinate delta in the shortest form and sets its flag bits.
@@ -920,7 +1076,7 @@ fn emit(out: &mut Vec<u8>, args: &[i32], op: u8) -> Result<(), String> {
                 out.push(28);
                 out.i16(v as i16);
             }
-            _ => return Err(format!("value {v} does not fit a charstring")),
+            _ => return Err(format!("El valor {v} no cabe en un trazado CFF.")),
         }
     }
     out.push(op);
@@ -950,7 +1106,7 @@ impl CffStrings {
             return Ok(id);
         }
         let id = u16::try_from(391 + self.custom.len()).ok().filter(|&id| id <= 64999);
-        let id = id.ok_or("too many glyph names for a CFF font")?;
+        let id = id.ok_or("Hay demasiados nombres de glifo para una fuente CFF.")?;
         self.custom.push(s.as_bytes().to_vec());
         self.ids.insert(s.to_string(), id);
         Ok(id)
@@ -1089,7 +1245,7 @@ fn dict_real(d: &mut Vec<u8>, text: &str) {
 // ── Shared tables ───────────────────────────────────────────────────────────────────────────
 
 enum Outlines {
-    Glyf { glyf: Vec<u8>, loca: Vec<u8>, long: bool, max_points: u16, max_contours: u16 },
+    Glyf { glyf: Vec<u8>, loca: Vec<u8>, long: bool, max_points: u16, max_contours: u16, names: bool },
     Cff(Vec<u8>),
 }
 
@@ -1101,12 +1257,12 @@ fn build_font(p: &Prepared, boxes: &[Option<BBox>], outlines: Outlines) -> Resul
     let (hhea, os2, cmap, name) = (hhea_table(p, boxes, long_metrics), os2_table(p, font_box), cmap_table(&p.cmap), name_table(p)?);
     let mut maxp = Vec::new();
     let (flavor, mut tables) = match outlines {
-        Outlines::Glyf { glyf, loca, max_points, max_contours, .. } => {
+        Outlines::Glyf { glyf, loca, max_points, max_contours, names, .. } => {
             maxp.u32(0x0001_0000);
             for v in [count, max_points, max_contours, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0] {
                 maxp.u16(v); // no composites, no instructions; maxZones 2
             }
-            let post = post_table(p, true);
+            let post = post_table(p, names);
             let tables = vec![
                 (*b"head", head), (*b"hhea", hhea), (*b"maxp", maxp), (*b"OS/2", os2), (*b"hmtx", hmtx),
                 (*b"cmap", cmap), (*b"loca", loca), (*b"glyf", glyf), (*b"name", name), (*b"post", post),
@@ -1152,7 +1308,7 @@ fn assemble(flavor: u32, tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
         out.extend_from_slice(data);
         out.pad4();
     }
-    if let Some(head) = records.iter().find(|r| &r.0 == b"head") {
+    if let Some(head) = records.iter().find(|r| &r.0 == b"head" && r.3 >= 12) {
         let adjust = 0xB1B0_AFBAu32.wrapping_sub(checksum(&out));
         out[head.2 + 8..head.2 + 12].copy_from_slice(&adjust.to_be_bytes());
     }
@@ -1394,7 +1550,7 @@ fn name_table(p: &Prepared) -> Result<Vec<u8>, String> {
             storage.len() - bytes.len()
         });
         let (Ok(len), Ok(at)) = (u16::try_from(bytes.len()), u16::try_from(at)) else {
-            return Err("the font's names and texts are too long".into());
+            return Err("Los nombres y textos de la fuente son demasiado largos.".into());
         };
         [*platform, *encoding, *language, *id, len, at].iter().for_each(|&v| t.u16(v));
     }
@@ -1947,6 +2103,3277 @@ fn class_def(t: &[u8], at: usize, count: u16) -> Option<Vec<u16>> {
     Some(classes)
 }
 
+// ── Reading any format ──────────────────────────────────────────────────────────────────────
+
+/// Reads a font file of any supported format into editable glyphs. `ext` is the file's extension
+/// (see [`FontFormat::detect`]). `index` picks the font inside a TTC or WOFF2 collection, or the
+/// `<font>` of an SVG file; the other formats ignore it. A UFO folder is opened with
+/// [`read_ufo_dir`]; a `.ufoz` goes through here. Errors are Spanish sentences for the person.
+pub fn read_any(bytes: &[u8], ext: &str, index: u32) -> Result<FontData, String> {
+    let format = FontFormat::detect(bytes, ext).ok_or("No reconozco el formato de esta fuente.")?;
+    // Every reader checks its input; a panic anywhere must still not take the app down.
+    std::panic::catch_unwind(AssertUnwindSafe(|| read_format(format, bytes, index)))
+        .unwrap_or_else(|_| Err("El archivo de fuente está dañado.".into()))
+}
+
+fn read_format(format: FontFormat, bytes: &[u8], index: u32) -> Result<FontData, String> {
+    match format {
+        FontFormat::Ttf | FontFormat::Otf | FontFormat::Ttc => read_font(bytes, index),
+        FontFormat::Woff => read_font(&unwrap_woff(bytes)?, 0),
+        FontFormat::Woff2 => read_font(&unwrap_woff2(bytes, index)?, 0),
+        FontFormat::Eot => read_font(&unwrap_eot(bytes)?, 0),
+        FontFormat::Svg => read_svg_font(bytes, index),
+        FontFormat::Type1 => read_type1(bytes),
+        FontFormat::Ufo if bytes.starts_with(b"PK") => read_ufoz(bytes),
+        FontFormat::Ufo => Err("Una carpeta .ufo se abre desde su ruta, no desde sus bytes.".into()),
+    }
+}
+
+/// How many fonts a file holds: the faces of a TTC or WOFF2 collection, the `<font>` elements of an
+/// SVG file, otherwise 1 (0 when the format is not recognised or the file is damaged).
+pub fn font_count(bytes: &[u8], ext: &str) -> u32 {
+    let counted = std::panic::catch_unwind(AssertUnwindSafe(|| match FontFormat::detect(bytes, ext) {
+        Some(FontFormat::Ttc) => ttf_parser::fonts_in_collection(bytes).unwrap_or(0),
+        Some(FontFormat::Woff2) => woff2_font_count(bytes).unwrap_or(0),
+        Some(FontFormat::Svg) => svg_font_count(bytes),
+        Some(_) => 1,
+        None => 0,
+    }));
+    counted.unwrap_or(0)
+}
+
+/// The format a file's own bytes tell, if they tell.
+fn format_by_content(b: &[u8]) -> Option<FontFormat> {
+    match b.get(..4)? {
+        [0, 1, 0, 0] | b"true" => return Some(FontFormat::Ttf),
+        b"OTTO" => return Some(FontFormat::Otf),
+        b"ttcf" => return Some(FontFormat::Ttc),
+        b"wOFF" => return Some(FontFormat::Woff),
+        b"wOF2" => return Some(FontFormat::Woff2),
+        _ => {}
+    }
+    let eot_version = le32(b, 8);
+    if b.len() >= 82 && le16(b, 34) == Some(0x504C) && matches!(eot_version, Some(0x0001_0000 | 0x0002_0001 | 0x0002_0002)) {
+        return Some(FontFormat::Eot);
+    }
+    if b[0] == 0x80 && b[1] == 1 && b.get(6..8) == Some(b"%!".as_slice()) {
+        return Some(FontFormat::Type1); // PFB: a text segment first
+    }
+    let text = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
+    let text = &text[text.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(text.len())..];
+    if text.starts_with(b"%!PS-AdobeFont") || text.starts_with(b"%!FontType1") {
+        return Some(FontFormat::Type1);
+    }
+    if text.first() == Some(&b'<') {
+        let head = &text[..text.len().min(1 << 18)];
+        let font_element = head.windows(6).any(|w| w.starts_with(b"<font") && matches!(w[5], b' ' | b'\t' | b'\r' | b'\n' | b'>'));
+        if font_element {
+            return Some(FontFormat::Svg);
+        }
+    }
+    None
+}
+
+/// Whether a zip holds a UFO (its `metainfo.plist`, at the top or inside one folder).
+fn zip_holds_ufo(bytes: &[u8]) -> bool {
+    let Ok(zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return false };
+    let names: Vec<String> = zip.file_names().filter_map(Result::ok).map(|n| n.into_owned()).collect();
+    names.iter().any(|n| n == "metainfo.plist" || (n.ends_with(".ufo/metainfo.plist") && n.matches('/').count() == 1))
+}
+
+// ── Containers: shared pieces ───────────────────────────────────────────────────────────────
+
+fn le16(d: &[u8], at: usize) -> Option<u16> {
+    let b = d.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn le32(d: &[u8], at: usize) -> Option<u32> {
+    let b = d.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// A bounds-checked cursor over big-endian data; every read answers None past the end.
+struct Cur<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cur<'a> {
+    fn new(d: &'a [u8]) -> Self {
+        Cur { d, at: 0 }
+    }
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.at.checked_add(n)?;
+        let s = self.d.get(self.at..end)?;
+        self.at = end;
+        Some(s)
+    }
+    fn skip(&mut self, n: usize) -> Option<()> {
+        self.take(n).map(|_| ())
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_be_bytes([b[0], b[1]]))
+    }
+    fn i16(&mut self) -> Option<i16> {
+        self.u16().map(|v| v as i16)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.take(4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    /// WOFF2's UIntBase128: up to 5 bytes of 7 bits, most significant first, no leading zeros.
+    fn base128(&mut self) -> Option<u32> {
+        let mut value = 0u32;
+        for i in 0..5 {
+            let b = self.u8()?;
+            if (i == 0 && b == 0x80) || value & 0xFE00_0000 != 0 {
+                return None;
+            }
+            value = (value << 7) | u32::from(b & 0x7F);
+            if b & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    /// WOFF2's 255UInt16.
+    fn u255(&mut self) -> Option<u16> {
+        match self.u8()? {
+            253 => self.u16(),
+            254 => self.u8().map(|b| u16::from(b) + 506),
+            255 => self.u8().map(|b| u16::from(b) + 253),
+            code => Some(u16::from(code)),
+        }
+    }
+}
+
+/// An sfnt file from loose tables: directory sorted by tag, a repeated tag dropped, checksums set.
+fn sfnt_from_tables(flavor: u32, mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    tables.sort_by_key(|t| t.0);
+    tables.dedup_by_key(|t| t.0);
+    for (tag, data) in &mut tables {
+        if tag == b"head" && data.len() >= 12 {
+            data[8..12].fill(0); // assemble() sets the adjustment again
+        }
+    }
+    assemble(flavor, &tables)
+}
+
+/// One table of an sfnt directory.
+struct SfntTable {
+    tag: [u8; 4],
+    at: usize,
+    len: usize,
+}
+
+/// The flavor and tables of a single (not collection) sfnt, offsets checked.
+fn sfnt_directory(sfnt: &[u8]) -> Result<(u32, Vec<SfntTable>), String> {
+    let short = || "La fuente está incompleta.".to_string();
+    let flavor = rd32(sfnt, 0).ok_or_else(short)?;
+    if !matches!(&flavor.to_be_bytes(), b"\0\x01\0\0" | b"OTTO" | b"true") {
+        return Err("No es una fuente TrueType u OpenType suelta.".into());
+    }
+    let count = usize::from(rd16(sfnt, 4).ok_or_else(short)?);
+    if count == 0 || count > MAX_TABLES {
+        return Err("La fuente no tiene tablas válidas.".into());
+    }
+    let mut tables = Vec::with_capacity(count);
+    for r in (0..count).map(|i| 12 + 16 * i) {
+        let tag: [u8; 4] = sfnt.get(r..r + 4).and_then(|t| t.try_into().ok()).ok_or_else(short)?;
+        let (at, len) = (rd32(sfnt, r + 8).ok_or_else(short)? as usize, rd32(sfnt, r + 12).ok_or_else(short)? as usize);
+        at.checked_add(len).filter(|&end| end <= sfnt.len()).ok_or_else(short)?;
+        tables.push(SfntTable { tag, at, len });
+    }
+    Ok((flavor, tables))
+}
+
+/// Brotli-compresses `data` with the font mode (the encoder WOFF2 files use).
+fn brotli_encode(data: &[u8], quality: u8) -> Result<Vec<u8>, String> {
+    let params = brotli::enc::BrotliEncoderParams {
+        quality: i32::from(quality.min(11)),
+        lgwin: 22,
+        mode: brotli::enc::backward_references::BrotliEncoderMode::BROTLI_MODE_FONT,
+        size_hint: data.len(),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    brotli::BrotliCompress(&mut &data[..], &mut out, &params).map_err(|_| "No se pudo comprimir con Brotli.".to_string())?;
+    Ok(out)
+}
+
+/// Brotli-decompresses `data`, which must unpack to exactly `size` bytes (never reads more).
+fn brotli_decode(data: &[u8], size: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(size.min(1 << 24));
+    let mut input = brotli::Decompressor::new(data, 1 << 16);
+    input.by_ref().take(size as u64).read_to_end(&mut out).ok()?;
+    (out.len() == size).then_some(out)
+}
+
+/// Escapes text for XML attributes and content, dropping characters XML cannot hold.
+fn xml_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&apos;"),
+            '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}' => o.push(c),
+            _ => {}
+        }
+    }
+    o
+}
+
+/// The extended metadata XML of a WOFF or WOFF2 file; None when nothing is filled in.
+fn meta_xml(m: &WoffMeta) -> Option<String> {
+    let mut x = String::new();
+    let (vendor, vendor_url) = (m.vendor.trim(), m.vendor_url.trim());
+    if !vendor.is_empty() || !vendor_url.is_empty() {
+        x += &format!("  <vendor name=\"{}\"", xml_escape(vendor));
+        if !vendor_url.is_empty() {
+            x += &format!(" url=\"{}\"", xml_escape(vendor_url));
+        }
+        x += "/>\n";
+    }
+    if !m.description.trim().is_empty() {
+        x += &format!("  <description>\n    <text>{}</text>\n  </description>\n", xml_escape(m.description.trim()));
+    }
+    let (license, license_url) = (m.license.trim(), m.license_url.trim());
+    if !license.is_empty() || !license_url.is_empty() {
+        x += "  <license";
+        if !license_url.is_empty() {
+            x += &format!(" url=\"{}\"", xml_escape(license_url));
+        }
+        x += ">\n";
+        if !license.is_empty() {
+            x += &format!("    <text>{}</text>\n", xml_escape(license));
+        }
+        x += "  </license>\n";
+    }
+    (!x.is_empty()).then(|| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<metadata version=\"1.0\">\n{x}</metadata>\n"))
+}
+
+// ── WOFF 1.0 ────────────────────────────────────────────────────────────────────────────────
+
+/// The sfnt inside a WOFF 1.0 file (tables inflated, directory rebuilt).
+fn unwrap_woff(b: &[u8]) -> Result<Vec<u8>, String> {
+    let bad = || "El archivo WOFF está dañado o incompleto.".to_string();
+    if b.get(..4) != Some(b"wOFF".as_slice()) {
+        return Err(bad());
+    }
+    let flavor = rd32(b, 4).ok_or_else(bad)?;
+    let length = rd32(b, 8).ok_or_else(bad)? as usize;
+    let count = usize::from(rd16(b, 12).ok_or_else(bad)?);
+    if count == 0 || count > MAX_TABLES || length > b.len() {
+        return Err(bad());
+    }
+    let (mut tables, mut budget) = (Vec::with_capacity(count), MAX_FONT_BYTES);
+    for r in (0..count).map(|i| 44 + 20 * i) {
+        let tag: [u8; 4] = b.get(r..r + 4).and_then(|t| t.try_into().ok()).ok_or_else(bad)?;
+        let field = |k: usize| rd32(b, r + k).map(|v| v as usize).ok_or_else(bad);
+        let (at, packed, orig) = (field(4)?, field(8)?, field(12)?);
+        let data = at.checked_add(packed).and_then(|end| b.get(at..end)).ok_or_else(bad)?;
+        budget = budget.checked_sub(orig).ok_or("La fuente descomprimida es demasiado grande.")?;
+        let table = match packed.cmp(&orig) {
+            std::cmp::Ordering::Equal => data.to_vec(),
+            std::cmp::Ordering::Less => {
+                let table = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, orig).map_err(|_| bad())?;
+                if table.len() != orig {
+                    return Err(bad());
+                }
+                table
+            }
+            std::cmp::Ordering::Greater => return Err(bad()),
+        };
+        tables.push((tag, table));
+    }
+    Ok(sfnt_from_tables(flavor, tables))
+}
+
+// ── WOFF 2.0 ────────────────────────────────────────────────────────────────────────────────
+
+/// The 63 table tags a WOFF2 directory entry can name with one number (flag 63: the tag follows).
+const WOFF2_TAGS: [&[u8; 4]; 63] = [
+    b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"cvt ", b"fpgm", b"glyf", b"loca",
+    b"prep", b"CFF ", b"VORG", b"EBDT", b"EBLC", b"gasp", b"hdmx", b"kern", b"LTSH", b"PCLT", b"VDMX", b"vhea",
+    b"vmtx", b"BASE", b"GDEF", b"GPOS", b"GSUB", b"EBSC", b"JSTF", b"MATH", b"CBDT", b"CBLC", b"COLR", b"CPAL",
+    b"SVG ", b"sbix", b"acnt", b"avar", b"bdat", b"bloc", b"bsln", b"cvar", b"fdsc", b"feat", b"fmtx", b"fvar",
+    b"gvar", b"hsty", b"just", b"lcar", b"mort", b"morx", b"opbd", b"prop", b"trak", b"Zapf", b"Silf", b"Glat",
+    b"Gloc", b"Feat", b"Sill",
+];
+
+/// One table of a WOFF2 directory.
+struct W2Table {
+    tag: [u8; 4],
+    /// Bytes it takes in the decompressed stream (the transformed size when transformed).
+    stream_len: usize,
+    /// glyf or loca with the outline transform, or hmtx with the metrics transform.
+    transformed: bool,
+}
+
+/// A parsed WOFF2 header and directory.
+struct W2File<'a> {
+    tables: Vec<W2Table>,
+    /// (flavor, directory indices) of each font; one entry unless the file is a collection.
+    fonts: Vec<(u32, Vec<usize>)>,
+    /// The Brotli stream.
+    packed: &'a [u8],
+}
+
+fn parse_woff2(b: &[u8]) -> Result<W2File<'_>, String> {
+    let bad = || "El archivo WOFF2 está dañado o incompleto.".to_string();
+    let mut c = Cur::new(b);
+    if c.take(4).ok_or_else(bad)? != b"wOF2" {
+        return Err(bad());
+    }
+    let flavor = c.u32().ok_or_else(bad)?;
+    let length = c.u32().ok_or_else(bad)? as usize;
+    let count = usize::from(c.u16().ok_or_else(bad)?);
+    c.skip(2 + 4).ok_or_else(bad)?; // reserved, totalSfntSize
+    let packed_len = c.u32().ok_or_else(bad)? as usize;
+    c.skip(4 + 12 + 8).ok_or_else(bad)?; // version, metadata block, private block
+    if count == 0 || count > MAX_TABLES || length > b.len() {
+        return Err(bad());
+    }
+    let (mut tables, mut total) = (Vec::with_capacity(count), 0usize);
+    for _ in 0..count {
+        let flags = c.u8().ok_or_else(bad)?;
+        let tag = match flags & 63 {
+            63 => <[u8; 4]>::try_from(c.take(4).ok_or_else(bad)?).map_err(|_| bad())?,
+            known => *WOFF2_TAGS[usize::from(known)],
+        };
+        let orig = c.base128().ok_or_else(bad)? as usize;
+        let version = flags >> 6;
+        let outlines = &tag == b"glyf" || &tag == b"loca";
+        let transformed = match (outlines, &tag == b"hmtx", version) {
+            (true, _, 0) | (_, true, 1) => true,
+            (true, _, 3) | (_, true, 0) | (false, false, 0) => false,
+            _ => return Err(bad()), // a transform this reader does not know
+        };
+        let stream_len = if transformed { c.base128().ok_or_else(bad)? as usize } else { orig };
+        total = total.checked_add(stream_len).filter(|&t| t <= MAX_FONT_BYTES).ok_or("La fuente descomprimida es demasiado grande.")?;
+        tables.push(W2Table { tag, stream_len, transformed });
+    }
+    let mut fonts = Vec::new();
+    if flavor == 0x7474_6366 {
+        c.u32().ok_or_else(bad)?; // collection version
+        let n = usize::from(c.u255().ok_or_else(bad)?);
+        if n == 0 || n > 4096 {
+            return Err(bad());
+        }
+        for _ in 0..n {
+            let listed = usize::from(c.u255().ok_or_else(bad)?);
+            let font_flavor = c.u32().ok_or_else(bad)?;
+            let indices: Option<Vec<usize>> = (0..listed).map(|_| c.u255().map(usize::from).filter(|&i| i < count)).collect();
+            fonts.push((font_flavor, indices.ok_or_else(bad)?));
+        }
+    } else {
+        fonts.push((flavor, (0..count).collect()));
+    }
+    let packed = c.take(packed_len).ok_or_else(bad)?;
+    Ok(W2File { tables, fonts, packed })
+}
+
+fn woff2_font_count(b: &[u8]) -> Option<u32> {
+    parse_woff2(b).ok().map(|f| f.fonts.len() as u32)
+}
+
+/// The sfnt of font `index` inside a WOFF 2.0 file: Brotli stream unpacked, `glyf`/`loca`/`hmtx`
+/// transforms undone, directory rebuilt.
+fn unwrap_woff2(b: &[u8], index: u32) -> Result<Vec<u8>, String> {
+    let bad = || "El archivo WOFF2 está dañado o incompleto.".to_string();
+    let file = parse_woff2(b)?;
+    let total: usize = file.tables.iter().map(|t| t.stream_len).sum();
+    let raw = brotli_decode(file.packed, total).ok_or_else(bad)?;
+    let mut streams = Vec::with_capacity(file.tables.len());
+    let mut at = 0;
+    for t in &file.tables {
+        streams.push(&raw[at..at + t.stream_len]);
+        at += t.stream_len;
+    }
+    let find = |tag: &[u8; 4]| file.tables.iter().position(|t| &t.tag == tag && t.transformed);
+    let mut rebuilt: HashMap<usize, Vec<u8>> = HashMap::new();
+    let mut glyphs = None;
+    match (find(b"glyf"), find(b"loca")) {
+        (Some(g), Some(l)) => {
+            let r = rebuild_glyf(streams[g]).ok_or_else(bad)?;
+            rebuilt.insert(g, r.glyf);
+            rebuilt.insert(l, r.loca);
+            glyphs = Some((r.x_mins, r.index_format));
+        }
+        (None, None) => {}
+        _ => return Err(bad()),
+    }
+    let (flavor, listed) = file.fonts.get(index as usize).ok_or("Ese número de fuente no existe en el archivo.")?;
+    let table_data = |tag: &[u8; 4]| listed.iter().find(|&&i| &file.tables[i].tag == tag).map(|&i| streams[i]);
+    let mut out = Vec::with_capacity(listed.len());
+    for &i in listed {
+        let table = &file.tables[i];
+        let data = if let Some(r) = rebuilt.get(&i) {
+            r.clone()
+        } else if table.transformed {
+            let (x_mins, _) = glyphs.as_ref().ok_or_else(bad)?;
+            let metrics = table_data(b"hhea").zip(table_data(b"maxp"));
+            let (hhea, maxp) = metrics.ok_or_else(bad)?;
+            rebuild_hmtx(streams[i], hhea, maxp, x_mins).ok_or_else(bad)?
+        } else {
+            streams[i].to_vec()
+        };
+        out.push((table.tag, data));
+    }
+    if let Some((_, format)) = &glyphs {
+        if let Some((_, head)) = out.iter_mut().find(|t| &t.0 == b"head" && t.1.len() >= 52) {
+            head[50..52].copy_from_slice(&format.to_be_bytes()); // indexToLocFormat follows the loca
+        }
+    }
+    Ok(sfnt_from_tables(*flavor, out))
+}
+
+/// The `glyf` and `loca` tables rebuilt from WOFF2's transformed glyph data.
+struct W2Glyphs {
+    glyf: Vec<u8>,
+    loca: Vec<u8>,
+    /// Each glyph's xMin (0 for empty glyphs), which a transformed `hmtx` may rely on.
+    x_mins: Vec<i16>,
+    index_format: u16,
+}
+
+/// Undoes WOFF2's glyf transform: separate streams for contour counts, point counts, flags,
+/// triplet-coded coordinates, composites, bounding boxes and instructions become a plain glyf.
+fn rebuild_glyf(t: &[u8]) -> Option<W2Glyphs> {
+    let mut h = Cur::new(t);
+    h.u16()?; // reserved
+    let options = h.u16()?;
+    let count = usize::from(h.u16()?);
+    let index_format = h.u16()?;
+    if index_format > 1 {
+        return None;
+    }
+    let mut sizes = [0usize; 7];
+    for s in &mut sizes {
+        *s = h.u32()? as usize;
+    }
+    let mut parts = Vec::with_capacity(7);
+    for s in sizes {
+        parts.push(h.take(s)?);
+    }
+    let overlap = if options & 1 != 0 { Some(h.take(count.div_ceil(8))?) } else { None };
+    let bitmap_len = count.div_ceil(32) * 4;
+    let bbox_stream = parts[5];
+    let bitmap = bbox_stream.get(..bitmap_len)?;
+    let bit = |map: &[u8], g: usize| map.get(g >> 3).is_some_and(|b| b & (0x80 >> (g & 7)) != 0);
+    let (mut contours_in, mut points_in, mut flags_in, mut glyph_in) =
+        (Cur::new(parts[0]), Cur::new(parts[1]), Cur::new(parts[2]), Cur::new(parts[3]));
+    let (mut composite_in, mut bbox_in, mut instr_in) = (Cur::new(parts[4]), Cur::new(&bbox_stream[bitmap_len..]), Cur::new(parts[6]));
+
+    let long = index_format == 1;
+    let (mut glyf, mut offsets, mut x_mins) = (Vec::new(), Vec::with_capacity(count + 1), Vec::with_capacity(count));
+    for g in 0..count {
+        offsets.push(glyf.len());
+        let contours = contours_in.i16()?;
+        let explicit = bit(bitmap, g);
+        if contours == 0 {
+            if explicit {
+                return None; // an empty glyph has no box to store
+            }
+            x_mins.push(0);
+            continue;
+        }
+        if contours > 0 {
+            let mut end_points = Vec::with_capacity(contours as usize);
+            let mut total = 0usize;
+            for _ in 0..contours {
+                let n = usize::from(points_in.u255()?);
+                total += n;
+                if n == 0 || total > 0xFFFF {
+                    return None;
+                }
+                end_points.push((total - 1) as u16);
+            }
+            let flags = flags_in.take(total)?;
+            let mut points = Vec::with_capacity(total);
+            let (mut x, mut y) = (0i32, 0i32);
+            for &flag in flags {
+                let (dx, dy) = decode_triplet(flag & 0x7F, &mut glyph_in)?;
+                (x, y) = (x + dx, y + dy);
+                let fits = |v: i32| (-0x8000..=0x7FFF).contains(&v);
+                if !(fits(dx) && fits(dy) && fits(x) && fits(y)) {
+                    return None;
+                }
+                points.push(TtPoint { x, y, on: flag & 0x80 == 0 });
+            }
+            let instructions_len = usize::from(glyph_in.u255()?);
+            let instructions = instr_in.take(instructions_len)?;
+            let bbox = if explicit {
+                [bbox_in.i16()?, bbox_in.i16()?, bbox_in.i16()?, bbox_in.i16()?]
+            } else {
+                let xs = points.iter().map(|p| p.x);
+                let ys = points.iter().map(|p| p.y);
+                [xs.clone().min()?, ys.clone().min()?, xs.max()?, ys.max()?].map(|v| v as i16)
+            };
+            glyf.i16(contours);
+            bbox.iter().for_each(|&v| glyf.i16(v));
+            end_points.iter().for_each(|&e| glyf.u16(e));
+            glyf.u16(instructions_len as u16);
+            glyf.extend_from_slice(instructions);
+            push_points(&points, overlap.is_some_and(|map| bit(map, g)), &mut glyf);
+            x_mins.push(bbox[0]);
+        } else if contours == -1 {
+            let start = composite_in.at;
+            let mut with_instructions = false;
+            loop {
+                let flags = composite_in.u16()?;
+                composite_in.skip(2)?; // glyph index
+                composite_in.skip(if flags & 0x0001 != 0 { 4 } else { 2 })?; // arguments
+                composite_in.skip(match flags {
+                    f if f & 0x0008 != 0 => 2,
+                    f if f & 0x0040 != 0 => 4,
+                    f if f & 0x0080 != 0 => 8,
+                    _ => 0,
+                })?;
+                with_instructions |= flags & 0x0100 != 0;
+                if flags & 0x0020 == 0 {
+                    break;
+                }
+            }
+            if !explicit {
+                return None; // composites always carry their box
+            }
+            let bbox = [bbox_in.i16()?, bbox_in.i16()?, bbox_in.i16()?, bbox_in.i16()?];
+            glyf.i16(-1);
+            bbox.iter().for_each(|&v| glyf.i16(v));
+            glyf.extend_from_slice(composite_in.d.get(start..composite_in.at)?);
+            if with_instructions {
+                let n = usize::from(glyph_in.u255()?);
+                glyf.u16(n as u16);
+                glyf.extend_from_slice(instr_in.take(n)?);
+            }
+            x_mins.push(bbox[0]);
+        } else {
+            return None;
+        }
+        glyf.resize(glyf.len().next_multiple_of(if long { 4 } else { 2 }), 0);
+        if glyf.len() > MAX_FONT_BYTES {
+            return None;
+        }
+    }
+    offsets.push(glyf.len());
+    let mut loca = Vec::with_capacity(offsets.len() * if long { 4 } else { 2 });
+    for &o in &offsets {
+        if long {
+            loca.u32(u32::try_from(o).ok()?);
+        } else {
+            loca.u16(u16::try_from(o / 2).ok()?);
+        }
+    }
+    Some(W2Glyphs { glyf, loca, x_mins, index_format })
+}
+
+/// One point's offsets from WOFF2's triplet coding (flag 0–127) read from the glyph stream.
+fn decode_triplet(flag: u8, c: &mut Cur) -> Option<(i32, i32)> {
+    let f = i32::from(flag);
+    let sign = |bit: i32, v: i32| if bit & 1 != 0 { v } else { -v };
+    let mut byte = || c.u8().map(i32::from);
+    Some(if f < 10 {
+        (0, sign(f, ((f & 14) << 7) + byte()?))
+    } else if f < 20 {
+        (sign(f, (((f - 10) & 14) << 7) + byte()?), 0)
+    } else if f < 84 {
+        let (b0, b1) = (f - 20, byte()?);
+        (sign(f, 1 + (b0 & 0x30) + (b1 >> 4)), sign(f >> 1, 1 + ((b0 & 0x0C) << 2) + (b1 & 0x0F)))
+    } else if f < 120 {
+        let (b0, b1, b2) = (f - 84, byte()?, byte()?);
+        (sign(f, 1 + ((b0 / 12) << 8) + b1), sign(f >> 1, 1 + (((b0 % 12) >> 2) << 8) + b2))
+    } else if f < 124 {
+        let (b1, b2, b3) = (byte()?, byte()?, byte()?);
+        (sign(f, (b1 << 4) + (b2 >> 4)), sign(f >> 1, ((b2 & 0x0F) << 8) + b3))
+    } else {
+        let (b1, b2, b3, b4) = (byte()?, byte()?, byte()?, byte()?);
+        (sign(f, (b1 << 8) + b2), sign(f >> 1, (b3 << 8) + b4))
+    })
+}
+
+/// Undoes WOFF2's hmtx transform: left side bearings left out are the glyphs' xMin.
+fn rebuild_hmtx(t: &[u8], hhea: &[u8], maxp: &[u8], x_mins: &[i16]) -> Option<Vec<u8>> {
+    let flags = *t.first()?;
+    let metrics = usize::from(rd16(hhea, 34)?);
+    let count = usize::from(rd16(maxp, 4)?);
+    if flags & 0xFC != 0 || metrics == 0 || metrics > count || x_mins.len() != count {
+        return None;
+    }
+    let mut c = Cur::new(&t[1..]);
+    let advances: Vec<u16> = (0..metrics).map(|_| c.u16()).collect::<Option<_>>()?;
+    let mut bearings: Vec<i16> = Vec::with_capacity(count);
+    for i in 0..count {
+        let listed = if i < metrics { flags & 1 == 0 } else { flags & 2 == 0 };
+        bearings.push(if listed { c.i16()? } else { x_mins[i] });
+    }
+    let mut out = Vec::with_capacity(4 * metrics + 2 * (count - metrics));
+    for (i, &b) in bearings.iter().enumerate() {
+        if let Some(&a) = advances.get(i) {
+            out.u16(a);
+        }
+        out.i16(b);
+    }
+    Some(out)
+}
+
+fn push_base128(out: &mut Vec<u8>, v: u32) {
+    let mut groups = vec![(v & 0x7F) as u8];
+    let mut rest = v >> 7;
+    while rest > 0 {
+        groups.push((rest & 0x7F) as u8 | 0x80);
+        rest >>= 7;
+    }
+    groups.reverse();
+    out.extend(groups);
+}
+
+/// One point's offsets in WOFF2's triplet coding: appends its flag (bit 7 set for an off-curve
+/// point) to `flags` and the coordinate bytes to `bytes`, in the smallest of the six size classes.
+fn encode_triplet(dx: i32, dy: i32, on_curve: bool, flags: &mut Vec<u8>, bytes: &mut Vec<u8>) {
+    let (ax, ay) = (dx.unsigned_abs(), dy.unsigned_abs());
+    let signs = u8::from(dx > 0) | (u8::from(dy > 0) << 1);
+    let flag = if dx == 0 && ay < 1280 {
+        bytes.push(ay as u8);
+        (((ay >> 8) as u8) << 1) | u8::from(dy > 0)
+    } else if dy == 0 && ax < 1280 {
+        bytes.push(ax as u8);
+        10 + (((ax >> 8) as u8) << 1) + u8::from(dx > 0)
+    } else if (1..=64).contains(&ax) && (1..=64).contains(&ay) {
+        let (ex, ey) = (ax - 1, ay - 1);
+        bytes.push((((ex & 0x0F) << 4) | (ey & 0x0F)) as u8);
+        20 + ((ex & 0x30) | ((ey & 0x30) >> 2)) as u8 + signs
+    } else if (1..=768).contains(&ax) && (1..=768).contains(&ay) {
+        let (ex, ey) = (ax - 1, ay - 1);
+        bytes.extend([ex as u8, ey as u8]);
+        84 + 12 * (ex >> 8) as u8 + 4 * (ey >> 8) as u8 + signs
+    } else if ax < 4096 && ay < 4096 {
+        bytes.extend([(ax >> 4) as u8, (((ax & 0xF) << 4) | (ay >> 8)) as u8, ay as u8]);
+        120 + signs
+    } else {
+        bytes.extend([(ax >> 8) as u8, ax as u8, (ay >> 8) as u8, ay as u8]);
+        124 + signs
+    };
+    flags.push(flag | if on_curve { 0 } else { 0x80 });
+}
+
+fn push_255(out: &mut Vec<u8>, v: usize) {
+    match v {
+        0..=252 => out.push(v as u8),
+        253..=505 => out.extend([255, (v - 253) as u8]),
+        506..=761 => out.extend([254, (v - 506) as u8]),
+        _ => {
+            out.push(253);
+            out.u16(v as u16);
+        }
+    }
+}
+
+/// WOFF2's glyf transform: the glyph data of `glyf` split into streams (contour counts, point
+/// counts, flags, triplet-coded coordinates, composite records, boxes, instructions). None when
+/// the glyph data does not parse, in which case the table is stored as it is.
+fn transform_glyf(glyf: &[u8], loca: &[u8], head: &[u8], maxp: &[u8]) -> Option<Vec<u8>> {
+    let count = usize::from(rd16(maxp, 4)?);
+    let format = rd16(head, 50)?;
+    let offset = |i: usize| match format {
+        0 => rd16(loca, 2 * i).map(|v| usize::from(v) * 2),
+        1 => rd32(loca, 4 * i).map(|v| v as usize),
+        _ => None,
+    };
+    let (mut contours_out, mut points_out, mut flags_out, mut glyph_out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut composite_out, mut bbox_values, mut instructions_out) = (Vec::new(), Vec::new(), Vec::new());
+    let mut bitmap = vec![0u8; count.div_ceil(32) * 4];
+    let mut overlap = vec![0u8; count.div_ceil(8)];
+    let mut any_overlap = false;
+    let explicit_box = |g: usize, bbox: [i16; 4], bitmap: &mut Vec<u8>, values: &mut Vec<u8>| {
+        bitmap[g >> 3] |= 0x80 >> (g & 7);
+        bbox.iter().for_each(|&v| values.i16(v));
+    };
+    for g in 0..count {
+        let (start, end) = (offset(g)?, offset(g + 1)?);
+        if end < start || end > glyf.len() {
+            return None;
+        }
+        if end == start {
+            contours_out.i16(0);
+            continue;
+        }
+        let record = &glyf[start..end];
+        let contours = rd16(record, 0)? as i16;
+        let bbox = [rd16(record, 2)? as i16, rd16(record, 4)? as i16, rd16(record, 6)? as i16, rd16(record, 8)? as i16];
+        let mut c = Cur::new(record.get(10..)?);
+        if contours > 0 {
+            let mut ends = Vec::with_capacity(contours as usize);
+            for _ in 0..contours {
+                ends.push(usize::from(c.u16()?));
+            }
+            if ends.windows(2).any(|w| w[1] <= w[0]) {
+                return None;
+            }
+            let total = ends.last()? + 1;
+            let instructions_len = usize::from(c.u16()?);
+            let instructions = c.take(instructions_len)?;
+            let mut flags = Vec::with_capacity(total);
+            while flags.len() < total {
+                let f = c.u8()?;
+                flags.push(f);
+                if f & 8 != 0 {
+                    flags.extend(std::iter::repeat_n(f, usize::from(c.u8()?)));
+                }
+            }
+            if flags.len() != total {
+                return None;
+            }
+            let mut coords = [vec![0i32; total], vec![0i32; total]];
+            for (axis, (short, same)) in [(0x02u8, 0x10u8), (0x04, 0x20)].into_iter().enumerate() {
+                let mut at = 0i32;
+                for (i, &f) in flags.iter().enumerate() {
+                    at += if f & short != 0 {
+                        let b = i32::from(c.u8()?);
+                        if f & same != 0 { b } else { -b }
+                    } else if f & same != 0 {
+                        0
+                    } else {
+                        i32::from(c.i16()?)
+                    };
+                    coords[axis][i] = at;
+                }
+            }
+            let (min_x, max_x) = (*coords[0].iter().min()?, *coords[0].iter().max()?);
+            let (min_y, max_y) = (*coords[1].iter().min()?, *coords[1].iter().max()?);
+            let fits = |v: i32| (-0x8000..=0x7FFF).contains(&v);
+            let steps_fit = coords.iter().all(|axis| axis.windows(2).all(|w| fits(w[1] - w[0])) && fits(axis[0]));
+            if !(fits(min_x) && fits(max_x) && fits(min_y) && fits(max_y) && steps_fit) {
+                return None; // the format keeps coordinates and their steps in 16 bits
+            }
+            contours_out.i16(contours);
+            let mut counted = 0;
+            for &e in &ends {
+                push_255(&mut points_out, e + 1 - counted);
+                counted = e + 1;
+            }
+            let (mut x, mut y) = (0, 0);
+            for (i, &f) in flags.iter().enumerate() {
+                encode_triplet(coords[0][i] - x, coords[1][i] - y, f & 1 != 0, &mut flags_out, &mut glyph_out);
+                (x, y) = (coords[0][i], coords[1][i]);
+            }
+            push_255(&mut glyph_out, instructions.len());
+            instructions_out.extend_from_slice(instructions);
+            let computed = [min_x, min_y, max_x, max_y].map(|v| v as i16);
+            if computed != bbox {
+                explicit_box(g, bbox, &mut bitmap, &mut bbox_values);
+            }
+            if flags[0] & 0x40 != 0 {
+                overlap[g >> 3] |= 0x80 >> (g & 7);
+                any_overlap = true;
+            }
+        } else if contours == -1 {
+            let mut with_instructions = false;
+            loop {
+                let f = c.u16()?;
+                c.skip(2 + if f & 0x0001 != 0 { 4 } else { 2 })?;
+                c.skip(match f {
+                    f if f & 0x0008 != 0 => 2,
+                    f if f & 0x0040 != 0 => 4,
+                    f if f & 0x0080 != 0 => 8,
+                    _ => 0,
+                })?;
+                with_instructions |= f & 0x0100 != 0;
+                if f & 0x0020 == 0 {
+                    break;
+                }
+            }
+            composite_out.extend_from_slice(record.get(10..10 + c.at)?);
+            if with_instructions {
+                let instructions_len = usize::from(c.u16()?);
+                let instructions = c.take(instructions_len)?;
+                push_255(&mut glyph_out, instructions.len());
+                instructions_out.extend_from_slice(instructions);
+            }
+            contours_out.i16(-1);
+            explicit_box(g, bbox, &mut bitmap, &mut bbox_values);
+        } else if contours == 0 {
+            contours_out.i16(0); // a header without contours is an empty glyph
+        } else {
+            return None;
+        }
+    }
+    let mut out = Vec::new();
+    for v in [0, u16::from(any_overlap), count as u16, format] {
+        out.u16(v);
+    }
+    let bbox_stream = [bitmap, bbox_values].concat();
+    let streams = [&contours_out, &points_out, &flags_out, &glyph_out, &composite_out, &bbox_stream, &instructions_out];
+    for s in streams {
+        out.u32(u32::try_from(s.len()).ok()?);
+    }
+    for s in streams {
+        out.extend_from_slice(s);
+    }
+    if any_overlap {
+        out.extend(overlap);
+    }
+    Some(out)
+}
+
+/// Wraps a TrueType or CFF font (not a collection) in WOFF 2.0: tables packed together as one
+/// Brotli stream (`glyf` and `loca` transformed when [`Woff2Options::transform`] asks and the
+/// glyph data allows, else stored as they are), with an optional Brotli-compressed metadata block.
+pub fn write_woff2(sfnt: &[u8], opts: &Woff2Options) -> Result<Vec<u8>, String> {
+    let (flavor, listed) = sfnt_directory(sfnt)?;
+    let mut tables: Vec<(&SfntTable, Option<u8>)> = Vec::with_capacity(listed.len());
+    let mut seen = HashSet::new();
+    for t in listed.iter().filter(|t| seen.insert(t.tag)) {
+        tables.push((t, WOFF2_TAGS.iter().position(|k| **k == t.tag).map(|i| i as u8)));
+    }
+    // Tag order, but loca right after glyf as the format asks.
+    tables.sort_by_key(|(t, _)| t.tag);
+    if let (Some(g), Some(l)) = (tables.iter().position(|t| &t.0.tag == b"glyf"), tables.iter().position(|t| &t.0.tag == b"loca")) {
+        let loca = tables.remove(l);
+        tables.insert(if l > g { g + 1 } else { g }, loca);
+    }
+    let data_of = |tag: &[u8; 4]| tables.iter().find(|t| &t.0.tag == tag).map(|t| &sfnt[t.0.at..t.0.at + t.0.len]);
+    let transformed = match (opts.transform, data_of(b"glyf"), data_of(b"loca"), data_of(b"head"), data_of(b"maxp")) {
+        (true, Some(glyf), Some(loca), Some(head), Some(maxp)) => transform_glyf(glyf, loca, head, maxp),
+        _ => None,
+    };
+    let (mut directory, mut stream) = (Vec::new(), Vec::new());
+    for (t, known) in &tables {
+        let is_glyf = &t.tag == b"glyf" && transformed.is_some();
+        let is_loca = &t.tag == b"loca" && transformed.is_some();
+        // Transform 0 for transformed glyf and loca; 3 (none) for them untransformed; 0 for the rest.
+        let version = if !(is_glyf || is_loca) && matches!(&t.tag, b"glyf" | b"loca") { 3 << 6 } else { 0 };
+        directory.push(known.unwrap_or(63) | version);
+        if known.is_none() {
+            directory.extend_from_slice(&t.tag);
+        }
+        push_base128(&mut directory, t.len as u32);
+        match (&transformed, is_glyf, is_loca) {
+            (Some(packed), true, _) => {
+                push_base128(&mut directory, packed.len() as u32);
+                stream.extend_from_slice(packed);
+            }
+            (_, _, true) => push_base128(&mut directory, 0), // the loca is rebuilt from the glyf
+            _ => stream.extend_from_slice(&sfnt[t.at..t.at + t.len]),
+        }
+    }
+    let packed = brotli_encode(&stream, opts.quality)?;
+    let meta = opts.meta.as_ref().and_then(meta_xml);
+    let packed_meta = meta.as_ref().map(|xml| brotli_encode(xml.as_bytes(), opts.quality)).transpose()?;
+    let to32 = |v: usize| u32::try_from(v).map_err(|_| "La fuente es demasiado grande para WOFF2.".to_string());
+    let sfnt_size = 12 + 16 * tables.len() + tables.iter().map(|(t, _)| pad4(t.len)).sum::<usize>();
+    let packed_at = 48 + directory.len();
+    let meta_at = pad4(packed_at + packed.len());
+    let total = meta_at + packed_meta.as_ref().map_or(0, |m| pad4(m.len()));
+    let revision = tables.iter().find(|t| &t.0.tag == b"head").and_then(|t| rd32(sfnt, t.0.at + 4)).unwrap_or(0x0001_0000);
+    let mut out = Vec::with_capacity(total);
+    out.tag(b"wOF2");
+    out.u32(flavor);
+    out.u32(to32(total)?);
+    out.u16(tables.len() as u16);
+    out.u16(0);
+    out.u32(to32(sfnt_size)?);
+    out.u32(to32(packed.len())?);
+    out.u32(revision); // major and minor version, as the head's fontRevision gives them
+    match &packed_meta {
+        Some(m) => [to32(meta_at)?, to32(m.len())?, to32(meta.as_ref().map_or(0, String::len))?].iter().for_each(|&v| out.u32(v)),
+        None => [0, 0, 0].iter().for_each(|&v| out.u32(v)),
+    }
+    out.u32(0); // no private data
+    out.u32(0);
+    out.extend(directory);
+    out.extend_from_slice(&packed);
+    if let Some(m) = &packed_meta {
+        out.resize(meta_at, 0);
+        out.extend_from_slice(m);
+    }
+    out.pad4();
+    Ok(out)
+}
+
+// ── EOT ─────────────────────────────────────────────────────────────────────────────────────
+
+/// The sfnt inside an Embedded OpenType file. Fonts packed with MicroType Express are refused.
+fn unwrap_eot(b: &[u8]) -> Result<Vec<u8>, String> {
+    let bad = || "El archivo EOT está dañado o incompleto.".to_string();
+    let (size, data_size) = (le32(b, 0).ok_or_else(bad)? as usize, le32(b, 4).ok_or_else(bad)? as usize);
+    let (version, flags) = (le32(b, 8).ok_or_else(bad)?, le32(b, 12).ok_or_else(bad)?);
+    if le16(b, 34) != Some(0x504C) || !matches!(version, 0x0001_0000 | 0x0002_0001 | 0x0002_0002) {
+        return Err(bad());
+    }
+    if flags & 0x4 != 0 {
+        return Err("Esta fuente EOT está comprimida con MicroType Express, un formato que PressCraft no abre. \
+                    Conviértela antes a TTF o WOFF (por ejemplo con eot2ttf, de libeot, o con un conversor en línea) y vuelve a abrirla."
+            .into());
+    }
+    if size > b.len() || data_size > size || data_size < 12 {
+        return Err(bad());
+    }
+    // The font data are the last bytes of the file, whatever the header's version adds before them.
+    let mut data = b[size - data_size..size].to_vec();
+    if flags & 0x1000_0000 != 0 {
+        data.iter_mut().for_each(|v| *v ^= 0x50); // XOR-obfuscated
+    }
+    if !matches!(&data[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+        return Err(bad());
+    }
+    Ok(data)
+}
+
+/// Wraps a TrueType or CFF font in Embedded OpenType, version 0x00020001 and uncompressed.
+/// `root_urls` are the sites allowed to use it (empty: any).
+pub fn write_eot(sfnt: &[u8], root_urls: &[String]) -> Result<Vec<u8>, String> {
+    sfnt_directory(sfnt)?;
+    let face = Face::parse(sfnt, 0).map_err(|_| "La fuente no es válida.".to_string())?;
+    let table = |tag: &[u8; 4]| face.raw_face().table(Tag::from_bytes(tag)).unwrap_or_default();
+    let (os2, head) = (table(b"OS/2"), table(b"head"));
+    let text = |id| read_name(&face, id).unwrap_or_default();
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().take(0x7FFF).flat_map(u16::to_le_bytes).collect() };
+    let mut roots = String::new();
+    for (i, url) in root_urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()).enumerate() {
+        if i > 0 {
+            roots.push('\0'); // the sites are separated by a null character
+        }
+        roots.push_str(url);
+    }
+    let le = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    let mut h = Vec::new();
+    le(&mut h, 0); // EOTSize, set below
+    le(&mut h, u32::try_from(sfnt.len()).map_err(|_| "La fuente es demasiado grande para EOT.".to_string())?);
+    le(&mut h, 0x0002_0001);
+    le(&mut h, 0); // flags: not compressed, not obfuscated
+    h.extend_from_slice(os2.get(32..42).unwrap_or(&[0; 10])); // PANOSE
+    let italic = rd16(os2, 62).is_some_and(|s| s & 1 != 0) || rd16(head, 44).is_some_and(|m| m & 2 != 0);
+    h.extend([1, u8::from(italic)]); // DEFAULT_CHARSET, italic
+    le(&mut h, u32::from(rd16(os2, 4).unwrap_or(400)));
+    h.extend_from_slice(&rd16(os2, 8).unwrap_or(0).to_le_bytes()); // fsType
+    h.extend_from_slice(&0x504Cu16.to_le_bytes()); // magic number
+    for k in 0..4 {
+        le(&mut h, rd32(os2, 42 + 4 * k).unwrap_or(0)); // Unicode ranges
+    }
+    for k in 0..2 {
+        le(&mut h, rd32(os2, 78 + 4 * k).unwrap_or(0)); // code page ranges
+    }
+    le(&mut h, rd32(head, 8).unwrap_or(0)); // checkSumAdjustment
+    [0; 4].iter().for_each(|&v| le(&mut h, v)); // reserved
+    for s in [text(1), text(2), text(5), text(4), roots] {
+        let bytes = utf16(&s);
+        h.extend_from_slice(&0u16.to_le_bytes()); // padding
+        h.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+        h.extend(bytes);
+    }
+    h.extend_from_slice(sfnt);
+    let total = u32::try_from(h.len()).map_err(|_| "La fuente es demasiado grande para EOT.".to_string())?;
+    h[..4].copy_from_slice(&total.to_le_bytes());
+    Ok(h)
+}
+
+// ── Shared by the outline-based readers ─────────────────────────────────────────────────────
+
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// A number for SVG and XML output: three decimals at most, none when whole.
+fn fmt_num(v: f64) -> String {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == r.trunc() {
+        return format!("{}", r as i64);
+    }
+    let mut s = format!("{r:.3}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    s
+}
+
+/// SVG path data of an outline.
+fn path_data(path: &BezPath) -> String {
+    let n = |v: f64| fmt_num(v);
+    let mut d = String::new();
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => d += &format!("M{} {}", n(p.x), n(p.y)),
+            PathEl::LineTo(p) => d += &format!("L{} {}", n(p.x), n(p.y)),
+            PathEl::QuadTo(a, p) => d += &format!("Q{} {} {} {}", n(a.x), n(a.y), n(p.x), n(p.y)),
+            PathEl::CurveTo(a, b, p) => {
+                d += &format!("C{} {} {} {} {} {}", n(a.x), n(a.y), n(b.x), n(b.y), n(p.x), n(p.y));
+            }
+            PathEl::ClosePath => d.push('Z'),
+        }
+    }
+    d
+}
+
+/// The path with every sub-path closed, or an empty one when a coordinate is not a sane number.
+fn tidy_outline(path: &BezPath) -> BezPath {
+    let sane = |p: Point| p.x.is_finite() && p.y.is_finite() && p.x.abs() < 1e6 && p.y.abs() < 1e6;
+    let mut out = BezPath::new();
+    let mut open = false;
+    for el in path.elements() {
+        let ok = match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => sane(p),
+            PathEl::QuadTo(a, p) => sane(a) && sane(p),
+            PathEl::CurveTo(a, b, p) => sane(a) && sane(b) && sane(p),
+            PathEl::ClosePath => true,
+        };
+        if !ok {
+            return BezPath::new();
+        }
+        match *el {
+            PathEl::MoveTo(_) if open => {
+                out.close_path();
+                out.push(*el);
+            }
+            PathEl::MoveTo(_) => {
+                out.push(*el);
+                open = true;
+            }
+            PathEl::ClosePath => {
+                if open {
+                    out.close_path();
+                }
+                open = false;
+            }
+            _ if !open => {} // drawing before any move is dropped
+            _ => out.push(*el),
+        }
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
+/// The bounding box of the glyph mapped to `c`, if it has an outline.
+fn glyph_box(glyphs: &[Glyph], c: char) -> Option<Rect> {
+    let g = glyphs.iter().find(|g| g.unicodes.contains(&(c as u32)))?;
+    g.outline.segments().next().map(|_| g.outline.bounding_box())
+}
+
+/// Fills the metrics a source format leaves out (x-height, cap height, ascender, descender, line
+/// gap, underline, weight, width) from the glyphs, or the usual proportions of the em.
+fn fill_metrics(info: &mut FontInfo, glyphs: &[Glyph]) {
+    let em = f64::from(info.upm.max(16));
+    let at = |k: f64| (em * k).round() as i16;
+    let round = |v: f64| v.round().clamp(-32768.0, 32767.0) as i16;
+    if info.x_height == 0 {
+        info.x_height = glyph_box(glyphs, 'x').filter(|b| b.y1 > 0.0).map_or(at(0.5), |b| round(b.y1));
+    }
+    if info.cap_height == 0 {
+        info.cap_height = glyph_box(glyphs, 'H').filter(|b| b.y1 > 0.0).map_or(at(0.7), |b| round(b.y1));
+    }
+    if info.ascender == 0 {
+        let top = ['b', 'd', 'f', 'h', 'k', 'l'].iter().filter_map(|&c| glyph_box(glyphs, c)).map(|b| b.y1).reduce(f64::max);
+        info.ascender = top.map_or(at(0.8), |t| round(t).max(at(0.8)));
+    }
+    if info.descender == 0 {
+        let bottom = ['g', 'j', 'p', 'q', 'y'].iter().filter_map(|&c| glyph_box(glyphs, c)).map(|b| b.y0).reduce(f64::min);
+        info.descender = bottom.map_or(at(-0.2), |b| round(b).min(at(-0.2)));
+    }
+    if info.line_gap == 0 {
+        info.line_gap = (at(1.2) - (info.ascender - info.descender)).max(0);
+    }
+    if info.underline_thickness == 0 {
+        info.underline_thickness = at(0.05).max(1);
+    }
+    if info.underline_position == 0 {
+        info.underline_position = at(-0.1);
+    }
+    if info.weight == 0 {
+        info.weight = weight_from_style(&info.style);
+    }
+    if info.width == 0 {
+        info.width = 5;
+    }
+}
+
+/// A number read from a file as a 16-bit advance width.
+fn to_advance(v: f64) -> u16 {
+    if v.is_finite() { v.round().clamp(0.0, 65535.0) as u16 } else { 0 }
+}
+
+// ── SVG fonts ───────────────────────────────────────────────────────────────────────────────
+
+fn xml_options<'a>() -> roxmltree::ParsingOptions<'a> {
+    roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: 5_000_000, ..Default::default() }
+}
+
+fn xml_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
+}
+
+fn is_element(n: roxmltree::Node, name: &str) -> bool {
+    n.is_element() && n.tag_name().name() == name
+}
+
+fn svg_attr<'a>(n: roxmltree::Node<'a, '_>, key: &str) -> Option<&'a str> {
+    n.attribute(key).map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn svg_num(n: roxmltree::Node, key: &str) -> Option<f64> {
+    svg_attr(n, key)?.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn svg_font_count(bytes: &[u8]) -> u32 {
+    let text = xml_text(bytes);
+    roxmltree::Document::parse_with_options(&text, xml_options())
+        .map_or(0, |d| d.descendants().filter(|n| is_element(*n, "font")).count() as u32)
+}
+
+/// The outline of an SVG path (y already points up in SVG fonts); a damaged path gives none.
+fn svg_outline(d: &str) -> BezPath {
+    if d.len() > (1 << 20) {
+        return BezPath::new();
+    }
+    BezPath::from_svg(d).map_or_else(|_| BezPath::new(), |p| tidy_outline(&p))
+}
+
+/// Glyph indices a kerning side names: `u` is a list of characters and `U+` ranges, `g` of glyph
+/// names.
+fn svg_kern_side(u: Option<&str>, g: Option<&str>, by_char: &HashMap<u32, usize>, by_name: &HashMap<String, usize>) -> Vec<usize> {
+    let mut out = BTreeSet::new();
+    for item in u.into_iter().flat_map(|u| if u.chars().count() == 1 { vec![u] } else { u.split(',').collect() }) {
+        if let Some(range) = item.trim().strip_prefix("U+") {
+            let (lo, hi) = range.split_once('-').unwrap_or((range, range));
+            let parse = |s: &str, fill: char| u32::from_str_radix(&s.replace('?', &fill.to_string()), 16).ok();
+            let (Some(lo), Some(hi)) = (parse(lo, '0'), parse(hi, 'F')) else { continue };
+            if (hi.saturating_sub(lo) as usize) < by_char.len() {
+                out.extend((lo..=hi).filter_map(|c| by_char.get(&c)));
+            } else {
+                out.extend(by_char.iter().filter(|(&c, _)| (lo..=hi).contains(&c)).map(|(_, i)| i));
+            }
+        } else {
+            out.extend(item.chars().filter_map(|c| by_char.get(&(c as u32))));
+        }
+    }
+    for name in g.into_iter().flat_map(|g| g.split(',')) {
+        out.extend(by_name.get(name.trim()));
+    }
+    out.into_iter().collect()
+}
+
+/// Reads the `index`-th `<font>` of an SVG file: its `<font-face>` metrics, `<missing-glyph>`,
+/// `<glyph>`s (several characters in `unicode` make a ligature) and `<hkern>`s.
+fn read_svg_font(bytes: &[u8], index: u32) -> Result<FontData, String> {
+    let text = xml_text(bytes);
+    let doc = roxmltree::Document::parse_with_options(&text, xml_options()).map_err(|e| format!("El SVG está mal formado: {e}"))?;
+    let font = doc.descendants().filter(|n| is_element(*n, "font")).nth(index as usize);
+    let font = font.ok_or("Este SVG no contiene ninguna fuente (<font>).")?;
+    let face = font.children().find(|n| is_element(*n, "font-face"));
+    let face_num = |key: &str| face.and_then(|f| svg_num(f, key));
+    let face_attr = |key: &str| face.and_then(|f| svg_attr(f, key));
+
+    let upm = face_num("units-per-em").unwrap_or(1000.0).round().clamp(16.0, 16384.0) as u16;
+    let ascent = face_num("ascent");
+    let descent = face_num("descent").map(f64::abs).or_else(|| ascent.map(|a| (f64::from(upm) - a).max(0.0)));
+    let weight = match face_attr("font-weight").and_then(|w| w.split([' ', ',']).next()) {
+        None | Some("normal" | "all") => 400,
+        Some("bold") => 700,
+        Some(n) => n.parse::<u16>().unwrap_or(400).clamp(1, 1000),
+    };
+    let italic = face_attr("font-style").is_some_and(|s| s.contains("italic") || s.contains("oblique"));
+    let style = match (weight, italic) {
+        (400, true) => "Italic".to_string(),
+        (_, true) => format!("{} Italic", weight_name(weight)),
+        _ => weight_name(weight).to_string(),
+    };
+    let family = face_attr("font-family")
+        .and_then(|f| f.split(',').next())
+        .map(|f| f.trim().trim_matches(['"', '\'']).trim().to_string())
+        .filter(|f| !f.is_empty())
+        .or_else(|| svg_attr(font, "id").map(str::to_string))
+        .unwrap_or_else(|| "Untitled".to_string());
+    let width = match face_attr("font-stretch") {
+        Some("ultra-condensed") => 1,
+        Some("extra-condensed") => 2,
+        Some("condensed") => 3,
+        Some("semi-condensed") => 4,
+        Some("semi-expanded") => 6,
+        Some("expanded") => 7,
+        Some("extra-expanded") => 8,
+        Some("ultra-expanded") => 9,
+        _ => 5,
+    };
+    let mut info = FontInfo {
+        family,
+        style,
+        version: "1.000".to_string(),
+        upm,
+        ascender: ascent.map_or(0, |a| a.round().clamp(-32768.0, 32767.0) as i16),
+        descender: descent.map_or(0, |d| -d.round().clamp(0.0, 32767.0) as i16),
+        x_height: face_num("x-height").map_or(0, |v| v.round().clamp(0.0, 32767.0) as i16),
+        cap_height: face_num("cap-height").map_or(0, |v| v.round().clamp(0.0, 32767.0) as i16),
+        italic_angle: face_num("slope").map_or(0.0, |v| v.clamp(-89.0, 89.0) as f32),
+        weight,
+        width,
+        underline_position: face_num("underline-position").map_or(0, |v| v.round().clamp(-32768.0, 32767.0) as i16),
+        underline_thickness: face_num("underline-thickness").map_or(0, |v| v.round().clamp(0.0, 32767.0) as i16),
+        ..Default::default()
+    };
+
+    let default_advance = svg_num(font, "horiz-adv-x");
+    let advance_of = |n: roxmltree::Node| to_advance(svg_num(n, "horiz-adv-x").or(default_advance).unwrap_or(0.0));
+    let mut notdef: Option<Glyph> = None;
+    let mut glyphs: Vec<Glyph> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    let (mut by_name, mut by_char): (HashMap<String, usize>, HashMap<u32, usize>) = (HashMap::new(), HashMap::new());
+    let (mut sequences, mut kerns, mut used) = (Vec::<(Vec<u32>, usize)>::new(), Vec::new(), HashSet::new());
+    for n in font.children().filter(|n| n.is_element()) {
+        match n.tag_name().name() {
+            "missing-glyph" if notdef.is_none() => {
+                let outline = svg_outline(svg_attr(n, "d").unwrap_or(""));
+                notdef = Some(Glyph { name: ".notdef".into(), unicodes: Vec::new(), advance: advance_of(n), outline });
+            }
+            "hkern" if kerns.len() < 200_000 => {
+                let side = |k: &str| svg_attr(n, k).map(str::to_string);
+                kerns.push((side("u1"), side("u2"), side("g1"), side("g2"), svg_num(n, "k").unwrap_or(0.0)));
+            }
+            "glyph" if glyphs.len() < MAX_GLYPHS && svg_attr(n, "orientation") != Some("v") => {
+                let chars: Vec<u32> = n.attribute("unicode").map(|u| u.chars().map(|c| c as u32).collect()).unwrap_or_default();
+                // Positional forms (initial, medial, final) are alternates: they claim no character.
+                let claims = svg_attr(n, "arabic-form").is_none_or(|f| f == "isolated");
+                let d = svg_attr(n, "d").unwrap_or("").to_string();
+                let advance = advance_of(n);
+                let name = match (svg_attr(n, "glyph-name"), chars.as_slice()) {
+                    (Some(name), _) => name.to_string(),
+                    (None, [c]) => char::from_u32(*c).map_or_else(String::new, glyph_name_for),
+                    _ => String::new(),
+                };
+                if name == ".notdef" {
+                    notdef.get_or_insert(Glyph { name, unicodes: Vec::new(), advance, outline: svg_outline(&d) });
+                    continue;
+                }
+                // The same glyph under another character or as a ligature is one more mapping.
+                let alias = by_name.get(&name).copied().filter(|&i| !name.is_empty() && paths[i] == d && glyphs[i].advance == advance);
+                let i = match alias {
+                    Some(i) => i,
+                    None => {
+                        let name = if name.is_empty() { format!("glyph{}", glyphs.len() + 1) } else { name };
+                        let name = unique_name(&name, &mut used, usize::MAX);
+                        by_name.insert(name.clone(), glyphs.len());
+                        glyphs.push(Glyph { name, unicodes: Vec::new(), advance, outline: svg_outline(&d) });
+                        paths.push(d);
+                        glyphs.len() - 1
+                    }
+                };
+                match chars.as_slice() {
+                    [c] if claims && !by_char.contains_key(c) => {
+                        by_char.insert(*c, i);
+                        glyphs[i].unicodes.push(*c);
+                    }
+                    [_, _, ..] if claims => sequences.push((chars, i)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut ligatures = Vec::new();
+    for (chars, i) in sequences {
+        let parts: Option<Vec<String>> = chars.iter().map(|c| by_char.get(c).map(|&k| glyphs[k].name.clone())).collect();
+        if let Some(parts) = parts {
+            ligatures.push((parts, glyphs[i].name.clone()));
+        }
+    }
+    let mut kerning = Vec::new();
+    let mut seen = HashSet::new();
+    let mut work = 0usize; // pairs looked at, so rules that add nothing cannot keep this busy
+    'kerns: for (u1, u2, g1, g2, k) in &kerns {
+        let value = (-k).round().clamp(-32768.0, 32767.0) as i16;
+        if value == 0 {
+            continue;
+        }
+        let left = svg_kern_side(u1.as_deref(), g1.as_deref(), &by_char, &by_name);
+        let right = svg_kern_side(u2.as_deref(), g2.as_deref(), &by_char, &by_name);
+        work += 1 + left.len().min(1 << 16) + right.len().min(1 << 16);
+        for &l in &left {
+            for &r in &right {
+                work += 1;
+                if kerning.len() >= MAX_EXPANDED_PAIRS || work > 20 * MAX_EXPANDED_PAIRS {
+                    break 'kerns;
+                }
+                if seen.insert((l, r)) {
+                    kerning.push((glyphs[l].name.clone(), glyphs[r].name.clone(), value));
+                }
+            }
+        }
+    }
+    glyphs.insert(0, notdef.unwrap_or_else(|| Glyph { name: ".notdef".into(), advance: upm / 2, ..Glyph::default() }));
+    fill_metrics(&mut info, &glyphs);
+    Ok(FontData { info, glyphs, kerning, ligatures })
+}
+
+/// The `unicode` attribute text for code points: printable ASCII as is, the rest as references;
+/// None when one cannot be written in XML.
+fn svg_unicode(cps: &[u32]) -> Option<String> {
+    let mut s = String::new();
+    for &cp in cps {
+        let c = char::from_u32(cp).filter(|&c| is_xml_char(c))?;
+        if c.is_ascii_graphic() || c == ' ' {
+            s += &xml_escape(&c.to_string());
+        } else {
+            s += &format!("&#x{cp:X};");
+        }
+    }
+    (!s.is_empty()).then_some(s)
+}
+
+/// Writes the font as an SVG font (`<font>` with one `<glyph>` per glyph and character; a ligature
+/// gets one more element whose `unicode` is its character sequence). `kerning` adds the pairs as
+/// `<hkern g1 g2 k>` (k is positive when the glyphs come closer).
+pub fn write_svg_font(f: &FontData, kerning: bool) -> String {
+    let info = effective_info(f).unwrap_or_else(|_| FontInfo::new(&f.info.family, &f.info.style));
+    let style = style_names(&info);
+    let advances: Vec<u16> = f.glyphs.iter().map(|g| g.advance).collect();
+    let default_advance = cff_widths(&advances).0;
+    let mut s = String::from(
+        "<?xml version=\"1.0\" standalone=\"no\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+         \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\">\n",
+    );
+    if !info.copyright.trim().is_empty() {
+        s += &format!("<metadata>{}</metadata>\n", xml_escape(info.copyright.trim()));
+    }
+    s += &format!("<defs>\n<font id=\"{}\" horiz-adv-x=\"{default_advance}\">\n", xml_escape(&style.postscript));
+    s += &format!(
+        "<font-face font-family=\"{}\" font-weight=\"{}\" font-style=\"{}\" units-per-em=\"{}\" ascent=\"{}\" descent=\"{}\" \
+         x-height=\"{}\" cap-height=\"{}\" underline-position=\"{}\" underline-thickness=\"{}\"",
+        xml_escape(&info.family),
+        info.weight,
+        if style.oblique { "oblique" } else if style.italic { "italic" } else { "normal" },
+        info.upm,
+        info.ascender,
+        info.descender,
+        info.x_height,
+        info.cap_height,
+        info.underline_position,
+        info.underline_thickness,
+    );
+    if info.italic_angle != 0.0 {
+        s += &format!(" slope=\"{}\"", info.italic_angle);
+    }
+    s += " />\n";
+
+    let blank = Glyph { name: ".notdef".into(), advance: info.upm / 2, ..Glyph::default() };
+    let notdef = f.glyphs.iter().find(|g| g.name == ".notdef").unwrap_or(&blank);
+    let d = path_data(&tidy_outline(&notdef.outline));
+    s += &format!("<missing-glyph horiz-adv-x=\"{}\"{} />\n", notdef.advance, if d.is_empty() { String::new() } else { format!(" d=\"{d}\"") });
+
+    let first_char: HashMap<&str, u32> = f.glyphs.iter().filter_map(|g| Some((g.name.as_str(), *g.unicodes.first()?))).collect();
+    let mut sequences: HashMap<&str, Vec<String>> = HashMap::new();
+    for (parts, lig) in &f.ligatures {
+        let cps: Option<Vec<u32>> = parts.iter().map(|p| first_char.get(p.as_str()).copied()).collect();
+        if let Some(u) = cps.filter(|c| c.len() >= 2).and_then(|c| svg_unicode(&c)) {
+            sequences.entry(lig.as_str()).or_default().push(u);
+        }
+    }
+    for g in f.glyphs.iter().filter(|g| g.name != ".notdef") {
+        let mut uni: Vec<Option<String>> = g.unicodes.iter().filter_map(|&cp| svg_unicode(&[cp])).map(Some).collect();
+        uni.extend(sequences.get(g.name.as_str()).into_iter().flatten().cloned().map(Some));
+        if uni.is_empty() {
+            uni.push(None);
+        }
+        let d = path_data(&tidy_outline(&g.outline));
+        for u in uni {
+            s += &format!("<glyph glyph-name=\"{}\"", xml_escape(&g.name));
+            if let Some(u) = u {
+                s += &format!(" unicode=\"{u}\"");
+            }
+            if i32::from(g.advance) != default_advance {
+                s += &format!(" horiz-adv-x=\"{}\"", g.advance);
+            }
+            if !d.is_empty() {
+                s += &format!(" d=\"{d}\"");
+            }
+            s += " />\n";
+        }
+    }
+    if kerning {
+        let names: HashSet<&str> = f.glyphs.iter().map(|g| g.name.as_str()).collect();
+        for (l, r, v) in f.kerning.iter().filter(|k| k.2 != 0 && names.contains(k.0.as_str()) && names.contains(k.1.as_str())) {
+            s += &format!("<hkern g1=\"{}\" g2=\"{}\" k=\"{}\" />\n", xml_escape(l), xml_escape(r), -i32::from(*v));
+        }
+    }
+    s += "</font>\n</defs>\n</svg>\n";
+    s
+}
+
+// ── PostScript Type 1 ───────────────────────────────────────────────────────────────────────
+
+const T1_C1: u16 = 52845;
+const T1_C2: u16 = 22719;
+/// Key of the eexec cipher and of the charstring cipher.
+const T1_EEXEC_KEY: u16 = 55665;
+const T1_CHARSTRING_KEY: u16 = 4330;
+/// Charstring instructions one glyph may run, against loops in damaged fonts.
+const T1_MAX_STEPS: usize = 200_000;
+/// Charstring instructions all the glyphs of a font may run together.
+const T1_TOTAL_STEPS: usize = 40_000_000;
+
+/// Decrypts Type 1 data (eexec or charstring cipher), dropping the first `skip` plain bytes.
+fn t1_decrypt(data: &[u8], key: u16, skip: usize) -> Vec<u8> {
+    let mut r = key;
+    let mut out = Vec::with_capacity(data.len().saturating_sub(skip));
+    for (i, &c) in data.iter().enumerate() {
+        if i >= skip {
+            out.push(c ^ (r >> 8) as u8);
+        }
+        r = u16::from(c).wrapping_add(r).wrapping_mul(T1_C1).wrapping_add(T1_C2);
+    }
+    out
+}
+
+/// Encrypts `prefix` (the filler bytes the cipher wants first) and `data`.
+fn t1_encrypt(data: &[u8], key: u16, prefix: &[u8]) -> Vec<u8> {
+    let mut r = key;
+    let mut out = Vec::with_capacity(prefix.len() + data.len());
+    for &p in prefix.iter().chain(data) {
+        let c = p ^ (r >> 8) as u8;
+        r = u16::from(c).wrapping_add(r).wrapping_mul(T1_C1).wrapping_add(T1_C2);
+        out.push(c);
+    }
+    out
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The clear-text part and the encrypted part (raw bytes, from hex when written as hex) of a
+/// Type 1 font file, PFA or PFB.
+fn t1_split(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let bad = || "El archivo Type 1 está dañado o incompleto.".to_string();
+    if bytes.first() == Some(&0x80) {
+        // PFB: segments of 0x80, a type (1 text, 2 binary, 3 end) and a little-endian length.
+        let (mut clear, mut secret, mut at) = (Vec::new(), Vec::new(), 0usize);
+        while bytes.get(at) == Some(&0x80) {
+            let kind = *bytes.get(at + 1).ok_or_else(bad)?;
+            if kind == 3 {
+                break;
+            }
+            let len = le32(bytes, at + 2).ok_or_else(bad)? as usize;
+            let end = (at + 6).checked_add(len).ok_or_else(bad)?;
+            let part = bytes.get(at + 6..end).ok_or_else(bad)?;
+            match kind {
+                1 if secret.is_empty() => clear.extend_from_slice(part),
+                2 => secret.extend_from_slice(part),
+                _ => {} // the trailer of zeros
+            }
+            at = end;
+        }
+        return Ok((clear, secret));
+    }
+    let word = find_bytes(bytes, b"currentfile eexec").map(|i| i + 17).or_else(|| find_bytes(bytes, b"eexec").map(|i| i + 5));
+    let Some(mut at) = word else {
+        return Ok((bytes.to_vec(), Vec::new())); // a font without an encrypted part
+    };
+    let clear = bytes[..at].to_vec();
+    while bytes.get(at).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')) {
+        at += 1;
+    }
+    let rest = &bytes[at..];
+    if rest.len() >= 4 && rest[..4].iter().all(u8::is_ascii_hexdigit) {
+        let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        let (mut secret, mut high) = (Vec::with_capacity(rest.len() / 2), None);
+        for &c in rest {
+            if let Some(d) = digit(c) {
+                match high.take() {
+                    Some(h) => secret.push(h << 4 | d),
+                    None => high = Some(d),
+                }
+            } else if !matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
+                break;
+            }
+        }
+        return Ok((clear, secret));
+    }
+    Ok((clear, rest.to_vec()))
+}
+
+/// A token of PostScript text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tok<'a> {
+    /// `/name`, without the slash.
+    Name(&'a [u8]),
+    /// A bare word: an operator, a name or a number.
+    Word(&'a [u8]),
+    /// The raw text of a `(…)` or `<…>` string.
+    Str(&'a [u8]),
+    Open(u8),
+    Close(u8),
+}
+
+struct Lex<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+
+fn is_ps_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\r' | b'\n' | 0x0C | 0)
+}
+
+fn is_ps_delimiter(c: u8) -> bool {
+    matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+}
+
+impl<'a> Lex<'a> {
+    fn new(d: &'a [u8]) -> Self {
+        Lex { d, at: 0 }
+    }
+
+    fn next(&mut self) -> Option<Tok<'a>> {
+        loop {
+            let c = *self.d.get(self.at)?;
+            if is_ps_space(c) {
+                self.at += 1;
+            } else if c == b'%' {
+                while self.d.get(self.at).is_some_and(|&c| c != b'\n' && c != b'\r') {
+                    self.at += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let c = self.d[self.at];
+        let regular = |c: &u8| !is_ps_space(*c) && !is_ps_delimiter(*c);
+        match c {
+            b'/' => {
+                let start = self.at + 1;
+                self.at = start;
+                while self.d.get(self.at).is_some_and(regular) {
+                    self.at += 1;
+                }
+                Some(Tok::Name(&self.d[start..self.at]))
+            }
+            b'(' => {
+                let (start, mut depth, mut i) = (self.at + 1, 1, self.at + 1);
+                while i < self.d.len() {
+                    match self.d[i] {
+                        b'\\' => i += 1,
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                let end = i.min(self.d.len());
+                self.at = (i + 1).min(self.d.len());
+                Some(Tok::Str(&self.d[start..end]))
+            }
+            b'<' if self.d.get(self.at + 1) == Some(&b'<') => {
+                self.at += 2;
+                Some(Tok::Word(b"<<"))
+            }
+            b'<' => {
+                let start = self.at + 1;
+                let end = self.d[start..].iter().position(|&c| c == b'>').map_or(self.d.len(), |p| start + p);
+                self.at = (end + 1).min(self.d.len());
+                Some(Tok::Str(&self.d[start..end]))
+            }
+            b'>' if self.d.get(self.at + 1) == Some(&b'>') => {
+                self.at += 2;
+                Some(Tok::Word(b">>"))
+            }
+            b'>' | b')' => {
+                self.at += 1;
+                self.next()
+            }
+            b'[' | b'{' => {
+                self.at += 1;
+                Some(Tok::Open(c))
+            }
+            b']' | b'}' => {
+                self.at += 1;
+                Some(Tok::Close(c))
+            }
+            _ => {
+                let start = self.at;
+                while self.d.get(self.at).is_some_and(regular) {
+                    self.at += 1;
+                }
+                Some(Tok::Word(&self.d[start..self.at]))
+            }
+        }
+    }
+
+    /// The `n` bytes of binary data after an `RD` word (one separator byte comes first).
+    fn binary(&mut self, n: usize) -> Option<&'a [u8]> {
+        let start = self.at.checked_add(1)?;
+        let data = self.d.get(start..start.checked_add(n)?)?;
+        self.at = start + n;
+        Some(data)
+    }
+
+    /// The next token as a number.
+    fn number(&mut self) -> Option<f64> {
+        match self.next()? {
+            Tok::Word(w) => ps_number(w),
+            _ => None,
+        }
+    }
+}
+
+fn ps_number(w: &[u8]) -> Option<f64> {
+    let s = std::str::from_utf8(w).ok()?;
+    if let Some((base, digits)) = s.split_once('#') {
+        let base: u32 = base.parse().ok().filter(|b| (2..=36).contains(b))?;
+        return i64::from_str_radix(digits, base).ok().map(|v| v as f64);
+    }
+    s.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// The bytes of a PostScript string literal with its escapes resolved, read as Latin 1.
+fn ps_string(raw: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let c = raw[i];
+        i += 1;
+        if c != b'\\' {
+            out.push(char::from(c));
+            continue;
+        }
+        let Some(&e) = raw.get(i) else { break };
+        i += 1;
+        match e {
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'b' => out.push('\u{8}'),
+            b'f' => out.push('\u{c}'),
+            b'\r' => {
+                if raw.get(i) == Some(&b'\n') {
+                    i += 1;
+                }
+            }
+            b'\n' => {}
+            b'0'..=b'7' => {
+                let mut v = u32::from(e - b'0');
+                for _ in 0..2 {
+                    match raw.get(i) {
+                        Some(&d @ b'0'..=b'7') => {
+                            v = v * 8 + u32::from(d - b'0');
+                            i += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                out.push(char::from_u32(v & 0xFF).unwrap_or('?'));
+            }
+            other => out.push(char::from(other)),
+        }
+    }
+    out
+}
+
+/// What the clear-text part of a Type 1 font says.
+struct T1Head {
+    family: String,
+    full: String,
+    weight: String,
+    version: String,
+    notice: String,
+    angle: f64,
+    underline_position: f64,
+    underline_thickness: f64,
+    matrix: [f64; 6],
+    /// Code → glyph name from a custom Encoding array; None for StandardEncoding.
+    encoding: Option<Vec<(u8, String)>>,
+    /// The blend weights of a Multiple Master font (one per master); empty otherwise.
+    weights: Vec<f64>,
+}
+
+fn t1_head(clear: &[u8]) -> T1Head {
+    let mut h = T1Head {
+        family: String::new(),
+        full: String::new(),
+        weight: String::new(),
+        version: String::new(),
+        notice: String::new(),
+        angle: 0.0,
+        underline_position: 0.0,
+        underline_thickness: 0.0,
+        matrix: [0.001, 0.0, 0.0, 0.001, 0.0, 0.0],
+        encoding: None,
+        weights: Vec::new(),
+    };
+    let mut lex = Lex::new(clear);
+    while let Some(tok) = lex.next() {
+        let Tok::Name(key) = tok else { continue };
+        let text = |lex: &mut Lex| match lex.next() {
+            Some(Tok::Str(s)) => ps_string(s).trim().to_string(),
+            _ => String::new(),
+        };
+        match key {
+            b"FamilyName" => h.family = text(&mut lex),
+            b"FullName" => h.full = text(&mut lex),
+            b"Weight" => h.weight = text(&mut lex),
+            b"version" => h.version = text(&mut lex),
+            b"Notice" => h.notice = text(&mut lex),
+            b"ItalicAngle" => h.angle = lex.number().unwrap_or(0.0),
+            b"UnderlinePosition" => h.underline_position = lex.number().unwrap_or(0.0),
+            b"UnderlineThickness" => h.underline_thickness = lex.number().unwrap_or(0.0),
+            b"WeightVector" => {
+                if matches!(lex.next(), Some(Tok::Open(_))) {
+                    h.weights = std::iter::from_fn(|| lex.number()).take(16).collect();
+                }
+            }
+            b"FontMatrix" => {
+                if matches!(lex.next(), Some(Tok::Open(_))) {
+                    let values: Vec<f64> = (0..6).filter_map(|_| lex.number()).collect();
+                    if let Ok(m) = <[f64; 6]>::try_from(values) {
+                        if m[0] != 0.0 || m[1] != 0.0 {
+                            h.matrix = m;
+                        }
+                    }
+                }
+            }
+            b"Encoding" => match lex.next() {
+                Some(Tok::Word(b"StandardEncoding")) => h.encoding = None,
+                _ => {
+                    let mut map = Vec::new();
+                    while let Some(t) = lex.next() {
+                        match t {
+                            Tok::Word(b"dup") => {
+                                let code = lex.number().filter(|c| (0.0..256.0).contains(c));
+                                if let (Some(code), Some(Tok::Name(n))) = (code, lex.next()) {
+                                    map.push((code as u8, String::from_utf8_lossy(n).into_owned()));
+                                }
+                            }
+                            Tok::Word(b"def" | b"readonly") if !map.is_empty() => break,
+                            _ => {}
+                        }
+                        if map.len() > 256 {
+                            break;
+                        }
+                    }
+                    h.encoding = Some(map);
+                }
+            },
+            _ => {}
+        }
+    }
+    h
+}
+
+/// The private dictionary of a Type 1 font: subroutines and glyph programs, decrypted.
+struct T1Private {
+    subrs: Vec<Vec<u8>>,
+    chars: Vec<(String, Vec<u8>)>,
+}
+
+fn t1_private(d: &[u8]) -> Result<T1Private, String> {
+    let bad = || "El archivo Type 1 está dañado o incompleto.".to_string();
+    let mut lex = Lex::new(d);
+    let (mut len_iv, mut raw_subrs, mut raw_chars) = (4i64, Vec::<(usize, &[u8])>::new(), Vec::<(String, &[u8])>::new());
+    while let Some(tok) = lex.next() {
+        match tok {
+            Tok::Name(b"lenIV") => len_iv = lex.number().map_or(4, |v| v as i64),
+            Tok::Name(b"Subrs") => {
+                lex.next(); // the count
+                lex.next(); // array
+                loop {
+                    let before = lex.at;
+                    match lex.next() {
+                        Some(Tok::Word(b"dup")) => {
+                            // `dup 3 15 RD …` is a subroutine; a `dup` before a name (`dup /CharStrings`) ends the list.
+                            let (Some(i), Some(n)) = (lex.number(), lex.number()) else {
+                                lex.at = before;
+                                break;
+                            };
+                            lex.next(); // RD
+                            if !(0.0..65536.0).contains(&i) || !(0.0..65536.0).contains(&n) {
+                                return Err(bad());
+                            }
+                            raw_subrs.push((i as usize, lex.binary(n as usize).ok_or_else(bad)?));
+                        }
+                        Some(Tok::Name(_)) | None => {
+                            lex.at = before;
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            Tok::Name(b"CharStrings") if raw_chars.is_empty() => {
+                while let Some(t) = lex.next() {
+                    match t {
+                        Tok::Name(name) => {
+                            let len = lex.number().filter(|n| (0.0..65536.0).contains(n)).ok_or_else(bad)?;
+                            lex.next(); // RD
+                            let data = lex.binary(len as usize).ok_or_else(bad)?;
+                            raw_chars.push((String::from_utf8_lossy(name).into_owned(), data));
+                            if raw_chars.len() > MAX_GLYPHS {
+                                return Err(bad());
+                            }
+                        }
+                        Tok::Word(b"end") => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let plain = |data: &[u8]| if len_iv < 0 { data.to_vec() } else { t1_decrypt(data, T1_CHARSTRING_KEY, len_iv as usize) };
+    let mut subrs = Vec::new();
+    for (i, data) in raw_subrs {
+        if subrs.len() <= i {
+            subrs.resize(i + 1, Vec::new());
+        }
+        subrs[i] = plain(data);
+    }
+    let chars = raw_chars.into_iter().map(|(n, data)| (n, plain(data))).collect();
+    Ok(T1Private { subrs, chars })
+}
+
+/// The StandardEncoding name of a character code (the CFF standard strings list them in order).
+fn standard_encoding_name(code: u8) -> Option<&'static str> {
+    const HIGH: [u8; 54] = [
+        161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 177, 178, 179, 180, 182, 183, 184, 185, 186, 187,
+        188, 189, 191, 193, 194, 195, 196, 197, 198, 199, 200, 202, 203, 205, 206, 207, 208, 225, 227, 232, 233, 234, 235, 241,
+        245, 248, 249, 250, 251,
+    ];
+    let sid = match code {
+        32..=126 => usize::from(code) - 31,
+        c => 96 + HIGH.iter().position(|&h| h == c)?,
+    };
+    CFF_STD_STRINGS.split_whitespace().nth(sid)
+}
+
+/// Runs one glyph's Type 1 charstring: moves, lines and curves become a path; flex, hint
+/// replacement and `seac` accents are understood.
+struct T1Run<'a> {
+    chars: &'a HashMap<&'a str, &'a [u8]>,
+    subrs: &'a [Vec<u8>],
+    /// Multiple Master blend weights (empty for ordinary fonts).
+    weights: &'a [f64],
+    /// The transient array Multiple Master charstrings compute with.
+    transient: [f64; 32],
+    stack: Vec<f64>,
+    /// Numbers handed over by `callothersubr` for `pop` to take back.
+    postscript: Vec<f64>,
+    x: f64,
+    y: f64,
+    sbx: f64,
+    width: f64,
+    path: BezPath,
+    open: bool,
+    /// The points of a flex in progress (the first is the reference point).
+    flex: Option<Vec<(f64, f64)>>,
+    flex_start: (f64, f64),
+    /// Added to every point (the place of an accent).
+    offset: (f64, f64),
+    steps: usize,
+    /// The program is damaged past this many steps.
+    limit: usize,
+    accent_depth: u8,
+}
+
+impl<'a> T1Run<'a> {
+    fn new(chars: &'a HashMap<&'a str, &'a [u8]>, subrs: &'a [Vec<u8>], weights: &'a [f64]) -> Self {
+        T1Run {
+            chars,
+            subrs,
+            weights,
+            transient: [0.0; 32],
+            stack: Vec::new(),
+            postscript: Vec::new(),
+            x: 0.0,
+            y: 0.0,
+            sbx: 0.0,
+            width: 0.0,
+            path: BezPath::new(),
+            open: false,
+            flex: None,
+            flex_start: (0.0, 0.0),
+            offset: (0.0, 0.0),
+            steps: 0,
+            limit: T1_MAX_STEPS,
+            accent_depth: 0,
+        }
+    }
+
+    fn at(&self, x: f64, y: f64) -> Point {
+        Point::new(x + self.offset.0, y + self.offset.1)
+    }
+
+    fn close(&mut self) {
+        if self.open {
+            self.path.close_path();
+            self.open = false;
+        }
+    }
+
+    /// Starts the sub-path a drawing command needs when none is open.
+    fn ensure_open(&mut self) {
+        if !self.open {
+            let p = self.at(self.x, self.y);
+            self.path.move_to(p);
+            self.open = true;
+        }
+    }
+
+    fn move_by(&mut self, dx: f64, dy: f64) {
+        self.x += dx;
+        self.y += dy;
+        if self.flex.is_some() {
+            return; // inside a flex the moves only place its points
+        }
+        self.close();
+        if matches!(self.path.elements().last(), Some(PathEl::MoveTo(_))) {
+            self.path.pop(); // a move right after a move replaces it
+        }
+        let p = self.at(self.x, self.y);
+        self.path.move_to(p);
+        self.open = true;
+    }
+
+    fn line_by(&mut self, dx: f64, dy: f64) {
+        self.ensure_open();
+        self.x += dx;
+        self.y += dy;
+        let p = self.at(self.x, self.y);
+        self.path.line_to(p);
+    }
+
+    fn curve_by(&mut self, d: [f64; 6]) {
+        self.ensure_open();
+        let a = self.at(self.x + d[0], self.y + d[1]);
+        let b = self.at(self.x + d[0] + d[2], self.y + d[1] + d[3]);
+        self.x += d[0] + d[2] + d[4];
+        self.y += d[1] + d[3] + d[5];
+        let c = self.at(self.x, self.y);
+        self.path.curve_to(a, b, c);
+    }
+
+    fn pop(&mut self) -> Option<f64> {
+        self.stack.pop()
+    }
+
+    /// The last `n` operands in order, removed from the stack.
+    fn args<const N: usize>(&mut self) -> Option<[f64; N]> {
+        let start = self.stack.len().checked_sub(N)?;
+        let a: [f64; N] = self.stack[start..].try_into().ok()?;
+        self.stack.clear();
+        Some(a)
+    }
+
+    /// Runs a charstring; Some(true) when `endchar` or `seac` ended the glyph, Some(false) on
+    /// `return`, None when the program is damaged.
+    fn run(&mut self, code: &[u8], depth: usize) -> Option<bool> {
+        if depth > 16 {
+            return None;
+        }
+        let mut i = 0;
+        while i < code.len() {
+            self.steps += 1;
+            if self.steps > self.limit || self.stack.len() > 96 {
+                return None;
+            }
+            let b = code[i];
+            i += 1;
+            match b {
+                32..=246 => self.stack.push(f64::from(b) - 139.0),
+                247..=250 => {
+                    let w = *code.get(i)?;
+                    i += 1;
+                    self.stack.push(f64::from((i32::from(b) - 247) * 256 + i32::from(w) + 108));
+                }
+                251..=254 => {
+                    let w = *code.get(i)?;
+                    i += 1;
+                    self.stack.push(f64::from(-(i32::from(b) - 251) * 256 - i32::from(w) - 108));
+                }
+                255 => {
+                    let v = i32::from_be_bytes(code.get(i..i + 4)?.try_into().ok()?);
+                    i += 4;
+                    self.stack.push(f64::from(v));
+                }
+                1 | 3 => self.stack.clear(), // hstem, vstem
+                4 => {
+                    let [dy] = self.args()?;
+                    self.move_by(0.0, dy);
+                }
+                5 => {
+                    let [dx, dy] = self.args()?;
+                    self.line_by(dx, dy);
+                }
+                6 => {
+                    let [dx] = self.args()?;
+                    self.line_by(dx, 0.0);
+                }
+                7 => {
+                    let [dy] = self.args()?;
+                    self.line_by(0.0, dy);
+                }
+                8 => {
+                    let d = self.args::<6>()?;
+                    self.curve_by(d);
+                }
+                9 => self.close(),
+                10 => {
+                    let n = self.pop()?;
+                    let sub = self.subrs.get(usize::try_from(n as i64).ok()?)?;
+                    if self.run(sub, depth + 1)? {
+                        return Some(true);
+                    }
+                }
+                11 => return Some(false),
+                12 => {
+                    let e = *code.get(i)?;
+                    i += 1;
+                    if self.escape(e)? {
+                        return Some(true);
+                    }
+                }
+                13 => {
+                    let [sbx, wx] = self.args()?;
+                    (self.sbx, self.width) = (sbx, wx);
+                    (self.x, self.y) = (sbx, 0.0);
+                }
+                14 => {
+                    self.close();
+                    return Some(true);
+                }
+                21 => {
+                    let [dx, dy] = self.args()?;
+                    self.move_by(dx, dy);
+                }
+                22 => {
+                    let [dx] = self.args()?;
+                    self.move_by(dx, 0.0);
+                }
+                30 => {
+                    let [dy1, dx2, dy2, dx3] = self.args()?;
+                    self.curve_by([0.0, dy1, dx2, dy2, dx3, 0.0]);
+                }
+                31 => {
+                    let [dx1, dx2, dy2, dy3] = self.args()?;
+                    self.curve_by([dx1, 0.0, dx2, dy2, 0.0, dy3]);
+                }
+                _ => self.stack.clear(), // reserved codes
+            }
+        }
+        Some(false)
+    }
+
+    /// The two-byte commands (12 n); Some(true) ends the glyph.
+    fn escape(&mut self, e: u8) -> Option<bool> {
+        match e {
+            0..=2 => self.stack.clear(), // dotsection, vstem3, hstem3
+            6 => {
+                let [asb, adx, ady, base, accent] = self.args()?;
+                self.accented(asb, adx, ady, base as u8, accent as u8)?;
+                return Some(true);
+            }
+            7 => {
+                let [sbx, sby, wx, _] = self.args()?;
+                (self.sbx, self.width) = (sbx, wx);
+                (self.x, self.y) = (sbx, sby);
+            }
+            12 => {
+                let b = self.pop()?;
+                let a = self.pop()?;
+                self.stack.push(if b == 0.0 { 0.0 } else { a / b });
+            }
+            16 => {
+                let number = self.pop()? as i64;
+                let count = usize::try_from(self.pop()? as i64).ok()?;
+                let start = self.stack.len().checked_sub(count)?;
+                let args: Vec<f64> = self.stack.drain(start..).collect();
+                match number {
+                    1 => {
+                        self.flex = Some(Vec::new());
+                        self.flex_start = (self.x, self.y);
+                    }
+                    2 => {
+                        let p = (self.x, self.y);
+                        self.flex.as_mut()?.push(p);
+                    }
+                    0 => {
+                        let points = self.flex.take()?;
+                        if points.len() != 7 {
+                            return None;
+                        }
+                        if !self.open {
+                            let p = self.at(self.flex_start.0, self.flex_start.1);
+                            self.path.move_to(p);
+                            self.open = true;
+                        }
+                        let q = |k: usize| self.at(points[k].0, points[k].1);
+                        let (a, b, c, d, e2, f) = (q(1), q(2), q(3), q(4), q(5), q(6));
+                        self.path.curve_to(a, b, c);
+                        self.path.curve_to(d, e2, f);
+                        (self.x, self.y) = points[6];
+                        // The result for the two `pop`s that set the current point.
+                        let (x, y) = (args.get(1).copied().unwrap_or(self.x), args.get(2).copied().unwrap_or(self.y));
+                        self.postscript = vec![y, x];
+                    }
+                    3 => self.postscript = vec![args.first().copied().unwrap_or(3.0)], // hint replacement
+                    14..=18 => {
+                        // Multiple Master blend: k values, each its base plus the weighted deltas.
+                        let k = match number {
+                            14 => 1,
+                            15 => 2,
+                            16 => 3,
+                            17 => 4,
+                            _ => 6,
+                        };
+                        let masters = self.weights.len().max(1);
+                        if args.len() != k * masters {
+                            return None;
+                        }
+                        let blended: Vec<f64> = (0..k)
+                            .map(|i| (1..masters).fold(args[i], |v, m| v + args[k + i * (masters - 1) + m - 1] * self.weights[m]))
+                            .collect();
+                        self.postscript = blended.into_iter().rev().collect(); // the first `pop` gives the first
+                    }
+                    19 => {
+                        let at = usize::try_from(*args.first()? as i64).ok()?;
+                        let slots = self.transient.get_mut(at..at + self.weights.len())?;
+                        slots.copy_from_slice(self.weights);
+                    }
+                    20..=23 => {
+                        let (a, b) = (*args.first()?, *args.get(1)?);
+                        let r = match number {
+                            20 => a + b,
+                            21 => a - b,
+                            22 => a * b,
+                            _ if b != 0.0 => a / b,
+                            _ => 0.0,
+                        };
+                        self.postscript = vec![r];
+                    }
+                    24 => {
+                        let at = usize::try_from(*args.get(1)? as i64).ok()?;
+                        *self.transient.get_mut(at)? = *args.first()?;
+                    }
+                    25 => {
+                        let at = usize::try_from(*args.first()? as i64).ok()?;
+                        self.postscript = vec![*self.transient.get(at)?];
+                    }
+                    27 => {
+                        // <res1> <res2> <val1> <val2>: res1 when val1 <= val2, else res2.
+                        let (r1, r2, v1, v2) = (*args.first()?, *args.get(1)?, *args.get(2)?, *args.get(3)?);
+                        self.postscript = vec![if v1 <= v2 { r1 } else { r2 }];
+                    }
+                    28 => self.postscript = vec![0.5], // a "random" number
+                    _ => self.postscript.extend(args.iter().rev()),
+                }
+            }
+            17 => {
+                let v = self.postscript.pop()?;
+                self.stack.push(v);
+            }
+            33 => {
+                let [x, y] = self.args()?;
+                (self.x, self.y) = (x, y);
+            }
+            _ => self.stack.clear(),
+        }
+        Some(false)
+    }
+
+    /// `seac`: an accented letter made of two other glyphs of the font, found by their
+    /// StandardEncoding codes. The accent goes at (sbx + adx − asb, ady).
+    fn accented(&mut self, asb: f64, adx: f64, ady: f64, base: u8, accent: u8) -> Option<()> {
+        if self.accent_depth >= 2 {
+            return None;
+        }
+        self.close();
+        let (offset, sbx) = (self.offset, self.sbx);
+        for (code, extra) in [(base, (0.0, 0.0)), (accent, (sbx + adx - asb, ady))] {
+            let program = *self.chars.get(standard_encoding_name(code)?)?;
+            let mut part = T1Run::new(self.chars, self.subrs, self.weights);
+            part.offset = (offset.0 + extra.0, offset.1 + extra.1);
+            part.steps = self.steps;
+            part.limit = self.limit;
+            part.accent_depth = self.accent_depth + 1;
+            part.run(program, 0)?;
+            self.steps = part.steps;
+            self.path.extend(part.path.elements().iter().copied());
+        }
+        Some(())
+    }
+}
+
+/// Reads a PFA or PFB file: names and metrics from the header, glyphs from the charstrings,
+/// code points from glyph names (and a custom Encoding for names the Adobe list lacks).
+fn read_type1(bytes: &[u8]) -> Result<FontData, String> {
+    let bad = || "El archivo Type 1 está dañado o incompleto.".to_string();
+    if bytes.len() > MAX_FONT_BYTES {
+        return Err("El archivo es demasiado grande.".into());
+    }
+    let (clear, secret) = t1_split(bytes)?;
+    let private_text = if secret.is_empty() { clear.clone() } else { t1_decrypt(&secret, T1_EEXEC_KEY, 4) };
+    let head = t1_head(&clear);
+    let private = t1_private(&private_text)?;
+    if private.chars.is_empty() {
+        return Err(bad());
+    }
+    let programs: HashMap<&str, &[u8]> = private.chars.iter().map(|(n, c)| (n.as_str(), c.as_slice())).collect();
+
+    let m = head.matrix;
+    let upm = (1.0 / m[0].abs().max(m[3].abs()).max(1e-9)).round().clamp(16.0, 16384.0);
+    let k = upm; // from the font's own units to ours
+    let plain = (m[0] * k - 1.0).abs() < 1e-9 && m[1].abs() < 1e-9 && m[2].abs() < 1e-9 && (m[3] * k - 1.0).abs() < 1e-9 && m[4] == 0.0 && m[5] == 0.0;
+    let place = |p: Point| Point::new(k * (m[0] * p.x + m[2] * p.y + m[4]), k * (m[1] * p.x + m[3] * p.y + m[5]));
+
+    let codes: HashMap<&str, u8> = head.encoding.iter().flatten().map(|(c, n)| (n.as_str(), *c)).collect();
+    let (mut glyphs, mut used, mut mapped) = (Vec::with_capacity(private.chars.len() + 1), HashSet::new(), HashSet::new());
+    let mut notdef = None;
+    let mut budget = T1_TOTAL_STEPS;
+    for (name, program) in &private.chars {
+        let mut run = T1Run::new(&programs, &private.subrs, &head.weights);
+        run.limit = budget.min(T1_MAX_STEPS);
+        let finished = run.run(program, 0).is_some();
+        budget = budget.saturating_sub(run.steps);
+        let outline = if finished {
+            let drawn = tidy_outline(&run.path);
+            if plain { drawn } else { transform_path(&drawn, &place) }
+        } else {
+            BezPath::new() // a damaged program leaves the glyph empty
+        };
+        let advance = to_advance(run.width * m[0] * k);
+        if name == ".notdef" {
+            notdef.get_or_insert(Glyph { name: name.clone(), unicodes: Vec::new(), advance, outline });
+            continue;
+        }
+        let unicode = unicode_for_name(name).or_else(|| codes.get(name.as_str()).map(|&c| 0xF000 + u32::from(c)));
+        let unicodes = unicode.filter(|&u| mapped.insert(u)).into_iter().collect();
+        glyphs.push(Glyph { name: unique_name(name, &mut used, usize::MAX), unicodes, advance, outline });
+    }
+    glyphs.insert(0, notdef.unwrap_or_else(|| Glyph { name: ".notdef".into(), advance: (upm as u16) / 2, ..Glyph::default() }));
+
+    let family = if head.family.is_empty() { head.full.clone() } else { head.family.clone() };
+    let italic = head.angle != 0.0;
+    let style = match head.full.strip_prefix(family.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rest) => rest.to_string(),
+        None => match (head.weight.as_str(), italic) {
+            ("" | "Regular" | "Roman" | "Medium" | "Book", false) => "Regular".to_string(),
+            ("" | "Regular" | "Roman" | "Medium" | "Book", true) => "Italic".to_string(),
+            (w, true) => format!("{w} Italic"),
+            (w, false) => w.to_string(),
+        },
+    };
+    let underline = head.underline_thickness.round().clamp(0.0, 32767.0) as i16;
+    let mut info = FontInfo {
+        family: family.chars().take(200).collect(),
+        weight: weight_from_style(&format!("{} {}", style, head.weight)),
+        style,
+        version: head.version.trim().to_string(),
+        copyright: head.notice.clone(),
+        upm: upm as u16,
+        italic_angle: head.angle.clamp(-89.0, 89.0) as f32,
+        underline_thickness: underline,
+        // Type 1 gives the middle of the underline; the tables want its top.
+        underline_position: (head.underline_position + f64::from(underline) / 2.0).round().clamp(-32768.0, 32767.0) as i16,
+        ..Default::default()
+    };
+    fill_metrics(&mut info, &glyphs);
+    Ok(FontData { info, glyphs, kerning: Vec::new(), ligatures: Vec::new() })
+}
+
+/// The path with `f` applied to every point.
+fn transform_path(path: &BezPath, f: &impl Fn(Point) -> Point) -> BezPath {
+    let mut out = BezPath::new();
+    for el in path.elements() {
+        out.push(match *el {
+            PathEl::MoveTo(p) => PathEl::MoveTo(f(p)),
+            PathEl::LineTo(p) => PathEl::LineTo(f(p)),
+            PathEl::QuadTo(a, p) => PathEl::QuadTo(f(a), f(p)),
+            PathEl::CurveTo(a, b, p) => PathEl::CurveTo(f(a), f(b), f(p)),
+            PathEl::ClosePath => PathEl::ClosePath,
+        });
+    }
+    out
+}
+
+// ── Glyph names and code points ─────────────────────────────────────────────────────────────
+
+/// Adobe Glyph List names beyond the tables above: Greek, mathematical signs, ligatures, and
+/// the names the Latin tables leave out (they show "-").
+const AGL_EXTRA: &[(&str, u32)] = &[
+    ("nbspace", 0xA0), ("nonbreakingspace", 0xA0), ("sfthyphen", 0xAD), ("softhyphen", 0xAD), ("mu", 0xB5), ("middot", 0xB7),
+    ("ff", 0xFB00), ("ffi", 0xFB03), ("ffl", 0xFB04), ("dotlessj", 0x237), ("Delta", 0x2206), ("Omega", 0x2126),
+    ("mugreek", 0x3BC), ("Alpha", 0x391), ("Beta", 0x392), ("Gamma", 0x393), ("Epsilon", 0x395), ("Zeta", 0x396),
+    ("Eta", 0x397), ("Theta", 0x398), ("Iota", 0x399), ("Kappa", 0x39A), ("Lambda", 0x39B), ("Mu", 0x39C), ("Nu", 0x39D),
+    ("Xi", 0x39E), ("Omicron", 0x39F), ("Pi", 0x3A0), ("Rho", 0x3A1), ("Sigma", 0x3A3), ("Tau", 0x3A4), ("Upsilon", 0x3A5),
+    ("Phi", 0x3A6), ("Chi", 0x3A7), ("Psi", 0x3A8), ("alpha", 0x3B1), ("beta", 0x3B2), ("gamma", 0x3B3), ("delta", 0x3B4),
+    ("epsilon", 0x3B5), ("zeta", 0x3B6), ("eta", 0x3B7), ("theta", 0x3B8), ("iota", 0x3B9), ("kappa", 0x3BA),
+    ("lambda", 0x3BB), ("nu", 0x3BD), ("xi", 0x3BE), ("omicron", 0x3BF), ("rho", 0x3C1), ("sigma1", 0x3C2), ("sigma", 0x3C3),
+    ("tau", 0x3C4), ("upsilon", 0x3C5), ("phi", 0x3C6), ("chi", 0x3C7), ("psi", 0x3C8), ("omega", 0x3C9), ("theta1", 0x3D1),
+    ("Upsilon1", 0x3D2), ("phi1", 0x3D5), ("omega1", 0x3D6), ("universal", 0x2200), ("existential", 0x2203),
+    ("suchthat", 0x220B), ("asteriskmath", 0x2217), ("congruent", 0x2245), ("therefore", 0x2234), ("perpendicular", 0x22A5),
+    ("similar", 0x223C), ("proportional", 0x221D), ("equivalence", 0x2261), ("aleph", 0x2135), ("emptyset", 0x2205),
+    ("intersection", 0x2229), ("union", 0x222A), ("propersuperset", 0x2283), ("reflexsuperset", 0x2287),
+    ("notsubset", 0x2284), ("propersubset", 0x2282), ("reflexsubset", 0x2286), ("element", 0x2208), ("notelement", 0x2209),
+    ("angle", 0x2220), ("gradient", 0x2207), ("dotmath", 0x22C5), ("logicaland", 0x2227), ("logicalor", 0x2228),
+    ("arrowdblboth", 0x21D4), ("arrowdblleft", 0x21D0), ("arrowdblup", 0x21D1), ("arrowdblright", 0x21D2),
+    ("arrowdbldown", 0x21D3), ("angleleft", 0x2329), ("angleright", 0x232A), ("integraltp", 0x2320), ("integralbt", 0x2321),
+    ("club", 0x2663), ("diamond", 0x2666), ("heart", 0x2665), ("spade", 0x2660), ("carriagereturn", 0x21B5),
+    ("Ifraktur", 0x2111), ("Rfraktur", 0x211C), ("weierstrass", 0x2118), ("circlemultiply", 0x2297), ("circleplus", 0x2295),
+    ("bulletoperator", 0x2219), ("openbullet", 0x25E6),
+];
+
+/// Glyph name → code point for the names the Adobe Glyph List defines (those of the tables above).
+fn agl_map() -> &'static HashMap<&'static str, u32> {
+    static MAP: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut m = HashMap::new();
+        let tables: [(&'static str, u32); 3] = [(ASCII_NAMES, 0x20), (LATIN1_NAMES, 0xA0), (LATIN_EXT_A_NAMES, 0x100)];
+        for (names, first) in tables {
+            for (name, cp) in names.split_whitespace().zip(first..) {
+                if name != "-" {
+                    m.entry(name).or_insert(cp);
+                }
+            }
+        }
+        for &(cp, name) in EXTRA_NAMES {
+            m.entry(name).or_insert(cp);
+        }
+        for &(name, cp) in AGL_EXTRA {
+            m.entry(name).or_insert(cp);
+        }
+        m
+    })
+}
+
+/// The code point a glyph name stands for: Adobe Glyph List names, `uniXXXX` and `uXXXX`–`uXXXXXX`.
+/// Names with a suffix after a period ("a.sc") or joined with "_" (ligatures) stand for none.
+fn unicode_for_name(name: &str) -> Option<u32> {
+    if let Some(&cp) = agl_map().get(name) {
+        return Some(cp);
+    }
+    let hex = |s: &str, len: std::ops::RangeInclusive<usize>| {
+        let ok = len.contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit());
+        ok.then(|| u32::from_str_radix(s, 16).ok()).flatten().filter(|&v| v <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&v))
+    };
+    name.strip_prefix("uni").and_then(|h| hex(h, 4..=4)).or_else(|| name.strip_prefix('u').and_then(|h| hex(h, 4..=6)))
+}
+
+// ── Type 1 writing ──────────────────────────────────────────────────────────────────────────
+
+fn t1_number(out: &mut Vec<u8>, v: i32) {
+    match v {
+        -107..=107 => out.push((v + 139) as u8),
+        108..=1131 => out.extend([((v - 108) / 256 + 247) as u8, ((v - 108) % 256) as u8]),
+        -1131..=-108 => out.extend([((-v - 108) / 256 + 251) as u8, ((-v - 108) % 256) as u8]),
+        _ => {
+            out.push(255);
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+}
+
+fn t1_command(out: &mut Vec<u8>, args: &[i32], op: u8) {
+    args.iter().for_each(|&a| t1_number(out, a));
+    out.push(op);
+}
+
+/// A glyph's Type 1 charstring (`hsbw`, then moves, lines and curves, `closepath` per contour,
+/// `endchar`) and its bounding box.
+fn t1_charstring(contours: &[Contour], advance: u16) -> (Vec<u8>, Option<BBox>) {
+    let shapes: Vec<(IPoint, Vec<CffSeg>)> = contours.iter().filter_map(|c| cff_contour(c)).collect();
+    let mut bbox = None::<BBox>;
+    for (start, segs) in &shapes {
+        let b = int_path(*start, segs).bounding_box();
+        let b = BBox { x0: b.x0.floor() as i32, y0: b.y0.floor() as i32, x1: b.x1.ceil() as i32, y1: b.y1.ceil() as i32 };
+        bbox = Some(bbox.map_or(b, |a| a.union(b)));
+    }
+    let sbx = bbox.map_or(0, |b| b.x0);
+    let mut out = Vec::new();
+    t1_command(&mut out, &[sbx, i32::from(advance)], 13); // hsbw
+    let mut cur = (sbx, 0);
+    for (start, segs) in shapes {
+        let (dx, dy) = (start.0 - cur.0, start.1 - cur.1);
+        match (dx, dy) {
+            (_, 0) => t1_command(&mut out, &[dx], 22), // hmoveto
+            (0, _) => t1_command(&mut out, &[dy], 4),  // vmoveto
+            _ => t1_command(&mut out, &[dx, dy], 21),  // rmoveto
+        }
+        cur = start;
+        for seg in segs {
+            match seg {
+                CffSeg::Line(e) => {
+                    let (dx, dy) = (e.0 - cur.0, e.1 - cur.1);
+                    match (dx, dy) {
+                        (_, 0) => t1_command(&mut out, &[dx], 6), // hlineto
+                        (0, _) => t1_command(&mut out, &[dy], 7), // vlineto
+                        _ => t1_command(&mut out, &[dx, dy], 5),  // rlineto
+                    }
+                    cur = e;
+                }
+                CffSeg::Curve(a, b, e) => {
+                    let d = [a.0 - cur.0, a.1 - cur.1, b.0 - a.0, b.1 - a.1, e.0 - b.0, e.1 - b.1];
+                    t1_command(&mut out, &d, 8); // rrcurveto
+                    cur = e;
+                }
+            }
+        }
+        t1_command(&mut out, &[], 9); // closepath
+    }
+    t1_command(&mut out, &[], 14); // endchar
+    (out, bbox)
+}
+
+/// A PostScript string literal, ASCII only.
+fn ps_literal(s: &str) -> String {
+    let mut out = String::from("(");
+    for c in cff_ascii(s).chars().filter(|c| !c.is_ascii_control()) {
+        if matches!(c, '(' | ')' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out + ")"
+}
+
+/// Writes a PostScript Type 1 font as PFA text: a clear header, then the eexec-encrypted private
+/// dictionary (hex) with Type 1 charstrings (`lenIV` 4), the standard flex and hint-replacement
+/// subroutines, and the 512 zeros with `cleartomark`. Glyph names stay; only code points that
+/// are in the Adobe Glyph List, or that Latin 1 can encode, survive reading it back.
+pub fn write_type1(f: &FontData) -> Result<Vec<u8>, String> {
+    let p = prepare(f)?;
+    let info = &p.info;
+    let mut programs = Vec::with_capacity(p.names.len());
+    let mut boxes = Vec::with_capacity(p.names.len());
+    for (contours, &advance) in p.outlines.iter().zip(&p.advances) {
+        let (program, bbox) = t1_charstring(contours, advance);
+        programs.push(program);
+        boxes.push(bbox);
+    }
+    let font_box = union_all(&boxes);
+
+    let mut head = String::new();
+    head += &format!("%!PS-AdobeFont-1.0: {} {}\n", p.style.postscript, info.version);
+    head += &format!("%%Title: {}\n%Version: {}\n", p.style.postscript, info.version);
+    if !info.copyright.trim().is_empty() {
+        head += &format!("% {}\n", cff_ascii(info.copyright.trim()).replace(['\n', '\r'], " "));
+    }
+    head += "11 dict begin\n/FontInfo 10 dict dup begin\n";
+    head += &format!("/version {} readonly def\n", ps_literal(&info.version));
+    if !info.copyright.trim().is_empty() {
+        head += &format!("/Notice {} readonly def\n", ps_literal(info.copyright.trim()));
+    }
+    head += &format!("/FullName {} readonly def\n/FamilyName {} readonly def\n", ps_literal(&p.style.full), ps_literal(&info.family));
+    head += &format!("/Weight {} readonly def\n", ps_literal(weight_name(info.weight)));
+    head += &format!("/ItalicAngle {} def\n/isFixedPitch false def\n", info.italic_angle);
+    // The tables give the top of the underline; Type 1 wants its middle.
+    let middle = i32::from(info.underline_position) - i32::from(info.underline_thickness) / 2;
+    head += &format!("/UnderlinePosition {middle} def\n/UnderlineThickness {} def\nend readonly def\n", info.underline_thickness);
+    head += &format!("/FontName /{} def\n/PaintType 0 def\n/FontType 1 def\n", p.style.postscript);
+    head += &format!("/FontMatrix [{0} 0 0 {0} 0 0] readonly def\n", 1.0 / f64::from(info.upm));
+    head += "/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\n";
+    for &(cp, gid) in p.cmap.iter().filter(|&&(cp, _)| matches!(cp, 0x20..=0x7E | 0xA0..=0xFF)) {
+        head += &format!("dup {cp} /{} put\n", p.names[usize::from(gid)]);
+    }
+    head += "readonly def\n";
+    head += &format!("/FontBBox {{{} {} {} {}}} readonly def\ncurrentdict end\ncurrentfile eexec\n", font_box.x0, font_box.y0, font_box.x1, font_box.y1);
+
+    let glyph_programs: Vec<(&str, &[u8])> = p.names.iter().map(String::as_str).zip(programs.iter().map(Vec::as_slice)).collect();
+    Ok(t1_pfa(&head, &t1_private_dict(&glyph_programs)))
+}
+
+/// The private dictionary of a Type 1 font before encryption: `lenIV` 4, the standard flex and
+/// hint-replacement subroutines (0–3), then the glyph programs.
+fn t1_private_dict(programs: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut private: Vec<u8> = Vec::new();
+    private.extend_from_slice(b"dup /Private 16 dict dup begin\n");
+    private.extend_from_slice(b"/RD {string currentfile exch readstring pop} executeonly def\n");
+    private.extend_from_slice(b"/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n");
+    private.extend_from_slice(b"/MinFeature {16 16} def\n/password 5839 def\n/lenIV 4 def\n");
+    // End flex, start flex, add flex point, and the hint replacement no-op.
+    let subrs: [&[u8]; 4] = [&[142, 139, 12, 16, 12, 17, 12, 17, 12, 33, 11], &[139, 140, 12, 16, 11], &[139, 141, 12, 16, 11], &[11]];
+    private.extend_from_slice(format!("/Subrs {} array\n", subrs.len()).as_bytes());
+    for (i, code) in subrs.iter().enumerate() {
+        let sealed = t1_encrypt(code, T1_CHARSTRING_KEY, &[0; 4]);
+        private.extend_from_slice(format!("dup {i} {} RD ", sealed.len()).as_bytes());
+        private.extend_from_slice(&sealed);
+        private.extend_from_slice(b" NP\n");
+    }
+    private.extend_from_slice(format!("ND\n2 index /CharStrings {} dict dup begin\n", programs.len()).as_bytes());
+    for (name, code) in programs {
+        let sealed = t1_encrypt(code, T1_CHARSTRING_KEY, &[0; 4]);
+        private.extend_from_slice(format!("/{name} {} RD ", sealed.len()).as_bytes());
+        private.extend_from_slice(&sealed);
+        private.extend_from_slice(b" ND\n");
+    }
+    private.extend_from_slice(b"end\nend\nreadonly put\nnoaccess put\ndup /FontName get exch definefont pop\nmark currentfile closefile\n");
+    private
+}
+
+/// A PFA file: the clear text `head` (ending with `currentfile eexec`), the private dictionary
+/// encrypted and written as hex lines, and the trailer of 512 zeros and `cleartomark`.
+fn t1_pfa(head: &str, private: &[u8]) -> Vec<u8> {
+    let sealed = t1_encrypt(private, T1_EEXEC_KEY, &[0; 4]);
+    let mut out = head.as_bytes().to_vec();
+    for line in sealed.chunks(32) {
+        for b in line {
+            out.extend_from_slice(format!("{b:02x}").as_bytes());
+        }
+        out.push(b'\n');
+    }
+    for _ in 0..8 {
+        out.extend_from_slice(&[b'0'; 64]);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(b"cleartomark\n");
+    out
+}
+
+// ── UFO ─────────────────────────────────────────────────────────────────────────────────────
+
+/// Most bytes one file inside a UFO may have.
+const UFO_MAX_FILE: usize = 64 << 20;
+/// Most path elements the components of a font's glyphs may add together, against loops and bombs.
+const UFO_MAX_COMPONENT_ELEMENTS: usize = 20_000_000;
+
+/// A property-list value (the XML plists UFO uses).
+#[derive(Clone, Debug, PartialEq)]
+enum Plist {
+    Dict(Vec<(String, Plist)>),
+    Array(Vec<Plist>),
+    Str(String),
+    Int(i64),
+    Real(f64),
+    Bool(bool),
+}
+
+impl Plist {
+    fn get(&self, key: &str) -> Option<&Plist> {
+        match self {
+            Plist::Dict(items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn number(&self) -> Option<f64> {
+        match self {
+            Plist::Int(i) => Some(*i as f64),
+            Plist::Real(r) if r.is_finite() => Some(*r),
+            _ => None,
+        }
+    }
+    fn text(&self) -> Option<&str> {
+        match self {
+            Plist::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+fn plist_parse(bytes: &[u8]) -> Option<Plist> {
+    let text = xml_text(bytes);
+    let doc = roxmltree::Document::parse_with_options(&text, xml_options()).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "plist" {
+        return None;
+    }
+    plist_value(root.children().find(|n| n.is_element())?, 0)
+}
+
+fn plist_value(n: roxmltree::Node, depth: usize) -> Option<Plist> {
+    if depth > 24 {
+        return None;
+    }
+    let text: String = n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+    Some(match n.tag_name().name() {
+        "dict" => {
+            let mut items = Vec::new();
+            let mut kids = n.children().filter(|c| c.is_element());
+            while let Some(k) = kids.next() {
+                if k.tag_name().name() != "key" {
+                    continue;
+                }
+                let key: String = k.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+                items.push((key, plist_value(kids.next()?, depth + 1)?));
+            }
+            Plist::Dict(items)
+        }
+        "array" => Plist::Array(n.children().filter(|c| c.is_element()).filter_map(|c| plist_value(c, depth + 1)).collect()),
+        "string" | "date" | "data" => Plist::Str(text),
+        "integer" => Plist::Int(text.trim().parse().ok()?),
+        "real" => Plist::Real(text.trim().parse().ok()?),
+        "true" => Plist::Bool(true),
+        "false" => Plist::Bool(false),
+        _ => return None,
+    })
+}
+
+fn plist_write(v: &Plist, depth: usize, s: &mut String) {
+    let pad = "\t".repeat(depth);
+    match v {
+        Plist::Dict(items) if items.is_empty() => *s += &format!("{pad}<dict/>\n"),
+        Plist::Dict(items) => {
+            *s += &format!("{pad}<dict>\n");
+            for (k, v) in items {
+                *s += &format!("{pad}\t<key>{}</key>\n", xml_escape(k));
+                plist_write(v, depth + 1, s);
+            }
+            *s += &format!("{pad}</dict>\n");
+        }
+        Plist::Array(items) if items.is_empty() => *s += &format!("{pad}<array/>\n"),
+        Plist::Array(items) => {
+            *s += &format!("{pad}<array>\n");
+            items.iter().for_each(|v| plist_write(v, depth + 1, s));
+            *s += &format!("{pad}</array>\n");
+        }
+        Plist::Str(t) => *s += &format!("{pad}<string>{}</string>\n", xml_escape(t)),
+        Plist::Int(i) => *s += &format!("{pad}<integer>{i}</integer>\n"),
+        Plist::Real(r) => *s += &format!("{pad}<real>{}</real>\n", fmt_num(*r)),
+        Plist::Bool(b) => *s += &format!("{pad}<{b}/>\n"),
+    }
+}
+
+fn plist_bytes(v: &Plist) -> Vec<u8> {
+    let mut s = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n",
+    );
+    plist_write(v, 0, &mut s);
+    s += "</plist>\n";
+    s.into_bytes()
+}
+
+/// How a point of a GLIF contour joins the segment that ends at it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PointKind {
+    Move,
+    Line,
+    Curve,
+    QCurve,
+}
+
+struct GlifPoint {
+    p: Point,
+    /// None for an off-curve point.
+    kind: Option<PointKind>,
+}
+
+struct Glif {
+    advance: f64,
+    unicodes: Vec<u32>,
+    contours: Vec<Vec<GlifPoint>>,
+    /// (base glyph name, [xScale, xyScale, yxScale, yScale, xOffset, yOffset]).
+    components: Vec<(String, [f64; 6])>,
+}
+
+fn parse_glif(bytes: &[u8]) -> Option<Glif> {
+    let text = xml_text(bytes);
+    let doc = roxmltree::Document::parse_with_options(&text, xml_options()).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "glyph" {
+        return None;
+    }
+    let num = |n: roxmltree::Node, key: &str, default: f64| n.attribute(key).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(default);
+    let mut g = Glif { advance: 0.0, unicodes: Vec::new(), contours: Vec::new(), components: Vec::new() };
+    for child in root.children().filter(|c| c.is_element()) {
+        match child.tag_name().name() {
+            "advance" => g.advance = num(child, "width", 0.0),
+            "unicode" => {
+                let cp = child.attribute("hex").and_then(|h| u32::from_str_radix(h.trim(), 16).ok());
+                g.unicodes.extend(cp.filter(|&c| c <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&c)));
+            }
+            "outline" => {
+                for item in child.children().filter(|c| c.is_element()) {
+                    match item.tag_name().name() {
+                        "contour" => {
+                            let mut points = Vec::new();
+                            for p in item.children().filter(|c| is_element(*c, "point")) {
+                                let kind = match p.attribute("type") {
+                                    Some("move") => Some(PointKind::Move),
+                                    Some("line") => Some(PointKind::Line),
+                                    Some("curve") => Some(PointKind::Curve),
+                                    Some("qcurve") => Some(PointKind::QCurve),
+                                    _ => None, // "offcurve", or no type at all
+                                };
+                                points.push(GlifPoint { p: Point::new(num(p, "x", 0.0), num(p, "y", 0.0)), kind });
+                                if points.len() > 100_000 {
+                                    return None;
+                                }
+                            }
+                            g.contours.push(points);
+                        }
+                        "component" => {
+                            let base = item.attribute("base")?.to_string();
+                            let m = [num(item, "xScale", 1.0), num(item, "xyScale", 0.0), num(item, "yxScale", 0.0), num(item, "yScale", 1.0), num(item, "xOffset", 0.0), num(item, "yOffset", 0.0)];
+                            g.components.push((base, m));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(g)
+}
+
+/// Appends a GLIF contour to `path`: the segment ending at each on-curve point takes that
+/// point's type; off-curve points before it are its control points (quadratic ones imply
+/// on-curve points halfway between). Open contours are closed.
+fn glif_contour(pts: &[GlifPoint], path: &mut BezPath) {
+    let n = pts.len();
+    let open = pts.first().is_some_and(|p| p.kind == Some(PointKind::Move));
+    if n < 2 {
+        return; // empty, or a lone point (an anchor in old files)
+    }
+    let mid = |a: Point, b: Point| a.midpoint(b);
+    let Some(first) = (if open { Some(0) } else { pts.iter().position(|p| p.kind.is_some()) }) else {
+        // Quadratic contour without on-curve points: all midpoints are implied.
+        path.move_to(mid(pts[n - 1].p, pts[0].p));
+        for i in 0..n {
+            path.quad_to(pts[i].p, mid(pts[i].p, pts[(i + 1) % n].p));
+        }
+        path.close_path();
+        return;
+    };
+    path.move_to(pts[first].p);
+    let steps = if open { n - 1 } else { n };
+    let mut offs: Vec<Point> = Vec::new();
+    for k in 1..=steps {
+        let point = &pts[(first + k) % n];
+        let Some(kind) = point.kind else {
+            offs.push(point.p);
+            continue;
+        };
+        let closing = !open && k == steps; // this segment comes back to the start
+        match kind {
+            PointKind::Curve if offs.len() >= 2 => path.curve_to(offs[0], offs[1], point.p),
+            PointKind::Curve | PointKind::QCurve if offs.len() == 1 => path.quad_to(offs[0], point.p),
+            PointKind::QCurve if offs.len() > 1 => {
+                for (i, &c) in offs.iter().enumerate() {
+                    let end = offs.get(i + 1).map_or(point.p, |&next| mid(c, next));
+                    path.quad_to(c, end);
+                }
+            }
+            _ if closing => {} // a closing line is the path's close
+            _ => path.line_to(point.p),
+        }
+        offs.clear();
+    }
+    path.close_path();
+}
+
+/// A glyph's outline with its components (recursively) replaced by their outlines.
+fn glif_outline(name: &str, glifs: &HashMap<String, Glif>, depth: usize, budget: &mut usize) -> BezPath {
+    let mut path = BezPath::new();
+    let Some(glif) = glifs.get(name) else { return path };
+    glif.contours.iter().for_each(|c| glif_contour(c, &mut path));
+    if depth >= 16 {
+        return path;
+    }
+    for (base, m) in &glif.components {
+        if *budget == 0 {
+            break;
+        }
+        let mut part = glif_outline(base, glifs, depth + 1, budget);
+        *budget = budget.saturating_sub(1 + part.elements().len());
+        part.apply_affine(kurbo::Affine::new(*m));
+        path.extend(part.elements().iter().copied());
+    }
+    path
+}
+
+/// Where a UFO's files come from.
+enum UfoSource {
+    Dir(std::path::PathBuf),
+    Files(HashMap<String, Vec<u8>>),
+}
+
+impl UfoSource {
+    fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        match self {
+            UfoSource::Files(files) => files.get(rel).cloned(),
+            UfoSource::Dir(root) => {
+                if !rel.split('/').all(plain_name) {
+                    return None;
+                }
+                let path = root.join(rel);
+                let size = std::fs::metadata(&path).ok()?.len();
+                if size > UFO_MAX_FILE as u64 {
+                    return None;
+                }
+                std::fs::read(&path).ok()
+            }
+        }
+    }
+
+    fn plist(&self, rel: &str) -> Option<Plist> {
+        plist_parse(&self.read(rel)?)
+    }
+}
+
+/// A file or folder name from inside a UFO that is safe to join to a path.
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', ':'])
+}
+
+/// Kerning pairs from `kerning.plist` and `groups.plist`: groups are expanded into pairs, the
+/// more specific rule (glyph–glyph, then glyph–group and group–glyph) winning over the broader.
+fn ufo_kerning(kerning: &Plist, groups: Option<&Plist>, known: &HashSet<&str>) -> Vec<(String, String, i16)> {
+    let Plist::Dict(rows) = kerning else { return Vec::new() };
+    let members = |key: &str| -> Option<Vec<String>> {
+        let Plist::Array(list) = groups?.get(key)? else { return None };
+        Some(list.iter().filter_map(|v| v.text().map(str::to_string)).collect())
+    };
+    let first_group = |k: &str| k.starts_with("public.kern1.") || k.starts_with("@MMK_L_");
+    let second_group = |k: &str| k.starts_with("public.kern2.") || k.starts_with("@MMK_R_");
+    let mut pairs: BTreeMap<(String, String), i16> = BTreeMap::new();
+    let mut work = 0usize; // pairs looked at, so rules that add nothing cannot keep this busy
+    // Broad rules first, so narrower ones overwrite them.
+    for priority in 0..3 {
+        'rows: for (first, row) in rows {
+            let Plist::Dict(seconds) = row else { continue };
+            for (second, value) in seconds {
+                let Some(v) = value.number().map(|v| v.round().clamp(-32768.0, 32767.0) as i16) else { continue };
+                let (fg, sg) = (first_group(first), second_group(second));
+                let rank = match (fg, sg) {
+                    (true, true) => 0,
+                    (false, false) => 2,
+                    _ => 1,
+                };
+                if rank != priority {
+                    continue;
+                }
+                let lefts = if fg { members(first).unwrap_or_default() } else { vec![first.clone()] };
+                let rights = if sg { members(second).unwrap_or_default() } else { vec![second.clone()] };
+                let lefts: Vec<&String> = lefts.iter().filter(|l| known.contains(l.as_str())).collect();
+                let rights: Vec<&String> = rights.iter().filter(|r| known.contains(r.as_str())).collect();
+                for l in &lefts {
+                    for r in &rights {
+                        work += 1;
+                        if priority < 2 && (pairs.len() >= MAX_EXPANDED_PAIRS || work > 20 * MAX_EXPANDED_PAIRS) {
+                            break 'rows; // the broad rules have used the budget; exceptions still follow
+                        }
+                        pairs.insert(((*l).clone(), (*r).clone()), v);
+                    }
+                }
+            }
+        }
+    }
+    pairs.into_iter().filter(|(_, v)| *v != 0).map(|((l, r), v)| (l, r, v)).collect()
+}
+
+/// `sub a b by c;` rules inside `feature liga { … } liga;` of a features.fea file.
+fn fea_ligatures(text: &str) -> Vec<(Vec<String>, String)> {
+    let cleaned: String = text.lines().map(|l| l.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    let mut rest = cleaned.as_str();
+    while let Some(at) = rest.find("feature") {
+        rest = &rest[at + 7..];
+        let tag = rest.trim_start().split(|c: char| c.is_whitespace() || c == '{').next().unwrap_or("");
+        let Some(open) = rest.find('{') else { break };
+        if tag != "liga" {
+            continue;
+        }
+        let body = &rest[open + 1..];
+        let end = body.find("} liga").or_else(|| body.find('}')).unwrap_or(body.len());
+        for statement in body[..end].split(';') {
+            let words: Vec<&str> = statement.split_whitespace().collect();
+            let by = words.iter().position(|w| *w == "by");
+            if let (Some(&("sub" | "substitute")), Some(by)) = (words.first(), by) {
+                let (from, to) = (&words[1..by], &words[by + 1..]);
+                let plain = |w: &&str| !w.contains(['[', ']', '@', '\'', '(', ')', '<', '>']);
+                if from.len() >= 2 && to.len() == 1 && from.iter().chain(to).all(plain) {
+                    out.push((from.iter().map(|w| w.trim_start_matches('\\').to_string()).collect(), to[0].trim_start_matches('\\').to_string()));
+                }
+            }
+        }
+        rest = &body[end..];
+    }
+    out
+}
+
+fn ufo_info(fontinfo: Option<&Plist>) -> FontInfo {
+    let get = |k: &str| fontinfo.and_then(|f| f.get(k));
+    let num = |k: &str| get(k).and_then(Plist::number);
+    let text = |k: &str| get(k).and_then(Plist::text).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let int = |v: Option<f64>| v.map_or(0, |v| v.round().clamp(-32768.0, 32767.0) as i16);
+    let style = text("styleName").or_else(|| {
+        let s = text("styleMapStyleName")?;
+        Some(s.split(' ').map(|w| w.chars().next().map_or(String::new(), |c| c.to_uppercase().chain(w.chars().skip(1)).collect())).collect::<Vec<_>>().join(" "))
+    });
+    let version = match (text("openTypeNameVersion"), num("versionMajor")) {
+        (Some(v), _) => clean_version(&v),
+        (None, Some(major)) => format!("{}.{:03}", major as i64, num("versionMinor").unwrap_or(0.0) as i64),
+        _ => String::new(),
+    };
+    let descender = num("descender").or(num("openTypeHheaDescender")).or(num("openTypeOS2TypoDescender"));
+    FontInfo {
+        family: text("familyName").or_else(|| text("styleMapFamilyName")).unwrap_or_default(),
+        style: style.unwrap_or_else(|| "Regular".to_string()),
+        version,
+        designer: text("openTypeNameDesigner").unwrap_or_default(),
+        copyright: text("copyright").unwrap_or_default(),
+        license: text("openTypeNameLicense").unwrap_or_default(),
+        description: text("openTypeNameDescription").unwrap_or_default(),
+        upm: num("unitsPerEm").unwrap_or(1000.0).round().clamp(16.0, 16384.0) as u16,
+        ascender: int(num("ascender").or(num("openTypeHheaAscender")).or(num("openTypeOS2TypoAscender"))),
+        descender: int(descender.map(|d| -d.abs())),
+        line_gap: int(num("openTypeHheaLineGap").or(num("openTypeOS2TypoLineGap"))),
+        x_height: int(num("xHeight")),
+        cap_height: int(num("capHeight")),
+        italic_angle: num("italicAngle").map_or(0.0, |a| a.clamp(-89.0, 89.0) as f32),
+        weight: num("openTypeOS2WeightClass").map_or(0, |w| w.round().clamp(1.0, 1000.0) as u16),
+        width: num("openTypeOS2WidthClass").map_or(0, |w| w.round().clamp(1.0, 9.0) as u16),
+        underline_position: int(num("postscriptUnderlinePosition")),
+        underline_thickness: int(num("postscriptUnderlineThickness")),
+    }
+}
+
+/// Reads a UFO 2 or 3: the default layer's glyphs (components decomposed), `fontinfo.plist`,
+/// kerning with groups, the glyph order of `lib.plist` and `liga` rules of `features.fea`.
+fn read_ufo(src: &UfoSource) -> Result<FontData, String> {
+    let bad = || "El archivo UFO está dañado o incompleto.".to_string();
+    src.plist("metainfo.plist").ok_or("Esto no parece un UFO (falta metainfo.plist).")?;
+    let layer = src
+        .plist("layercontents.plist")
+        .and_then(|lc| {
+            let Plist::Array(layers) = lc else { return None };
+            let pairs: Vec<(String, String)> = layers
+                .iter()
+                .filter_map(|l| match l {
+                    Plist::Array(p) => Some((p.first()?.text()?.to_string(), p.get(1)?.text()?.to_string())),
+                    _ => None,
+                })
+                .collect();
+            pairs.iter().find(|p| p.0 == "public.default").or(pairs.first()).map(|p| p.1.clone())
+        })
+        .filter(|dir| plain_name(dir))
+        .unwrap_or_else(|| "glyphs".to_string());
+    let Some(Plist::Dict(contents)) = src.plist(&format!("{layer}/contents.plist")) else { return Err(bad()) };
+
+    let mut files: Vec<(String, Glif)> = Vec::new();
+    for (name, file) in contents.iter().take(MAX_GLYPHS) {
+        let Some(file) = file.text().filter(|f| plain_name(f)) else { continue };
+        if let Some(glif) = src.read(&format!("{layer}/{file}")).and_then(|b| parse_glif(&b)) {
+            files.push((name.clone(), glif));
+        }
+    }
+    if files.is_empty() {
+        return Err("Este UFO no tiene glifos.".into());
+    }
+    let lib = src.plist("lib.plist");
+    let order: Vec<String> = match lib.as_ref().and_then(|l| l.get("public.glyphOrder")) {
+        Some(Plist::Array(names)) => names.iter().filter_map(|n| n.text().map(str::to_string)).collect(),
+        _ => Vec::new(),
+    };
+    let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+    // Listed glyphs first, in the listed order; then the rest in the order of contents.plist.
+    let mut names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    names.sort_by_key(|n| rank.get(n.as_str()).copied().unwrap_or(usize::MAX));
+    let by_name: HashMap<String, Glif> = files.into_iter().collect();
+    let (mut budget, mut mapped) = (UFO_MAX_COMPONENT_ELEMENTS, HashSet::new());
+    let mut glyphs = Vec::with_capacity(names.len() + 1);
+    for name in names {
+        let Some(glif) = by_name.get(&name) else { continue };
+        let outline = tidy_outline(&glif_outline(&name, &by_name, 0, &mut budget));
+        let unicodes = glif.unicodes.iter().copied().filter(|&u| mapped.insert(u)).collect();
+        glyphs.push(Glyph { name, unicodes, advance: to_advance(glif.advance), outline });
+    }
+    let mut info = ufo_info(src.plist("fontinfo.plist").as_ref());
+    match glyphs.iter().position(|g| g.name == ".notdef") {
+        Some(0) => {}
+        Some(i) => {
+            let g = glyphs.remove(i);
+            glyphs.insert(0, g);
+        }
+        None => glyphs.insert(0, Glyph { name: ".notdef".into(), advance: info.upm / 2, ..Glyph::default() }),
+    }
+    let known: HashSet<&str> = glyphs.iter().map(|g| g.name.as_str()).collect();
+    let kerning = match src.plist("kerning.plist") {
+        Some(k) => ufo_kerning(&k, src.plist("groups.plist").as_ref(), &known),
+        None => Vec::new(),
+    };
+    let ligatures = match src.read("features.fea") {
+        Some(fea) => fea_ligatures(&String::from_utf8_lossy(&fea)).into_iter().filter(|(c, l)| known.contains(l.as_str()) && c.iter().all(|n| known.contains(n.as_str()))).collect(),
+        None => Vec::new(),
+    };
+    fill_metrics(&mut info, &glyphs);
+    Ok(FontData { info, glyphs, kerning, ligatures })
+}
+
+/// Reads a `.ufoz` (a zipped UFO, with or without its `.ufo` folder inside).
+fn read_ufoz(bytes: &[u8]) -> Result<FontData, String> {
+    let bad = || "El archivo UFOZ está dañado.".to_string();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad())?;
+    if zip.len() > 300_000 {
+        return Err(bad());
+    }
+    let (mut files, mut total) = (HashMap::new(), 0usize);
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|_| bad())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = String::from_utf8_lossy(entry.name_raw()).replace('\\', "/");
+        let mut data = Vec::new();
+        (&mut entry).take(UFO_MAX_FILE as u64 + 1).read_to_end(&mut data).map_err(|_| bad())?;
+        total += data.len();
+        if data.len() > UFO_MAX_FILE || total > MAX_FONT_BYTES {
+            return Err("El UFO descomprimido es demasiado grande.".into());
+        }
+        files.insert(name, data);
+    }
+    let meta = files.keys().filter(|k| *k == "metainfo.plist" || k.ends_with("/metainfo.plist")).min_by_key(|k| k.len()).ok_or("Esto no parece un UFO (falta metainfo.plist).")?;
+    let prefix = meta[..meta.len() - "metainfo.plist".len()].to_string();
+    let files = files.into_iter().filter_map(|(k, v)| k.strip_prefix(prefix.as_str()).map(|rest| (rest.to_string(), v))).collect();
+    read_ufo(&UfoSource::Files(files))
+}
+
+/// Reads a `.ufo` folder (UFO 2 or 3).
+pub fn read_ufo_dir(path: &Path) -> Result<FontData, String> {
+    if !path.is_dir() {
+        return Err("Esto no es una carpeta UFO.".into());
+    }
+    std::panic::catch_unwind(AssertUnwindSafe(|| read_ufo(&UfoSource::Dir(path.to_path_buf())))).unwrap_or_else(|_| Err("El UFO está dañado.".into()))
+}
+
+// ── UFO writing ─────────────────────────────────────────────────────────────────────────────
+
+/// The file name UFO 3 gives a glyph: illegal characters and a leading period become "_",
+/// capital letters get a "_" after them, device names are protected, clashes (compared without
+/// regard to case) get a 15-digit counter. `taken` holds the lower-cased names in use.
+fn ufo_file_name(name: &str, taken: &mut HashSet<String>) -> String {
+    const MAX: usize = 255 - 5; // room for ".glif"
+    const RESERVED: [&str; 23] = [
+        "con", "prn", "aux", "clock$", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4",
+        "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let name = match name.strip_prefix('.') {
+        Some(rest) => format!("_{rest}"),
+        None => name.to_string(),
+    };
+    let mut filtered = String::new();
+    for c in name.chars() {
+        if matches!(c, '"' | '*' | '+' | '/' | ':' | '<' | '>' | '?' | '[' | '\\' | ']' | '|') || (c as u32) < 32 || c as u32 == 127 {
+            filtered.push('_');
+        } else {
+            filtered.push(c);
+            let mut lower = c.to_lowercase();
+            if lower.next() != Some(c) || lower.next().is_some() {
+                filtered.push('_'); // an uppercase letter
+            }
+        }
+    }
+    let clipped: String = filtered.chars().take(MAX).collect();
+    let protected: Vec<String> = clipped
+        .split('.')
+        .map(|part| if RESERVED.contains(&part.to_lowercase().as_str()) { format!("_{part}") } else { part.to_string() })
+        .collect();
+    let base = protected.join(".");
+    let mut full = format!("{base}.glif");
+    if taken.contains(&full.to_lowercase()) {
+        let room = MAX.saturating_sub(15);
+        let short: String = base.chars().take(room).collect();
+        let mut counter = 1u64;
+        loop {
+            full = format!("{short}{counter:015}.glif");
+            if !taken.contains(&full.to_lowercase()) || counter >= 999_999_999_999_999 {
+                break;
+            }
+            counter += 1;
+        }
+    }
+    taken.insert(full.to_lowercase());
+    full
+}
+
+/// The `<contour>` elements of an outline as GLIF points.
+fn glif_contours(path: &BezPath) -> String {
+    /// One segment of a contour: control points, end point, and the type of the end point.
+    struct Seg {
+        offs: Vec<Point>,
+        end: Point,
+        kind: &'static str,
+    }
+    let mut out = String::new();
+    let mut flush = |start: Option<Point>, mut segs: Vec<Seg>| {
+        let Some(start) = start else { return };
+        if segs.last().is_none_or(|s| s.end != start) {
+            segs.push(Seg { offs: Vec::new(), end: start, kind: "line" }); // the closing line
+        }
+        if segs.len() < 2 {
+            return;
+        }
+        // The start point comes first, typed by the segment that returns to it; that segment's
+        // control points end the list.
+        let last = segs.pop().unwrap_or(Seg { offs: Vec::new(), end: start, kind: "line" });
+        let point = |p: Point, kind: Option<&str>| {
+            let t = kind.map_or(String::new(), |k| format!(" type=\"{k}\""));
+            format!("\t\t\t<point x=\"{}\" y=\"{}\"{t}/>\n", fmt_num(p.x), fmt_num(p.y))
+        };
+        out += "\t\t<contour>\n";
+        out += &point(start, Some(last.kind));
+        for s in &segs {
+            s.offs.iter().for_each(|&o| out += &point(o, None));
+            out += &point(s.end, Some(s.kind));
+        }
+        last.offs.iter().for_each(|&o| out += &point(o, None));
+        out += "\t\t</contour>\n";
+    };
+    let (mut start, mut segs) = (None, Vec::new());
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                flush(start.take(), std::mem::take(&mut segs));
+                start = Some(p);
+            }
+            PathEl::LineTo(p) => segs.push(Seg { offs: Vec::new(), end: p, kind: "line" }),
+            PathEl::QuadTo(a, p) => segs.push(Seg { offs: vec![a], end: p, kind: "qcurve" }),
+            PathEl::CurveTo(a, b, p) => segs.push(Seg { offs: vec![a, b], end: p, kind: "curve" }),
+            PathEl::ClosePath => flush(start.take(), std::mem::take(&mut segs)),
+        }
+    }
+    flush(start.take(), segs);
+    out
+}
+
+fn ufo_dict(items: Vec<(&str, Plist)>) -> Plist {
+    Plist::Dict(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+/// Writes the font as a UFO 3: the files, with their paths inside the `.ufo` folder (the
+/// `metainfo.plist`, `fontinfo.plist`, `layercontents.plist`, `lib.plist` with the glyph order,
+/// `glyphs/contents.plist` and one `.glif` per glyph, `kerning.plist`, and a `features.fea` for
+/// ligatures when there are any).
+pub fn write_ufo(f: &FontData) -> Vec<(String, Vec<u8>)> {
+    let info = effective_info(f).unwrap_or_else(|_| FontInfo::new(&f.info.family, &f.info.style));
+    let style = style_names(&info);
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let s = |v: &str| Plist::Str(v.to_string());
+    let i = |v: i64| Plist::Int(v);
+    files.push(("metainfo.plist".into(), plist_bytes(&ufo_dict(vec![("creator", s("com.presscraft.fontmode")), ("formatVersion", i(3)), ("formatVersionMinor", i(0))]))));
+
+    let (major, minor) = {
+        let numeric: String = info.version.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let (a, b) = numeric.split_once('.').unwrap_or((numeric.as_str(), ""));
+        (a.parse::<i64>().unwrap_or(1), b.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().unwrap_or(0))
+    };
+    let mut fi: Vec<(&str, Plist)> = vec![
+        ("familyName", s(&info.family)),
+        ("styleName", s(&info.style)),
+        ("styleMapFamilyName", s(&style.family)),
+        ("styleMapStyleName", s(match style.subfamily { "Bold Italic" => "bold italic", "Bold" => "bold", "Italic" => "italic", _ => "regular" })),
+        ("versionMajor", i(major)),
+        ("versionMinor", i(minor)),
+        ("unitsPerEm", i(i64::from(info.upm))),
+        ("ascender", i(i64::from(info.ascender))),
+        ("descender", i(i64::from(info.descender))),
+        ("xHeight", i(i64::from(info.x_height))),
+        ("capHeight", i(i64::from(info.cap_height))),
+        ("italicAngle", Plist::Real(f64::from(info.italic_angle))),
+        ("openTypeHheaAscender", i(i64::from(info.ascender))),
+        ("openTypeHheaDescender", i(i64::from(info.descender))),
+        ("openTypeHheaLineGap", i(i64::from(info.line_gap))),
+        ("openTypeOS2WeightClass", i(i64::from(info.weight))),
+        ("openTypeOS2WidthClass", i(i64::from(info.width))),
+        ("postscriptUnderlinePosition", i(i64::from(info.underline_position))),
+        ("postscriptUnderlineThickness", i(i64::from(info.underline_thickness))),
+        ("postscriptFontName", s(&style.postscript)),
+        ("postscriptFullName", s(&style.full)),
+        ("postscriptWeightName", s(weight_name(info.weight))),
+        ("openTypeNameVersion", s(&format!("Version {}", info.version))),
+    ];
+    for (key, value) in [
+        ("copyright", &info.copyright),
+        ("openTypeNameDesigner", &info.designer),
+        ("openTypeNameLicense", &info.license),
+        ("openTypeNameDescription", &info.description),
+    ] {
+        if !value.trim().is_empty() {
+            fi.push((key, s(value.trim())));
+        }
+    }
+    files.push(("fontinfo.plist".into(), plist_bytes(&ufo_dict(fi))));
+    files.push(("layercontents.plist".into(), plist_bytes(&Plist::Array(vec![Plist::Array(vec![s("public.default"), s("glyphs")])]))));
+
+    // Glyphs: .notdef first, unique names.
+    let blank = Glyph { name: ".notdef".into(), advance: info.upm / 2, ..Glyph::default() };
+    let notdef = f.glyphs.iter().find(|g| g.name == ".notdef").unwrap_or(&blank);
+    let ordered: Vec<&Glyph> = std::iter::once(notdef).chain(f.glyphs.iter().filter(|g| g.name != ".notdef")).collect();
+    let (mut used, mut final_names, mut taken) = (HashSet::new(), HashMap::new(), HashSet::new());
+    let mut contents = Vec::new();
+    let mut order = Vec::new();
+    for g in ordered {
+        let name = unique_name(if g.name.is_empty() { "glyph" } else { &g.name }, &mut used, usize::MAX);
+        final_names.entry(g.name.clone()).or_insert_with(|| name.clone());
+        let file = ufo_file_name(&name, &mut taken);
+        let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        x += &format!("<glyph name=\"{}\" format=\"2\">\n\t<advance width=\"{}\"/>\n", xml_escape(&name), g.advance);
+        for &u in &g.unicodes {
+            x += &format!("\t<unicode hex=\"{u:04X}\"/>\n");
+        }
+        let contours = glif_contours(&tidy_outline(&g.outline));
+        if !contours.is_empty() {
+            x += &format!("\t<outline>\n{contours}\t</outline>\n");
+        }
+        x += "</glyph>\n";
+        files.push((format!("glyphs/{file}"), x.into_bytes()));
+        contents.push((name.clone(), Plist::Str(file)));
+        order.push(Plist::Str(name));
+    }
+    files.push(("glyphs/contents.plist".into(), plist_bytes(&Plist::Dict(contents))));
+    files.push(("lib.plist".into(), plist_bytes(&ufo_dict(vec![("public.glyphOrder", Plist::Array(order))]))));
+
+    let mut kerning: BTreeMap<String, BTreeMap<String, i16>> = BTreeMap::new();
+    for (l, r, v) in f.kerning.iter().filter(|k| k.2 != 0) {
+        if let (Some(l), Some(r)) = (final_names.get(l), final_names.get(r)) {
+            kerning.entry(l.clone()).or_default().entry(r.clone()).or_insert(*v);
+        }
+    }
+    if !kerning.is_empty() {
+        let rows = kerning.into_iter().map(|(l, row)| (l, Plist::Dict(row.into_iter().map(|(r, v)| (r, Plist::Int(i64::from(v)))).collect()))).collect();
+        files.push(("kerning.plist".into(), plist_bytes(&Plist::Dict(rows))));
+    }
+
+    let fea_name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit());
+    let mut fea = String::new();
+    for (parts, lig) in &f.ligatures {
+        let names: Option<Vec<&String>> = parts.iter().map(|p| final_names.get(p)).collect();
+        if let (Some(names), Some(lig)) = (names, final_names.get(lig)) {
+            if names.len() >= 2 && names.iter().all(|n| fea_name(n)) && fea_name(lig) {
+                fea += &format!("    sub {} by {lig};\n", names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    if !fea.is_empty() {
+        files.push(("features.fea".into(), format!("feature liga {{\n{fea}}} liga;\n").into_bytes()));
+    }
+    files
+}
+
+/// Writes the font as a `.ufoz`: the UFO of [`write_ufo`] zipped inside one `.ufo` folder.
+pub fn write_ufoz(f: &FontData) -> Result<Vec<u8>, String> {
+    let info = effective_info(f).unwrap_or_else(|_| FontInfo::new(&f.info.family, &f.info.style));
+    let folder = format!("{}.ufo", style_names(&info).postscript);
+    let fail = |_| "No se pudo crear el archivo UFOZ.".to_string();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    z.add_directory(format!("{folder}/"), options).map_err(fail)?;
+    z.add_directory(format!("{folder}/glyphs/"), options).map_err(fail)?;
+    for (path, data) in write_ufo(f) {
+        z.start_file(format!("{folder}/{path}"), options).map_err(fail)?;
+        z.write_all(&data).map_err(|_| "No se pudo crear el archivo UFOZ.".to_string())?;
+    }
+    Ok(z.finish().map_err(fail)?.into_inner())
+}
+
+// (stubs removed: Type 1 and UFO live in 30_type1.rs and 40_ufo.rs)
 // ── Bytes ───────────────────────────────────────────────────────────────────────────────────
 
 fn rd16(d: &[u8], at: usize) -> Option<u16> {
@@ -2161,7 +5588,7 @@ mod tests {
     use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
     use ttf_parser::gsub::SubstitutionSubtable;
 
-    fn polygon(points: &[(f64, f64)]) -> BezPath {
+    pub(super) fn polygon(points: &[(f64, f64)]) -> BezPath {
         let mut path = BezPath::new();
         path.move_to(points[0]);
         for &p in &points[1..] {
@@ -2171,13 +5598,13 @@ mod tests {
         path
     }
 
-    fn glyph(name: &str, cp: Option<u32>, advance: u16, outline: BezPath) -> Glyph {
+    pub(super) fn glyph(name: &str, cp: Option<u32>, advance: u16, outline: BezPath) -> Glyph {
         Glyph { name: name.into(), unicodes: cp.into_iter().collect(), advance, outline }
     }
 
     /// Holes drawn the same way round as their outer contours, ".notdef" out of place, a
     /// supplementary-plane glyph made of quadratics, a kerning pair naming a missing glyph.
-    fn sample() -> FontData {
+    pub(super) fn sample() -> FontData {
         let mut a = polygon(&[(0., 0.), (600., 0.), (300., 700.)]);
         a.extend(polygon(&[(200., 150.), (400., 150.), (300., 450.)]));
         let mut o = Circle::new((350., 350.), 300.).to_path(0.1);
@@ -2229,7 +5656,7 @@ mod tests {
     }
 
     /// (tag, checksum, offset, length) of each table.
-    fn directory(font: &[u8]) -> Vec<([u8; 4], u32, usize, usize)> {
+    pub(super) fn directory(font: &[u8]) -> Vec<([u8; 4], u32, usize, usize)> {
         (0..usize::from(rd16(font, 4).unwrap()))
             .map(|i| {
                 let r = 12 + 16 * i;
@@ -2239,7 +5666,7 @@ mod tests {
             .collect()
     }
 
-    fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+    pub(super) fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
         let (_, _, at, len) = directory(font).into_iter().find(|t| &t.0 == tag).unwrap();
         &font[at..at + len]
     }
@@ -2563,5 +5990,1414 @@ mod tests {
         assert_eq!(names, ["a", "a.1", "a.1.1"]);
         assert_eq!(from_mac_roman(&to_mac_roman("Ñandú © ﬁ").unwrap()), "Ñandú © ﬁ");
         assert_eq!(to_mac_roman("Ж"), None);
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::tests::{directory, glyph, polygon, sample, table};
+    use super::*;
+
+    const TRANSFORM_WOFF2: &[u8] = include_bytes!("testdata/fonts/transform.woff2");
+    const TRANSFORM_TTF: &[u8] = include_bytes!("testdata/fonts/transform.ttf");
+    const HMTX_WOFF2: &[u8] = include_bytes!("testdata/fonts/transform-hmtx.woff2");
+    const HMTX_TTF: &[u8] = include_bytes!("testdata/fonts/transform-hmtx.ttf");
+    const HMTX_LSB_WOFF2: &[u8] = include_bytes!("testdata/fonts/transform-hmtx-lsb.woff2");
+    const HMTX_LSB_TTF: &[u8] = include_bytes!("testdata/fonts/transform-hmtx-lsb.ttf");
+    const TYPE1_PFB: &[u8] = include_bytes!("testdata/fonts/type1.pfb");
+    const TYPE1_HEX_PFA: &[u8] = include_bytes!("testdata/fonts/type1-hex.pfa");
+    const TYPE1_BIN_PFA: &[u8] = include_bytes!("testdata/fonts/type1-bin.pfa");
+
+    fn quick() -> Woff2Options {
+        Woff2Options { quality: 4, ..Default::default() }
+    }
+
+    /// Fast, and without the glyph transform.
+    fn plain() -> Woff2Options {
+        Woff2Options { quality: 4, transform: false, ..Default::default() }
+    }
+
+    fn names(f: &FontData) -> Vec<&str> {
+        f.glyphs.iter().map(|g| g.name.as_str()).collect()
+    }
+
+    fn glyph_named<'a>(f: &'a FontData, name: &str) -> &'a Glyph {
+        f.glyphs.iter().find(|g| g.name == name).unwrap_or_else(|| panic!("no glyph {name}: {:?}", names(f)))
+    }
+
+    fn boxes_match(a: &BezPath, b: &BezPath, tol: f64) -> bool {
+        let (empty_a, empty_b) = (a.segments().next().is_none(), b.segments().next().is_none());
+        if empty_a || empty_b {
+            return empty_a == empty_b;
+        }
+        let (x, y) = (a.bounding_box(), b.bounding_box());
+        [x.x0 - y.x0, x.y0 - y.y0, x.x1 - y.x1, x.y1 - y.y1].iter().all(|d| d.abs() <= tol)
+    }
+
+    /// Asserts two fonts hold the same glyphs: names and order, advances, outline boxes and
+    /// (when `unicodes`) code points.
+    fn assert_same_glyphs(a: &FontData, b: &FontData, tol: f64, unicodes: bool, what: &str) {
+        assert_eq!(names(a), names(b), "{what}: glyph names");
+        for (x, y) in a.glyphs.iter().zip(&b.glyphs) {
+            assert_eq!(x.advance, y.advance, "{what}: advance of {}", x.name);
+            if unicodes {
+                assert_eq!(x.unicodes, y.unicodes, "{what}: code points of {}", x.name);
+            }
+            let ok = boxes_match(&x.outline, &y.outline, tol);
+            assert!(ok, "{what}: outline of {}: {:?} vs {:?}", x.name, x.outline.bounding_box(), y.outline.bounding_box());
+        }
+    }
+
+    /// Tables of an sfnt by tag, with the head checksum adjustment zeroed.
+    fn tables_of(sfnt: &[u8]) -> BTreeMap<[u8; 4], Vec<u8>> {
+        directory(sfnt)
+            .into_iter()
+            .map(|(tag, _, at, len)| {
+                let mut data = sfnt[at..at + len].to_vec();
+                if &tag == b"head" {
+                    data[8..12].fill(0);
+                }
+                (tag, data)
+            })
+            .collect()
+    }
+
+    fn make_ttc(fonts: &[&[u8]]) -> Vec<u8> {
+        let mut ttc = Vec::new();
+        ttc.tag(b"ttcf");
+        ttc.u32(0x0001_0000);
+        ttc.u32(fonts.len() as u32);
+        let mut at = 12 + 4 * fonts.len();
+        for font in fonts {
+            ttc.u32(at as u32);
+            at += font.len();
+        }
+        for font in fonts {
+            let base = ttc.len() as u32;
+            let mut font = font.to_vec();
+            for i in 0..usize::from(rd16(&font, 4).unwrap()) {
+                let r = 12 + 16 * i + 8;
+                let moved = rd32(&font, r).unwrap() + base;
+                font[r..r + 4].copy_from_slice(&moved.to_be_bytes());
+            }
+            ttc.extend(font);
+        }
+        ttc
+    }
+
+    fn push_255(out: &mut Vec<u8>, v: usize) {
+        match v {
+            0..=252 => out.push(v as u8),
+            253..=505 => out.extend([255, (v - 253) as u8]),
+            506..=761 => out.extend([254, (v - 506) as u8]),
+            _ => {
+                out.push(253);
+                out.u16(v as u16);
+            }
+        }
+    }
+
+    /// A WOFF2 file from a directory (with the collection header, if any) and a packed stream.
+    fn raw_woff2(flavor: u32, tables: u16, directory: &[u8], packed: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.tag(b"wOF2");
+        out.u32(flavor);
+        out.u32((48 + directory.len() + packed.len()) as u32);
+        out.u16(tables);
+        out.u16(0);
+        out.u32(0);
+        out.u32(packed.len() as u32);
+        out.u32(0);
+        out.extend([0u8; 20]);
+        out.extend_from_slice(directory);
+        out.extend_from_slice(packed);
+        out
+    }
+
+    /// A WOFF2 collection whose fonts share nothing; tables stay untransformed.
+    fn woff2_collection(fonts: &[&[u8]]) -> Vec<u8> {
+        let (mut directory, mut stream, mut entries, mut count) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+        for font in fonts {
+            let (flavor, tables) = sfnt_directory(font).unwrap();
+            let mut indices = Vec::new();
+            for t in &tables {
+                let known = WOFF2_TAGS.iter().position(|k| **k == t.tag);
+                directory.push(known.map_or(63, |i| i as u8) | if matches!(&t.tag, b"glyf" | b"loca") { 3 << 6 } else { 0 });
+                if known.is_none() {
+                    directory.extend_from_slice(&t.tag);
+                }
+                push_base128(&mut directory, t.len as u32);
+                stream.extend_from_slice(&font[t.at..t.at + t.len]);
+                indices.push(count);
+                count += 1;
+            }
+            entries.push((flavor, indices));
+        }
+        directory.u32(0x0001_0000);
+        push_255(&mut directory, entries.len());
+        for (flavor, indices) in entries {
+            push_255(&mut directory, indices.len());
+            directory.u32(flavor);
+            indices.into_iter().for_each(|i| push_255(&mut directory, i));
+        }
+        raw_woff2(0x7474_6366, count as u16, &directory, &brotli_encode(&stream, 4).unwrap())
+    }
+
+    // ── Detection ───────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn formats_are_detected_by_content_then_extension() {
+        let ttf = write_ttf(&sample()).unwrap();
+        let all: Vec<(Vec<u8>, FontFormat)> = vec![
+            (ttf.clone(), FontFormat::Ttf),
+            (write_otf(&sample()).unwrap(), FontFormat::Otf),
+            (make_ttc(&[&ttf, &ttf]), FontFormat::Ttc),
+            (write_woff(&ttf).unwrap(), FontFormat::Woff),
+            (write_woff2(&ttf, &quick()).unwrap(), FontFormat::Woff2),
+            (write_eot(&ttf, &[]).unwrap(), FontFormat::Eot),
+            (write_svg_font(&sample(), true).into_bytes(), FontFormat::Svg),
+            (write_type1(&sample()).unwrap(), FontFormat::Type1),
+            (TYPE1_PFB.to_vec(), FontFormat::Type1),
+            (write_ufoz(&sample()).unwrap(), FontFormat::Ufo),
+        ];
+        let mut labels = HashSet::new();
+        for (bytes, want) in &all {
+            assert_eq!(FontFormat::detect(bytes, ""), Some(*want), "{want:?}");
+            assert_eq!(FontFormat::detect(bytes, "pdf"), Some(*want), "content wins over the extension: {want:?}");
+            labels.insert(want.label());
+        }
+        assert_eq!(labels.len(), 9);
+        // Text variants: a BOM and a comment before the SVG; a PFA that starts with blank lines.
+        let svg = [b"\xEF\xBB\xBF\n".as_slice(), b"<!-- x -->\n", b"<svg><font horiz-adv-x=\"500\"></font></svg>"].concat();
+        assert_eq!(FontFormat::detect(&svg, ""), Some(FontFormat::Svg));
+        assert_eq!(FontFormat::detect(b"\n\n%!FontType1-1.0: X\n", ""), Some(FontFormat::Type1));
+        assert_eq!(FontFormat::detect(b"<svg><rect/></svg>", ""), None); // an SVG without a font
+        assert_eq!(FontFormat::detect(b"<svg><rect/></svg>", "svg"), Some(FontFormat::Svg)); // told by its name
+        // The extension decides when the bytes say nothing, with or without the dot, in any case.
+        for (ext, want) in [("ttf", FontFormat::Ttf), (".OTF", FontFormat::Otf), ("ttc", FontFormat::Ttc), ("woff", FontFormat::Woff),
+            ("WOFF2", FontFormat::Woff2), ("eot", FontFormat::Eot), ("svg", FontFormat::Svg), ("pfb", FontFormat::Type1),
+            ("pfa", FontFormat::Type1), ("ufo", FontFormat::Ufo), ("ufoz", FontFormat::Ufo)] {
+            assert_eq!(FontFormat::detect(b"", ext), Some(want), "{ext}");
+        }
+        assert_eq!(FontFormat::detect(b"hello", ""), None);
+        assert_eq!(FontFormat::detect(b"", "txt"), None);
+        assert_eq!(FontFormat::detect(&[], ""), None);
+        // A zip that is not a UFO.
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"hola").unwrap();
+        let plain_zip = z.finish().unwrap().into_inner();
+        assert_eq!(FontFormat::detect(&plain_zip, "zip"), None);
+        assert_eq!(FontFormat::detect(&plain_zip, "ufoz"), Some(FontFormat::Ufo));
+        assert!(read_any(b"hola", "", 0).unwrap_err().contains("No reconozco"));
+    }
+
+    #[test]
+    fn counts_the_fonts_in_a_file() {
+        let (ttf, otf) = (write_ttf(&sample()).unwrap(), write_otf(&sample()).unwrap());
+        assert_eq!(font_count(&ttf, "ttf"), 1);
+        assert_eq!(font_count(&make_ttc(&[&ttf, &otf]), "ttc"), 2);
+        assert_eq!(font_count(&woff2_collection(&[&ttf, &otf]), "woff2"), 2);
+        assert_eq!(font_count(&write_woff2(&ttf, &quick()).unwrap(), "woff2"), 1);
+        let two = "<svg><defs><font horiz-adv-x='500'><glyph unicode='a' d='M0 0L1 0L1 1Z'/></font><font horiz-adv-x='600'/></defs></svg>";
+        assert_eq!(font_count(two.as_bytes(), "svg"), 2);
+        assert_eq!(font_count(b"nothing here", ""), 0);
+        assert_eq!(font_count(&[], ""), 0);
+    }
+
+    // ── sfnt wrappers ───────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn sfnt_wrappers_give_the_same_font_back() {
+        let meta = WoffMeta {
+            vendor: "Estudio Ñandú".into(),
+            vendor_url: "https://example.com".into(),
+            license: "Uso libre & <gratis>".into(),
+            license_url: "https://example.com/licencia".into(),
+            description: "Fuente de prueba".into(),
+        };
+        let with_meta = Woff2Options { quality: 4, meta: Some(meta.clone()), ..Default::default() };
+        for (label, sfnt) in [("ttf", write_ttf(&sample()).unwrap()), ("otf", write_otf(&sample()).unwrap())] {
+            let want = read_font(&sfnt, 0).unwrap();
+            let wrapped: Vec<(&str, Vec<u8>, &str)> = vec![
+                ("woff", write_woff(&sfnt).unwrap(), "woff"),
+                ("woff+meta", write_woff_with(&sfnt, Some(&meta)).unwrap(), "woff"),
+                ("woff2", write_woff2(&sfnt, &quick()).unwrap(), "woff2"),
+                ("woff2 plain", write_woff2(&sfnt, &plain()).unwrap(), "woff2"),
+                ("woff2 best", write_woff2(&sfnt, &Woff2Options::default()).unwrap(), "woff2"),
+                ("woff2 fastest", write_woff2(&sfnt, &Woff2Options { quality: 0, ..Default::default() }).unwrap(), "woff2"),
+                ("woff2+meta", write_woff2(&sfnt, &with_meta).unwrap(), "woff2"),
+                ("eot", write_eot(&sfnt, &[]).unwrap(), "eot"),
+                ("eot+sites", write_eot(&sfnt, &["https://a.example".into(), "https://b.example".into()]).unwrap(), "eot"),
+            ];
+            for (what, bytes, ext) in wrapped {
+                let what = format!("{label} in {what}");
+                let got = read_any(&bytes, ext, 0).unwrap();
+                assert_same_glyphs(&want, &got, 0.0, true, &what);
+                assert_eq!((&got.info, &got.kerning, &got.ligatures), (&want.info, &want.kerning, &want.ligatures), "{what}");
+                // The unpacked sfnt carries the very same tables, and is itself checksummed right.
+                let unpacked = match ext {
+                    "woff" => unwrap_woff(&bytes).unwrap(),
+                    "woff2" => unwrap_woff2(&bytes, 0).unwrap(),
+                    _ => unwrap_eot(&bytes).unwrap(),
+                };
+                let (mut mine, mut theirs) = (tables_of(&unpacked), tables_of(&sfnt));
+                if ext == "woff2" && parse_woff2(&bytes).unwrap().tables.iter().any(|t| t.transformed) {
+                    // The glyph data is rebuilt, not copied: it must hold the same, which the transform shows.
+                    let canonical = |t: &BTreeMap<[u8; 4], Vec<u8>>| transform_glyf(&t[b"glyf"], &t[b"loca"], &t[b"head"], &t[b"maxp"]);
+                    assert_eq!(canonical(&mine), canonical(&theirs), "{what}: glyph data");
+                    for t in [&mut mine, &mut theirs] {
+                        t.remove(b"glyf");
+                        t.remove(b"loca");
+                    }
+                }
+                assert_eq!(mine, theirs, "{what}: tables");
+                assert_eq!(checksum(&unpacked), 0xB1B0_AFBA, "{what}: checksum");
+            }
+        }
+    }
+
+    #[test]
+    fn woff_metadata_blocks_hold_the_xml() {
+        let ttf = write_ttf(&sample()).unwrap();
+        let meta = WoffMeta {
+            vendor: "Estudio Ñandú".into(),
+            vendor_url: "https://example.com".into(),
+            license: "Uso libre & <gratis>".into(),
+            license_url: "https://example.com/l".into(),
+            description: "Prueba".into(),
+        };
+        let xml = meta_xml(&meta).unwrap();
+        for want in ["<metadata version=\"1.0\">", "<vendor name=\"Estudio Ñandú\" url=\"https://example.com\"/>", "<license url=\"https://example.com/l\">",
+            "<text>Uso libre &amp; &lt;gratis&gt;</text>", "<description>"] {
+            assert!(xml.contains(want), "{want} in {xml}");
+        }
+        assert!(roxmltree::Document::parse(&xml).is_ok());
+        assert_eq!(meta_xml(&WoffMeta::default()), None);
+        assert_eq!(write_woff_with(&ttf, None).unwrap(), write_woff(&ttf).unwrap());
+        assert_eq!(write_woff_with(&ttf, Some(&WoffMeta::default())).unwrap(), write_woff(&ttf).unwrap());
+
+        // WOFF 1.0: metadata offset, compressed and original length at bytes 24..36, 4-byte aligned.
+        let woff = write_woff_with(&ttf, Some(&meta)).unwrap();
+        let (at, packed, orig) = (rd32(&woff, 24).unwrap() as usize, rd32(&woff, 28).unwrap() as usize, rd32(&woff, 32).unwrap() as usize);
+        assert_eq!((at % 4, rd32(&woff, 8).unwrap() as usize), (0, woff.len()));
+        let text = miniz_oxide::inflate::decompress_to_vec_zlib(&woff[at..at + packed]).unwrap();
+        assert_eq!((text.len(), String::from_utf8(text).unwrap()), (orig, xml.clone()));
+        assert_eq!(rd32(&woff, 36).unwrap(), 0); // no private data
+        // WOFF 2.0: the same fields (28..40), Brotli-compressed.
+        let woff2 = write_woff2(&ttf, &Woff2Options { quality: 5, meta: Some(meta), ..Default::default() }).unwrap();
+        let (at, packed, orig) = (rd32(&woff2, 28).unwrap() as usize, rd32(&woff2, 32).unwrap() as usize, rd32(&woff2, 36).unwrap() as usize);
+        assert_eq!((at % 4, rd32(&woff2, 8).unwrap() as usize), (0, woff2.len()));
+        let text = brotli_decode(&woff2[at..at + packed], orig).unwrap();
+        assert_eq!(String::from_utf8(text).unwrap(), xml);
+        assert_eq!(rd32(&write_woff2(&ttf, &quick()).unwrap(), 28), Some(0));
+    }
+
+    #[test]
+    fn woff2_directory_follows_the_format() {
+        let ttf = write_ttf(&sample()).unwrap();
+        let w = write_woff2(&ttf, &plain()).unwrap();
+        let file = parse_woff2(&w).unwrap();
+        let tags: Vec<String> = file.tables.iter().map(|t| String::from_utf8_lossy(&t.tag).into_owned()).collect();
+        // Sorted by tag, except that loca follows glyf; nothing is transformed.
+        assert_eq!(tags.join(","), "GPOS,GSUB,OS/2,cmap,glyf,loca,head,hhea,hmtx,kern,maxp,name,post");
+        assert!(file.tables.iter().all(|t| !t.transformed));
+        // Known tags take one byte each: flag 27 is GPOS, 28 GSUB.
+        assert_eq!((w[48], WOFF2_TAGS[27], WOFF2_TAGS[28]), (27, b"GPOS", b"GSUB"));
+        // With the transform, glyf and loca are transformed (the loca to nothing) and nothing else.
+        let made = write_woff2(&ttf, &quick()).unwrap();
+        let file = parse_woff2(&made).unwrap();
+        let flagged: Vec<(&str, bool, usize)> = file.tables.iter().filter(|t| t.transformed).map(|t| (if &t.tag == b"glyf" { "glyf" } else { "loca" }, true, t.stream_len)).collect();
+        assert_eq!(flagged.len(), 2);
+        assert!(flagged[0].0 == "glyf" && flagged[0].2 > 0 && flagged[1] == ("loca", true, 0));
+        // An unknown table is written with flag 63 and its tag.
+        let mut odd: Vec<([u8; 4], Vec<u8>)> = tables_of(&ttf).into_iter().collect();
+        odd.push((*b"ZZZZ", vec![1, 2, 3, 4, 5]));
+        let odd = sfnt_from_tables(0x0001_0000, odd);
+        let packed = write_woff2(&odd, &plain()).unwrap();
+        assert!(packed.windows(5).any(|w| w == [63, b'Z', b'Z', b'Z', b'Z']));
+        assert_eq!(tables_of(&unwrap_woff2(&packed, 0).unwrap()), tables_of(&odd));
+        assert_eq!(unwrap_woff2(&write_woff2(&odd, &quick()).unwrap(), 0).unwrap().len() % 4, 0);
+    }
+
+    #[test]
+    fn woff2_glyph_transform_round_trips_and_shrinks() {
+        let canonical = |sfnt: &[u8]| {
+            let t = tables_of(sfnt);
+            transform_glyf(&t[b"glyf"], &t[b"loca"], &t[b"head"], &t[b"maxp"])
+        };
+        // Fonts with composites, hints, overlaps, long steps, every triplet class: the fixtures and a plain TTF.
+        let fixtures = [TRANSFORM_TTF.to_vec(), HMTX_TTF.to_vec(), write_ttf(&sample()).unwrap()];
+        for (k, ttf) in fixtures.iter().enumerate() {
+            let made = write_woff2(ttf, &quick()).unwrap();
+            let file = parse_woff2(&made).unwrap();
+            assert!(file.tables.iter().any(|t| &t.tag == b"glyf" && t.transformed), "font {k}");
+            let back = unwrap_woff2(&made, 0).unwrap();
+            let (want, got) = (read_font(ttf, 0).unwrap(), read_font(&back, 0).unwrap());
+            assert_same_glyphs(&want, &got, 0.0, true, &format!("font {k}"));
+            assert_eq!(canonical(&back), canonical(ttf), "font {k}: the glyph data holds the same");
+            assert!(canonical(ttf).is_some());
+        }
+        // The glyph data of the fixture, broken down: three composites with instructions, a box that
+        // differs from its points, and glyphs of every size class.
+        let t = tables_of(TRANSFORM_TTF);
+        let streams = transform_glyf(&t[b"glyf"], &t[b"loca"], &t[b"head"], &t[b"maxp"]).unwrap();
+        assert_eq!(rd16(&streams, 4), Some(13)); // glyphs
+        // A flag bit the format keeps: overlapping contours.
+        let mut overlapping = t.clone();
+        let first_simple = overlapping[b"loca"].chunks(2).map(|c| usize::from(u16::from_be_bytes([c[0], c[1]])) * 2).collect::<Vec<_>>();
+        let at = (0..13).find(|&g| first_simple[g + 1] > first_simple[g] && (rd16(&overlapping[b"glyf"], first_simple[g]).unwrap() as i16) > 0).unwrap();
+        let record = first_simple[at];
+        let ends = usize::from(rd16(&overlapping[b"glyf"], record).unwrap());
+        let flags_at = record + 10 + 2 * ends + 2 + usize::from(rd16(&overlapping[b"glyf"], record + 10 + 2 * ends).unwrap());
+        overlapping.get_mut(b"glyf").unwrap()[flags_at] |= 0x40;
+        let flagged_font = sfnt_from_tables(0x0001_0000, overlapping.into_iter().collect());
+        let made = write_woff2(&flagged_font, &quick()).unwrap();
+        let back = unwrap_woff2(&made, 0).unwrap();
+        let tb = tables_of(&back);
+        let flags_at = usize::from(rd16(&tb[b"loca"], 2 * at).unwrap()) * 2;
+        let first_flag = flags_at + 10 + 2 * ends + 2 + usize::from(rd16(&tb[b"glyf"], flags_at + 10 + 2 * ends).unwrap());
+        assert_ne!(tb[b"glyf"][first_flag] & 0x40, 0, "the overlap flag survives");
+        assert_eq!(canonical(&back), canonical(&flagged_font));
+    }
+
+    #[test]
+    fn woff2_transform_falls_back_when_glyphs_do_not_parse() {
+        let ttf = write_ttf(&sample()).unwrap();
+        let tables = tables_of(&ttf);
+        // A loca pointing past the glyph data, a glyph cut short, a glyph with a bad contour count.
+        let mut breakages: Vec<BTreeMap<[u8; 4], Vec<u8>>> = Vec::new();
+        let mut bad_loca = tables.clone();
+        let len = bad_loca[b"loca"].len();
+        bad_loca.get_mut(b"loca").unwrap()[len - 2..].copy_from_slice(&[0xFF, 0xFF]);
+        breakages.push(bad_loca);
+        let mut cut = tables.clone();
+        let glyf_len = cut[b"glyf"].len();
+        cut.get_mut(b"glyf").unwrap().truncate(glyf_len - 20);
+        breakages.push(cut);
+        let mut count = tables.clone();
+        count.get_mut(b"glyf").unwrap()[0..2].copy_from_slice(&(-2i16).to_be_bytes());
+        breakages.push(count);
+        let mut format = tables.clone();
+        format.get_mut(b"head").unwrap()[50..52].copy_from_slice(&7u16.to_be_bytes());
+        breakages.push(format);
+        for (k, broken) in breakages.into_iter().enumerate() {
+            let font = sfnt_from_tables(0x0001_0000, broken.into_iter().collect());
+            let made = write_woff2(&font, &quick()).unwrap_or_else(|e| panic!("breakage {k}: {e}"));
+            assert!(parse_woff2(&made).unwrap().tables.iter().all(|t| !t.transformed), "breakage {k}: stored as it is");
+            assert_eq!(tables_of(&unwrap_woff2(&made, 0).unwrap()), tables_of(&font), "breakage {k}");
+        }
+        // Whatever the glyph data, a transform that is made can be undone.
+        let mut seed = 0x1357_9BDFu32;
+        let glyf = tables[b"glyf"].clone();
+        let mut made = 0;
+        for _ in 0..3000 {
+            let mut copy = glyf.clone();
+            for _ in 0..(1 + seed % 5) {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let at = seed as usize % copy.len();
+                copy[at] = (seed >> 24) as u8;
+            }
+            if let Some(t) = transform_glyf(&copy, &tables[b"loca"], &tables[b"head"], &tables[b"maxp"]) {
+                made += 1;
+                let rebuilt = rebuild_glyf(&t);
+                assert!(rebuilt.is_some(), "a transform that cannot be undone");
+                // And undoing it, then transforming again, changes nothing.
+                let rebuilt = rebuilt.unwrap();
+                let again = transform_glyf(&rebuilt.glyf, &rebuilt.loca, &tables[b"head"], &tables[b"maxp"]);
+                assert_eq!(again.as_ref(), Some(&t));
+            }
+        }
+        assert!(made > 100, "{made} of 3000 scrambled glyph tables transformed");
+    }
+
+    #[test]
+    fn base128_and_255_codecs() {
+        for v in [0u32, 1, 127, 128, 300, 16383, 16384, 2_097_151, 2_097_152, 0x0FFF_FFFF, 0x1000_0000, u32::MAX] {
+            let mut bytes = Vec::new();
+            push_base128(&mut bytes, v);
+            let mut c = Cur::new(&bytes);
+            assert_eq!((c.base128(), c.at), (Some(v), bytes.len()), "{v}");
+        }
+        assert_eq!(Cur::new(&[0x80, 0x01]).base128(), None); // leading zeros are refused
+        assert_eq!(Cur::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]).base128(), None); // more than five bytes
+        assert_eq!(Cur::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0x7F]).base128(), None); // overflow
+        assert_eq!(Cur::new(&[0x81]).base128(), None); // cut short
+        for v in [0usize, 5, 252, 253, 300, 505, 506, 700, 761, 762, 5000, 65535] {
+            let mut bytes = Vec::new();
+            push_255(&mut bytes, v);
+            assert_eq!(Cur::new(&bytes).u255(), Some(v as u16), "{v}");
+        }
+        assert_eq!(Cur::new(&[253, 0x12, 0x34]).u255(), Some(0x1234));
+        assert_eq!(Cur::new(&[255, 7]).u255(), Some(260));
+        assert_eq!(Cur::new(&[254, 7]).u255(), Some(513));
+        assert_eq!(Cur::new(&[253, 1]).u255(), None);
+    }
+
+    #[test]
+    fn triplets_decode_every_size_class() {
+        let one = |flag: u8, bytes: &[u8]| decode_triplet(flag, &mut Cur::new(bytes));
+        assert_eq!(one(0, &[16]), Some((0, -16)));
+        assert_eq!(one(1, &[16]), Some((0, 16)));
+        assert_eq!(one(8, &[5]), Some((0, -(1024 + 5))));
+        assert_eq!(one(10, &[7]), Some((-7, 0)));
+        assert_eq!(one(19, &[255]), Some((1024 + 255, 0)));
+        assert_eq!(one(20, &[0x00]), Some((-1, -1)));
+        assert_eq!(one(23, &[0x34]), Some((4, 5))); // flag 23 is odd and 23 >> 1 is odd: both positive
+        assert_eq!(one(84, &[0, 0]), Some((-1, -1)));
+        assert_eq!(one(119, &[255, 255]), Some((768, 768)));
+        assert_eq!(one(120, &[0x12, 0x34, 0x56]), Some((-0x123, -0x456)));
+        assert_eq!(one(127, &[0x01, 0x02, 0x03, 0x04]), Some((0x102, 0x304)));
+        assert_eq!(one(124, &[0x01, 0x02, 0x03, 0x04]), Some((-0x102, -0x304)));
+        assert_eq!(one(5, &[]), None); // runs out of data
+        assert_eq!(one(127, &[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn woff2_transforms_made_by_fonttools_are_undone() {
+        for (what, woff2, ttf, hmtx) in [("glyf", TRANSFORM_WOFF2, TRANSFORM_TTF, false), ("hmtx", HMTX_WOFF2, HMTX_TTF, true), ("hmtx+lsb", HMTX_LSB_WOFF2, HMTX_LSB_TTF, true)] {
+            let file = parse_woff2(woff2).unwrap();
+            let transformed = |tag: &[u8; 4]| file.tables.iter().any(|t| &t.tag == tag && t.transformed);
+            assert!(transformed(b"glyf") && transformed(b"loca"), "{what}: the fixture must carry the glyf transform");
+            assert_eq!(transformed(b"hmtx"), hmtx, "{what}");
+            let unpacked = unwrap_woff2(woff2, 0).unwrap();
+            let (got, want) = (read_font(&unpacked, 0).unwrap(), read_font(ttf, 0).unwrap());
+            assert_eq!(got.glyphs.len(), 13);
+            assert_same_glyphs(&want, &got, 0.0, true, what);
+            assert_eq!((&got.info, &got.kerning), (&want.info, &want.kerning));
+            // Every table but the outlines (and head, which has a timestamp) is byte for byte what fontTools gives.
+            let (mine, theirs) = (tables_of(&unpacked), tables_of(ttf));
+            for tag in [b"hmtx", b"hhea", b"maxp", b"cmap", b"name", b"post", b"OS/2"] {
+                assert_eq!(mine[tag], theirs[tag], "{what}: {}", String::from_utf8_lossy(tag));
+            }
+            assert_eq!(mine[b"loca"].len() / 2, 14, "{what}"); // short offsets, one more than glyphs
+            assert_eq!(checksum(&unpacked), 0xB1B0_AFBA, "{what}");
+            // Composites keep their components, so they are not flattened into plain outlines.
+            let (glyf, loca) = (&mine[b"glyf"], &mine[b"loca"]);
+            let composites = (0..13)
+                .filter(|&g| {
+                    let at = usize::from(rd16(loca, 2 * g).unwrap()) * 2;
+                    let end = usize::from(rd16(loca, 2 * g + 2).unwrap()) * 2;
+                    end > at && (rd16(glyf, at).unwrap() as i16) < 0
+                })
+                .count();
+            assert_eq!(composites, 4, "{what}: Aacute, scaled, skewed and hintedcomp");
+        }
+        // Reading it through read_any, with the extension or without.
+        assert_eq!(read_any(TRANSFORM_WOFF2, "", 0).unwrap().glyphs.len(), 13);
+        let g = read_any(TRANSFORM_WOFF2, "woff2", 0).unwrap();
+        assert_eq!(glyph_named(&g, "Aacute").outline.bounding_box().y1, 870.0);
+        assert_eq!(glyph_named(&g, "wild").outline.bounding_box().x0, -6152.0);
+        assert_eq!(glyph_named(&g, "smile").unicodes, [0x1F600]);
+        assert_eq!(glyph_named(&g, "hintedcomp").outline.bounding_box().x1, 1200.0);
+    }
+
+    #[test]
+    fn woff2_collections_pick_a_font_by_index() {
+        let (ttf, otf) = (write_ttf(&sample()).unwrap(), write_otf(&sample()).unwrap());
+        let file = woff2_collection(&[&ttf, &otf]);
+        let (first, second) = (read_any(&file, "woff2", 0).unwrap(), read_any(&file, "woff2", 1).unwrap());
+        assert_same_glyphs(&first, &read_font(&ttf, 0).unwrap(), 0.0, true, "first");
+        assert_same_glyphs(&second, &read_font(&otf, 0).unwrap(), 0.0, true, "second");
+        assert_eq!(tables_of(&unwrap_woff2(&file, 1).unwrap()), tables_of(&otf));
+        assert!(read_any(&file, "woff2", 2).is_err());
+    }
+
+    // ── EOT ─────────────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn eot_headers_variants_and_refusals() {
+        let ttf = write_ttf(&sample()).unwrap();
+        let eot = write_eot(&ttf, &["https://a.example".into(), "https://b.example".into()]).unwrap();
+        assert_eq!((le32(&eot, 0).unwrap() as usize, le32(&eot, 4).unwrap() as usize), (eot.len(), ttf.len()));
+        assert_eq!((le32(&eot, 8), le32(&eot, 12), le16(&eot, 34)), (Some(0x0002_0001), Some(0), Some(0x504C)));
+        assert_eq!(&eot[eot.len() - ttf.len()..], &ttf[..]);
+        // Names and the allowed sites are UTF-16 text in the header.
+        let text: Vec<u16> = eot[..eot.len() - ttf.len()].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+        let utf16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let has = |s: &str| text.windows(utf16(s).len()).any(|w| w == utf16(s).as_slice());
+        assert!(has("Mi Fuente Ñ") && has("Mi Fuente Ñ Regular") && has("Version 1.002"));
+        let sites: Vec<u16> = [utf16("https://a.example"), vec![0], utf16("https://b.example")].concat();
+        assert!(text.windows(sites.len()).any(|w| w == sites.as_slice()));
+        assert_eq!(unwrap_eot(&eot).unwrap(), ttf);
+
+        // Obfuscated data (every byte XOR 0x50) and the older header version read the same.
+        let mut xored = eot.clone();
+        xored[12..16].copy_from_slice(&0x1000_0000u32.to_le_bytes());
+        let start = xored.len() - ttf.len();
+        xored[start..].iter_mut().for_each(|b| *b ^= 0x50);
+        assert_eq!(unwrap_eot(&xored).unwrap(), ttf);
+        let mut old = eot.clone();
+        old[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        assert_eq!(unwrap_eot(&old).unwrap(), ttf);
+        // Trailing bytes after the stated size are ignored.
+        let padded = [eot.clone(), vec![0; 7]].concat();
+        assert_eq!(unwrap_eot(&padded).unwrap(), ttf);
+
+        // MicroType Express is explained, not misread.
+        let mut mtx = eot.clone();
+        mtx[12..16].copy_from_slice(&0x4u32.to_le_bytes());
+        let message = unwrap_eot(&mtx).unwrap_err();
+        assert!(message.contains("MicroType Express") && message.contains("TTF"), "{message}");
+        assert_eq!(read_any(&mtx, "eot", 0).unwrap_err(), message);
+
+        for bad in [&eot[..20], &eot[..eot.len() - 1], &[0u8; 100][..]] {
+            assert!(unwrap_eot(bad).is_err());
+        }
+        let mut sized = eot.clone();
+        sized[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(unwrap_eot(&sized).is_err());
+        let mut other = eot;
+        let at = other.len() - ttf.len();
+        other[at] = b'Z';
+        assert!(unwrap_eot(&other).is_err());
+        assert!(write_eot(b"not a font", &[]).is_err());
+    }
+
+    #[test]
+    fn truetype_names_can_be_left_out() {
+        let with = write_ttf(&sample()).unwrap();
+        assert_eq!(write_ttf_with(&sample(), &TtfOptions::default()).unwrap(), with);
+        let without = write_ttf_with(&sample(), &TtfOptions { glyph_names: false }).unwrap();
+        assert_eq!(rd32(table(&with, b"post"), 0), Some(0x0002_0000));
+        assert_eq!(rd32(table(&without, b"post"), 0), Some(0x0003_0000));
+        assert!(without.len() < with.len());
+        let f = read_font(&without, 0).unwrap();
+        assert_eq!(f.glyphs.len(), 9);
+        assert_eq!(f.glyphs[1].unicodes, [0x41]); // the characters are still there
+    }
+
+    // ── SVG fonts ───────────────────────────────────────────────────────────────────────────
+
+    const SVG_FONT: &str = r#"<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" >
+<svg xmlns="http://www.w3.org/2000/svg">
+<metadata>Created by hand</metadata>
+<defs>
+<font id="Tiny" horiz-adv-x="600" >
+  <font-face font-family="'Tiny Sans', sans-serif" font-weight="700" font-style="italic" units-per-em="1000" ascent="800" descent="200"
+     x-height="480" cap-height="700" slope="-10" underline-position="-100" underline-thickness="50"/>
+  <missing-glyph horiz-adv-x="500" d="M50 0V700H450V0H50ZM100 50H400V650H100V50Z" />
+  <glyph glyph-name="space" unicode=" " horiz-adv-x="250" />
+  <glyph glyph-name="A" unicode="A" d="M0 0L300 700L600 0H500L300 500L100 0H0Z" />
+  <glyph glyph-name="B" unicode="B" horiz-adv-x="700" d="m 0,0 h 100 v 700 h -100 z M200 0 l 100 0 0 100 -100 0 z" />
+  <glyph glyph-name="round" unicode="o" d="M100 350A250 250 0 1 1 600 350A250 250 0 1 1 100 350Z" />
+  <glyph glyph-name="A.alt" unicode="A" d="M0 0L600 0L300 800Z" />
+  <glyph glyph-name="f" unicode="f" horiz-adv-x="300" d="M0 0H100V500H0Z" />
+  <glyph glyph-name="i" unicode="i" horiz-adv-x="200" d="M0 0H100V300H0Z" />
+  <glyph glyph-name="fi" unicode="fi" horiz-adv-x="480" d="M0 0H100V500H0ZM200 0H300V300H200Z" />
+  <glyph glyph-name="fi" unicode="&#xFB01;" horiz-adv-x="480" d="M0 0H100V500H0ZM200 0H300V300H200Z" />
+  <glyph glyph-name="initial" unicode="B" arabic-form="initial" d="M0 0L10 0L10 10Z" />
+  <glyph glyph-name="vert" unicode="V" orientation="v" d="M0 0L10 0L10 10Z" />
+  <glyph unicode="&#x1F600;" d="M0 0L100 0L50 100Z" />
+  <glyph glyph-name="curve" unicode="c" d="M0 0Q50 100 100 0T200 0C250 100 300 100 350 0S450 -100 500 0Z" />
+  <hkern u1="A" u2="B,o" k="50"/>
+  <hkern g1="f" g2="i" k="20"/>
+  <hkern u1="U+0041-0042" u2="U+006F" k="10"/>
+  <hkern u1="U+00??" g2="no-such-glyph" k="99"/>
+  <hkern u1="A" u2="B" k="0"/>
+</font>
+</defs>
+</svg>"#;
+
+    #[test]
+    fn svg_fonts_in_the_wild_style_are_read() {
+        let f = read_any(SVG_FONT.as_bytes(), "svg", 0).unwrap();
+        assert_eq!((f.info.family.as_str(), f.info.style.as_str()), ("Tiny Sans", "Bold Italic"));
+        assert_eq!((f.info.upm, f.info.ascender, f.info.descender, f.info.weight), (1000, 800, -200, 700));
+        assert_eq!((f.info.x_height, f.info.cap_height, f.info.italic_angle), (480, 700, -10.0));
+        assert_eq!((f.info.underline_position, f.info.underline_thickness), (-100, 50));
+        assert_eq!(names(&f), [".notdef", "space", "A", "B", "round", "A.alt", "f", "i", "fi", "initial", "u1F600", "curve"]);
+        let notdef = glyph_named(&f, ".notdef");
+        assert_eq!((notdef.advance, notdef.outline.bounding_box().y1, notdef.unicodes.len()), (500, 700.0, 0));
+        assert_eq!(glyph_named(&f, "space").unicodes, [0x20]);
+        assert_eq!(glyph_named(&f, "space").outline.segments().count(), 0);
+        let a = glyph_named(&f, "A");
+        assert_eq!((a.unicodes.as_slice(), a.advance), ([0x41].as_slice(), 600)); // the font's default advance
+        assert_eq!(a.outline.bounding_box(), Rect::new(0.0, 0.0, 600.0, 700.0));
+        assert_eq!(glyph_named(&f, "B").advance, 700);
+        assert_eq!(glyph_named(&f, "B").outline.elements().iter().filter(|e| matches!(e, PathEl::ClosePath)).count(), 2);
+        let round = glyph_named(&f, "round").outline.bounding_box(); // two arcs make a circle
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+        assert!(near(round.x0, 100.0) && near(round.x1, 600.0) && near(round.y0, 100.0) && near(round.y1, 600.0), "{round:?}");
+        assert!(glyph_named(&f, "curve").outline.elements().iter().any(|e| matches!(e, PathEl::CurveTo(..))));
+        // A second glyph for "A", a positional form and a vertical one claim no character or are left out.
+        assert!(glyph_named(&f, "A.alt").unicodes.is_empty() && glyph_named(&f, "initial").unicodes.is_empty());
+        assert!(f.glyphs.iter().all(|g| g.name != "vert"));
+        // "fi" twice with the same shape is one glyph with a code point and a ligature.
+        assert_eq!(glyph_named(&f, "fi").unicodes, [0xFB01]);
+        assert_eq!(f.ligatures, [(vec!["f".to_string(), "i".to_string()], "fi".to_string())]);
+        assert_eq!(glyph_named(&f, "u1F600").unicodes, [0x1F600]);
+        let pairs: Vec<(&str, &str, i16)> = f.kerning.iter().map(|k| (k.0.as_str(), k.1.as_str(), k.2)).collect();
+        assert_eq!(pairs, [("A", "B", -50), ("A", "round", -50), ("f", "i", -20), ("B", "round", -10)]);
+        // Several fonts in one file are told apart by the index.
+        let second_font = "<font id=\"Second\" horiz-adv-x=\"400\"><font-face font-family=\"Second\" units-per-em=\"2048\"/><glyph unicode=\"x\" d=\"M0 0H10V10Z\"/></font></defs>";
+        let two = SVG_FONT.replace("</defs>", second_font);
+        let second = read_any(two.as_bytes(), "svg", 1).unwrap();
+        assert_eq!((second.info.family.as_str(), second.info.upm, names(&second)), ("Second", 2048, vec![".notdef", "x"]));
+        assert_eq!(second.glyphs[0].advance, 1024);
+        assert!(read_any(two.as_bytes(), "svg", 2).unwrap_err().contains("ninguna fuente"));
+        assert!(read_any(b"<svg><rect/></svg>", "svg", 0).is_err());
+        assert!(read_any(b"<svg><font", "svg", 0).is_err());
+    }
+
+    #[test]
+    fn svg_fonts_round_trip() {
+        let mut src = sample();
+        src.glyphs[3].unicodes = vec![0x20, 0xA0]; // space, twice
+        src.glyphs.push(glyph("a&b<c>", Some(0x26), 400, polygon(&[(0., 0.), (100., 0.), (0., 100.)]))); // text XML must escape
+        let svg = write_svg_font(&src, true);
+        assert!(roxmltree::Document::parse_with_options(&svg, xml_options()).is_ok());
+        let got = read_any(svg.as_bytes(), "svg", 0).unwrap();
+        assert_eq!(got.glyphs.len(), 10);
+        for g in &src.glyphs {
+            let back = glyph_named(&got, &g.name);
+            assert_eq!((back.advance, &back.unicodes), (g.advance, &g.unicodes), "{}", g.name);
+            assert!(boxes_match(&g.outline, &back.outline, 0.001), "{}", g.name);
+        }
+        assert_eq!(got.glyphs[0].name, ".notdef");
+        assert_eq!(got.info.family, "Mi Fuente Ñ");
+        assert_eq!((got.info.upm, got.info.ascender, got.info.descender, got.info.x_height), (1000, 800, -200, 480));
+        assert_eq!(got.kerning, [("A".to_string(), "V".to_string(), -80), ("V".to_string(), "A".to_string(), -60)]);
+        assert_eq!(got.ligatures, [(vec!["f".to_string(), "i".to_string()], "fi".to_string())]);
+        assert_eq!(glyph_named(&got, "space").unicodes, [0x20, 0xA0]);
+        // Kerning can be left out.
+        assert!(!write_svg_font(&src, false).contains("hkern"));
+        assert!(read_any(write_svg_font(&src, false).as_bytes(), "svg", 0).unwrap().kerning.is_empty());
+        // And an SVG font becomes a real font.
+        assert_eq!(read_font(&write_ttf(&got).unwrap(), 0).unwrap().glyphs.len(), got.glyphs.len());
+    }
+
+    // ── Type 1 ──────────────────────────────────────────────────────────────────────────────
+
+    /// A Type 1 charstring from words: numbers and operator names.
+    fn charstring_of(words: &str) -> Vec<u8> {
+        const OPS: &[(&str, &[u8])] = &[
+            ("hstem", &[1]), ("vstem", &[3]), ("vmoveto", &[4]), ("rlineto", &[5]), ("hlineto", &[6]), ("vlineto", &[7]),
+            ("rrcurveto", &[8]), ("closepath", &[9]), ("callsubr", &[10]), ("return", &[11]), ("hsbw", &[13]), ("endchar", &[14]),
+            ("rmoveto", &[21]), ("hmoveto", &[22]), ("vhcurveto", &[30]), ("hvcurveto", &[31]), ("dotsection", &[12, 0]),
+            ("seac", &[12, 6]), ("sbw", &[12, 7]), ("div", &[12, 12]), ("callothersubr", &[12, 16]), ("pop", &[12, 17]),
+            ("setcurrentpoint", &[12, 33]),
+        ];
+        let mut out = Vec::new();
+        for w in words.split_whitespace() {
+            match w.parse::<i32>() {
+                Ok(v) => t1_number(&mut out, v),
+                Err(_) => out.extend_from_slice(OPS.iter().find(|o| o.0 == w).unwrap_or_else(|| panic!("operator {w}")).1),
+            }
+        }
+        out
+    }
+
+    fn type1_head(encoding: &str) -> String {
+        format!(
+            "%!PS-AdobeFont-1.0: Prueba 1.0\n/FontInfo 8 dict dup begin\n/version (001.002) readonly def\n/FamilyName (Prueba) readonly def\n\
+             /FullName (Prueba Bold Italic) readonly def\n/Weight (Bold) readonly def\n/ItalicAngle -12 def\n/UnderlinePosition -100 def\n\
+             /UnderlineThickness 50 def\nend readonly def\n/FontName /Prueba-BoldItalic def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n\
+             {encoding}\ncurrentdict end\ncurrentfile eexec\n"
+        )
+    }
+
+    /// The clear head and the private dictionary of a font whose glyph programs are written as words.
+    fn type1_from(programs: &[(&str, &str)], encoding: &str) -> (String, Vec<u8>) {
+        let coded: Vec<(String, Vec<u8>)> = programs.iter().map(|(n, w)| (n.to_string(), charstring_of(w))).collect();
+        let refs: Vec<(&str, &[u8])> = coded.iter().map(|(n, c)| (n.as_str(), c.as_slice())).collect();
+        (type1_head(encoding), t1_private_dict(&refs))
+    }
+
+    /// The same font as a PFB: text segment, binary segment, trailer segment, end.
+    fn pfb_of(head: &str, private: &[u8]) -> Vec<u8> {
+        let sealed = t1_encrypt(private, T1_EEXEC_KEY, &[0; 4]);
+        let trailer = format!("{}cleartomark\n", format!("{}\n", "0".repeat(64)).repeat(8));
+        let mut out = Vec::new();
+        for (kind, data) in [(1u8, head.as_bytes()), (2, &sealed[..]), (1, trailer.as_bytes())] {
+            out.extend([0x80, kind]);
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        out.extend([0x80, 3]);
+        out
+    }
+
+    #[test]
+    fn type1_ciphers_are_inverse() {
+        let data: Vec<u8> = (0..=255).collect();
+        for key in [T1_EEXEC_KEY, T1_CHARSTRING_KEY] {
+            assert_eq!(t1_decrypt(&t1_encrypt(&data, key, &[1, 2, 3, 4]), key, 4), data);
+        }
+        let sealed = t1_encrypt(b"dup /Private", T1_EEXEC_KEY, &[0; 4]);
+        assert_eq!(t1_decrypt(&sealed, T1_EEXEC_KEY, 4), b"dup /Private");
+        assert_ne!(sealed[4..], b"dup /Private"[..]);
+    }
+
+    #[test]
+    fn type1_programs_flex_hints_division_and_accents() {
+        let programs = [
+            (".notdef", "0 250 hsbw endchar"),
+            // A box; a hint replacement call (subroutine 3 does nothing) and a division.
+            ("A", "0 600 hsbw 3 1 3 callothersubr pop callsubr 100 0 rmoveto 600 2 div hlineto 300 vlineto -300 hlineto closepath endchar"),
+            // A short bar with its own left side bearing of 50.
+            ("acute", "50 200 hsbw 0 400 rmoveto 100 hlineto 50 vlineto -100 hlineto closepath endchar"),
+            // A on a different side bearing, with the accent moved to x = 10 + 400 − 50 = 360, y = 100.
+            ("Aacute", "10 600 hsbw 50 400 100 65 194 seac"),
+            // A flex: seven moves recorded by subroutine 2 between 1 and 0, ending at (400, 100).
+            (
+                "flexy",
+                "0 500 hsbw 100 100 rmoveto 1 callsubr 150 0 rmoveto 2 callsubr -100 0 rmoveto 2 callsubr 50 40 rmoveto 2 callsubr \
+                 50 0 rmoveto 2 callsubr 50 0 rmoveto 2 callsubr 50 -40 rmoveto 2 callsubr 50 0 rmoveto 2 callsubr 50 400 100 0 callsubr \
+                 0 -100 rlineto -300 0 rlineto closepath endchar",
+            ),
+            // Curves of the three kinds, and sbw.
+            ("curvy", "10 20 700 0 sbw 0 0 rmoveto 100 50 50 100 100 0 rrcurveto 100 50 50 100 vhcurveto 50 50 100 100 hvcurveto closepath endchar"),
+        ];
+        let (head, private) = type1_from(&programs, "/Encoding StandardEncoding def");
+        for (what, file) in [("pfa", t1_pfa(&head, &private)), ("pfb", pfb_of(&head, &private))] {
+            let f = read_any(&file, "", 0).unwrap();
+            assert_eq!(names(&f), [".notdef", "A", "acute", "Aacute", "flexy", "curvy"], "{what}");
+            assert_eq!((f.info.family.as_str(), f.info.style.as_str(), f.info.version.as_str()), ("Prueba", "Bold Italic", "001.002"), "{what}");
+            assert_eq!((f.info.weight, f.info.italic_angle, f.info.upm), (700, -12.0, 1000), "{what}");
+            // The tables want the top of the underline: the middle (−100) plus half the thickness.
+            assert_eq!((f.info.underline_position, f.info.underline_thickness), (-75, 50), "{what}");
+            let a = glyph_named(&f, "A");
+            assert_eq!(a.advance, 600);
+            assert_eq!(a.outline.bounding_box(), Rect::new(100.0, 0.0, 400.0, 300.0), "{what}");
+            assert_eq!(a.unicodes, [0x41]);
+            assert_eq!(glyph_named(&f, "acute").outline.bounding_box(), Rect::new(50.0, 400.0, 150.0, 450.0));
+            assert_eq!(glyph_named(&f, "acute").unicodes, [0xB4]);
+            let aacute = glyph_named(&f, "Aacute");
+            assert_eq!((aacute.advance, aacute.unicodes.as_slice()), (600, [0xC1].as_slice()));
+            assert_eq!(aacute.outline.bounding_box(), Rect::new(100.0, 0.0, 510.0, 550.0), "{what}");
+            let flex = glyph_named(&f, "flexy");
+            let curves = flex.outline.elements().iter().filter(|e| matches!(e, PathEl::CurveTo(..))).count();
+            assert_eq!(curves, 2, "{what}: a flex is two curves");
+            assert_eq!(flex.outline.bounding_box(), Rect::new(100.0, 0.0, 400.0, 140.0), "{what}");
+            let curvy = glyph_named(&f, "curvy");
+            assert_eq!(curvy.advance, 700);
+            assert_eq!(curvy.outline.elements().iter().filter(|e| matches!(e, PathEl::CurveTo(..))).count(), 3);
+            assert_eq!(curvy.outline.elements()[0], PathEl::MoveTo(Point::new(10.0, 20.0))); // sbw puts the start there
+            assert_eq!(f.glyphs[0].name, ".notdef");
+            // And a Type 1 font can be made a TrueType one.
+            assert_eq!(read_font(&write_ttf(&f).unwrap(), 0).unwrap().glyphs.len(), 6);
+        }
+    }
+
+    #[test]
+    fn type1_encodings_and_names_give_code_points() {
+        let shape = "0 500 hsbw 10 0 rmoveto 100 hlineto 100 vlineto closepath endchar";
+        let programs = [(".notdef", "0 250 hsbw endchar"), ("customname", shape), ("uni20AC", shape), ("u1F600", shape), ("A.sc", shape),
+            ("f_i", "0 500 hsbw endchar"), ("Delta", "0 500 hsbw endchar")];
+        let custom = "/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 65 /customname put\ndup 8#101 /A.sc put\nreadonly def";
+        let (head, private) = type1_from(&programs, custom);
+        let f = read_any(&t1_pfa(&head, &private), "pfa", 0).unwrap();
+        let cp = |n: &str| glyph_named(&f, n).unicodes.clone();
+        assert_eq!(cp("customname"), [0xF041]); // not in the Adobe list: its code in the private use area
+        assert_eq!(cp("uni20AC"), [0x20AC]);
+        assert_eq!(cp("u1F600"), [0x1F600]);
+        assert!(cp("A.sc").is_empty()); // 8#101 is 65 as well, but that code point is already taken
+        assert!(cp("f_i").is_empty());
+        assert_eq!(cp("Delta"), [0x2206]);
+        assert_eq!(unicode_for_name("eacute"), Some(0xE9));
+        assert_eq!(unicode_for_name("uni00e9"), Some(0xE9));
+        assert_eq!(unicode_for_name("u0041"), Some(0x41));
+        assert_eq!(unicode_for_name("uD800"), None);
+        assert_eq!(unicode_for_name("umacron"), Some(0x16B));
+        assert_eq!(unicode_for_name("nonsense"), None);
+        assert_eq!(unicode_for_name("a1"), None);
+        assert_eq!(standard_encoding_name(65), Some("A"));
+        assert_eq!(standard_encoding_name(194), Some("acute"));
+        assert_eq!(standard_encoding_name(39), Some("quoteright"));
+        assert_eq!(standard_encoding_name(96), Some("quoteleft"));
+        assert_eq!(standard_encoding_name(251), Some("germandbls"));
+        assert_eq!(standard_encoding_name(128), None);
+        assert_eq!(standard_encoding_name(10), None);
+    }
+
+    #[test]
+    fn type1_files_from_other_encoders_read_the_same() {
+        // fontTools wrote these (a binary PFB; PFAs with hex or binary eexec and CR line ends) from the font below.
+        let want = read_font(TRANSFORM_TTF, 0).unwrap();
+        for (what, bytes, ext) in [("pfb", TYPE1_PFB, "pfb"), ("hex pfa", TYPE1_HEX_PFA, "pfa"), ("binary pfa", TYPE1_BIN_PFA, "")] {
+            let got = read_any(bytes, ext, 0).unwrap();
+            assert_eq!(names(&got), names(&want), "{what}");
+            assert_eq!((got.info.family.as_str(), got.info.style.as_str()), ("Fixture", "Regular"), "{what}");
+            for (g, w) in got.glyphs.iter().zip(&want.glyphs) {
+                assert_eq!(g.advance, w.advance, "{what}: {}", g.name);
+                assert!(boxes_match(&g.outline, &w.outline, 1.0), "{what}: {}", g.name);
+            }
+            // Code points survive for the names the Adobe list knows (and not for "smile" and the like).
+            assert_eq!(glyph_named(&got, "A").unicodes, [0x41]);
+            assert_eq!(glyph_named(&got, "Aacute").unicodes, [0xC1]);
+            assert!(glyph_named(&got, "smile").unicodes.is_empty());
+        }
+    }
+
+    fn head_str(head: &[u8]) -> &str {
+        std::str::from_utf8(head).unwrap()
+    }
+
+    #[test]
+    fn type1_writing_reads_back() {
+        let src = sample();
+        let pfa = write_type1(&src).unwrap();
+        assert!(pfa.starts_with(b"%!PS-AdobeFont-1.0: MiFuenteN-Regular 1.002\n"));
+        assert!(pfa.ends_with(b"cleartomark\n"));
+        assert!(pfa.is_ascii());
+        let (want, got) = (read_font(&write_ttf(&src).unwrap(), 0).unwrap(), read_any(&pfa, "pfa", 0).unwrap());
+        assert_same_glyphs(&want, &got, 1.0, false, "type 1");
+        for g in &got.glyphs {
+            if g.name != "smile" {
+                assert_eq!(g.unicodes, glyph_named(&want, &g.name).unicodes, "{}", g.name);
+            } else {
+                assert!(g.unicodes.is_empty()); // the Adobe list has no name for it
+            }
+        }
+        // Names are written in ASCII, as PostScript wants.
+        assert_eq!((got.info.family.as_str(), got.info.style.as_str(), got.info.upm), ("Mi Fuente N", "Regular", 1000));
+        assert_eq!((got.info.underline_position, got.info.underline_thickness), (-120, 60));
+        assert!(got.kerning.is_empty() && got.ligatures.is_empty());
+        // Another em size writes a FontMatrix that reads back.
+        let big = FontData { info: FontInfo { upm: 2048, ..src.info.clone() }, ..sample() };
+        let back = read_any(&write_type1(&big).unwrap(), "pfa", 0).unwrap();
+        assert_eq!(back.info.upm, 2048);
+        assert_same_glyphs(&read_font(&write_ttf(&big).unwrap(), 0).unwrap(), &back, 1.0, false, "2048 em");
+        // The binary PFB form of the same font.
+        let (head, _) = pfa.split_at(find_bytes(&pfa, b"currentfile eexec\n").unwrap() + 18);
+        let (_, secret) = t1_split(&pfa).unwrap();
+        let pfb = pfb_of(head_str(head), &t1_decrypt(&secret, T1_EEXEC_KEY, 4));
+        assert_same_glyphs(&got, &read_any(&pfb, "", 0).unwrap(), 0.0, true, "pfb");
+        assert!(write_type1(&FontData { info: FontInfo { upm: 5, ..Default::default() }, ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn type1_damage_is_refused_or_contained() {
+        let pfa = write_type1(&sample()).unwrap();
+        assert!(read_type1(b"%!PS-AdobeFont-1.0: x\n").is_err()); // no glyphs
+        assert!(read_type1(&pfa[..200]).is_err()); // cut inside the header
+        assert!(read_type1(&[0x80, 1, 0xFF, 0xFF, 0xFF, 0xFF]).is_err()); // a segment longer than the file
+        assert!(read_type1(b"").is_err());
+        // A subroutine that calls itself is cut: the glyph stays empty instead of hanging.
+        let program = charstring_of("0 500 hsbw 4 callsubr endchar");
+        let mut private = t1_private_dict(&[(".notdef", &program[..]), ("A", &program[..])]);
+        let sealed = t1_encrypt(&charstring_of("4 callsubr return"), T1_CHARSTRING_KEY, &[0; 4]);
+        let mut entry = format!("dup 4 {} RD ", sealed.len()).into_bytes();
+        entry.extend_from_slice(&sealed);
+        entry.extend_from_slice(b" NP\n");
+        let at = find_bytes(&private, b"ND\n2 index").unwrap();
+        private.splice(at..at, entry);
+        let f = read_type1(&t1_pfa(&type1_head("/Encoding StandardEncoding def"), &private)).unwrap();
+        assert_eq!(names(&f), [".notdef", "A"]);
+        assert!(glyph_named(&f, "A").outline.segments().next().is_none());
+    }
+
+    // ── UFO ─────────────────────────────────────────────────────────────────────────────────
+
+    fn dict(items: Vec<(&str, Plist)>) -> Plist {
+        ufo_dict(items)
+    }
+
+    fn glif(body: &str) -> Vec<u8> {
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{body}").into_bytes()
+    }
+
+    /// A UFO 2 laid out by hand: GLIF 1 and 2 glyphs, components, groups, features.
+    fn ufo2_files() -> HashMap<String, Vec<u8>> {
+        let s = |v: &str| Plist::Str(v.to_string());
+        let n = |v: f64| Plist::Real(v);
+        let i = |v: i64| Plist::Int(v);
+        let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut put = |name: &str, data: Vec<u8>| {
+            files.insert(name.to_string(), data);
+        };
+        put("metainfo.plist", plist_bytes(&dict(vec![("creator", s("test")), ("formatVersion", i(2))])));
+        put(
+            "fontinfo.plist",
+            plist_bytes(&dict(vec![
+                ("familyName", s("Ufo Test")), ("styleName", s("Bold")), ("versionMajor", i(2)), ("versionMinor", i(5)), ("unitsPerEm", n(2000.0)),
+                ("ascender", i(1600)), ("descender", i(-400)), ("xHeight", i(1000)), ("capHeight", n(1400.0)), ("italicAngle", n(-8.5)),
+                ("openTypeOS2WeightClass", i(700)), ("openTypeOS2WidthClass", n(5.0)), ("openTypeHheaLineGap", i(100)),
+                ("postscriptUnderlinePosition", i(-200)), ("postscriptUnderlineThickness", i(80)), ("copyright", s("© Prueba")),
+                ("openTypeNameDesigner", s("Diseñadora")),
+            ])),
+        );
+        let contents = [
+            (".notdef", "_notdef.glif"), ("A", "A_.glif"), ("acute", "acute.glif"), ("Aacute", "A_acute.glif"), ("B", "B_.glif"),
+            ("o", "o.glif"), ("Double", "D_ouble.glif"), ("space", "space.glif"), ("loop1", "loop1.glif"), ("loop2", "loop2.glif"),
+            ("missing", "missing.glif"),
+        ];
+        put("glyphs/contents.plist", plist_bytes(&Plist::Dict(contents.iter().map(|(a, b)| (a.to_string(), s(b))).collect())));
+        put("glyphs/_notdef.glif", glif("<glyph name=\".notdef\" format=\"2\"><advance width=\"1000\"/><outline><contour>\
+            <point x=\"100\" y=\"0\" type=\"line\"/><point x=\"900\" y=\"0\" type=\"line\"/><point x=\"900\" y=\"1400\" type=\"line\"/><point x=\"100\" y=\"1400\" type=\"line\"/>\
+            </contour></outline></glyph>"));
+        put("glyphs/A_.glif", glif("<glyph name=\"A\" format=\"1\"><advance width=\"1400\"/><unicode hex=\"0041\"/><outline><contour>\
+            <point x=\"0\" y=\"0\" type=\"line\"/><point x=\"600\" y=\"1400\" type=\"line\"/><point x=\"1200\" y=\"0\" type=\"line\"/></contour></outline></glyph>"));
+        put("glyphs/acute.glif", glif("<glyph name=\"acute\" format=\"2\"><advance width=\"400\"/><unicode hex=\"00B4\"/><outline><contour>\
+            <point x=\"0\" y=\"0\" type=\"line\"/><point x=\"100\" y=\"0\" type=\"line\"/><point x=\"130\" y=\"0\"/><point x=\"160\" y=\"40\"/>\
+            <point x=\"160\" y=\"100\" type=\"curve\" smooth=\"yes\"/><point x=\"0\" y=\"100\" type=\"line\"/></contour></outline></glyph>"));
+        put("glyphs/A_acute.glif", glif("<glyph name=\"Aacute\" format=\"2\"><advance width=\"1400\"/><unicode hex=\"00C1\"/><outline>\
+            <component base=\"A\"/><component base=\"acute\" xScale=\"1\" yScale=\"1\" xOffset=\"250\" yOffset=\"1500\"/></outline></glyph>"));
+        put("glyphs/B_.glif", glif("<glyph name=\"B\" format=\"1\"><advance width=\"1300\"/><unicode hex=\"0042\"/><outline>\
+            <contour><point x=\"0\" y=\"0\" type=\"move\"/><point x=\"800\" y=\"0\" type=\"line\"/><point x=\"800\" y=\"800\" type=\"line\"/></contour>\
+            <contour><point x=\"100\" y=\"100\" type=\"offcurve\"/><point x=\"200\" y=\"100\" type=\"offcurve\"/><point x=\"200\" y=\"200\" type=\"offcurve\"/>\
+            <point x=\"100\" y=\"200\" type=\"offcurve\"/></contour><contour><point x=\"5\" y=\"5\" type=\"move\"/></contour></outline></glyph>"));
+        put("glyphs/o.glif", glif("<glyph name=\"o\" format=\"2\"><advance width=\"1000\"/><unicode hex=\"006F\"/><unicode hex=\"0041\"/><outline><contour>\
+            <point x=\"250\" y=\"0\" type=\"qcurve\"/><point x=\"500\" y=\"0\"/><point x=\"500\" y=\"500\"/><point x=\"250\" y=\"500\" type=\"qcurve\"/>\
+            <point x=\"0\" y=\"500\"/><point x=\"0\" y=\"0\"/></contour></outline></glyph>"));
+        put("glyphs/D_ouble.glif", glif("<glyph name=\"Double\" format=\"2\"><advance width=\"900\"/><outline>\
+            <component base=\"Aacute\" xScale=\"0.5\" yScale=\"0.5\" xOffset=\"10\" yOffset=\"20\"/><component base=\"nothing\"/></outline></glyph>"));
+        put("glyphs/space.glif", glif("<glyph name=\"space\" format=\"2\"><advance width=\"500\"/><unicode hex=\"0020\"/></glyph>"));
+        put("glyphs/loop1.glif", glif("<glyph name=\"loop1\" format=\"2\"><advance width=\"1\"/><outline><component base=\"loop2\"/></outline></glyph>"));
+        put("glyphs/loop2.glif", glif("<glyph name=\"loop2\" format=\"2\"><advance width=\"1\"/><outline><component base=\"loop1\"/></outline></glyph>"));
+        put("glyphs/missing.glif", b"this is not xml".to_vec());
+        put("lib.plist", plist_bytes(&dict(vec![("public.glyphOrder", Plist::Array(vec![s(".notdef"), s("o"), s("A"), s("ghost")]))])));
+        put("groups.plist", plist_bytes(&dict(vec![
+            ("public.kern1.A", Plist::Array(vec![s("A"), s("Aacute")])),
+            ("public.kern2.O", Plist::Array(vec![s("o"), s("B")])),
+        ])));
+        put("kerning.plist", plist_bytes(&dict(vec![
+            ("public.kern1.A", dict(vec![("public.kern2.O", i(-40)), ("space", i(-5))])),
+            ("Aacute", dict(vec![("o", i(-10)), ("public.kern2.O", n(0.0))])),
+            ("B", dict(vec![("public.kern2.O", i(-20))])),
+            ("nothere", dict(vec![("A", i(-1))])),
+        ])));
+        put(
+            "features.fea",
+            b"# comment\nlanguagesystem DFLT dflt;\nfeature kern { pos A B -10; } kern;\nfeature liga {\n    sub A o by B; # a ligature\n    sub o o by Double;\n    sub [A B] o by B;\n} liga;\n"
+                .to_vec(),
+        );
+        files
+    }
+
+    #[test]
+    fn ufo2_is_read_with_components_groups_and_features() {
+        let f = read_ufo(&UfoSource::Files(ufo2_files())).unwrap();
+        // Listed glyphs first (.notdef, o, A), then the others in the order of contents.plist.
+        assert_eq!(names(&f), [".notdef", "o", "A", "acute", "Aacute", "B", "Double", "space", "loop1", "loop2"]);
+        assert_eq!((f.info.family.as_str(), f.info.style.as_str(), f.info.version.as_str()), ("Ufo Test", "Bold", "2.005"));
+        assert_eq!((f.info.upm, f.info.ascender, f.info.descender, f.info.line_gap), (2000, 1600, -400, 100));
+        assert_eq!((f.info.x_height, f.info.cap_height, f.info.italic_angle, f.info.weight, f.info.width), (1000, 1400, -8.5, 700, 5));
+        assert_eq!((f.info.underline_position, f.info.underline_thickness), (-200, 80));
+        assert_eq!((f.info.copyright.as_str(), f.info.designer.as_str()), ("© Prueba", "Diseñadora"));
+        assert_eq!(glyph_named(&f, "A").outline.bounding_box(), Rect::new(0.0, 0.0, 1200.0, 1400.0));
+        assert_eq!(glyph_named(&f, "acute").outline.bounding_box(), Rect::new(0.0, 0.0, 160.0, 100.0));
+        assert!(glyph_named(&f, "acute").outline.elements().iter().any(|e| matches!(e, PathEl::CurveTo(..))));
+        // Components: A plus the accent moved by (250, 1500), and a scaled copy of that.
+        let aacute = glyph_named(&f, "Aacute");
+        assert_eq!((aacute.advance, aacute.outline.bounding_box()), (1400, Rect::new(0.0, 0.0, 1200.0, 1600.0)));
+        assert_eq!(glyph_named(&f, "Double").outline.bounding_box(), Rect::new(10.0, 20.0, 610.0, 820.0));
+        // An open contour is closed, an all-off-curve contour is a loop, a lone move is an anchor.
+        let b = glyph_named(&f, "B");
+        assert_eq!(b.outline.bounding_box(), Rect::new(0.0, 0.0, 800.0, 800.0));
+        assert_eq!(b.outline.elements().iter().filter(|e| matches!(e, PathEl::MoveTo(_))).count(), 2);
+        assert_eq!(b.outline.elements().iter().filter(|e| matches!(e, PathEl::QuadTo(..))).count(), 4);
+        let o = glyph_named(&f, "o");
+        assert_eq!(o.outline.bounding_box(), Rect::new(0.0, 0.0, 500.0, 500.0));
+        assert_eq!(o.outline.elements().iter().filter(|e| matches!(e, PathEl::QuadTo(..))).count(), 4);
+        // "o" lists U+0041 too and comes first in the glyph order, so it keeps it; A is left without.
+        assert_eq!(o.unicodes, [0x6F, 0x41]);
+        assert!(glyph_named(&f, "A").unicodes.is_empty());
+        assert_eq!(glyph_named(&f, "B").unicodes, [0x42]);
+        // The loop of components ends; a broken glyph file is skipped.
+        assert!(glyph_named(&f, "loop1").outline.segments().next().is_none());
+        assert!(f.glyphs.iter().all(|g| g.name != "missing"));
+        // Kerning: group pairs, a glyph exception beating them, a zero exception removing one.
+        let mut pairs: Vec<(&str, &str, i16)> = f.kerning.iter().map(|k| (k.0.as_str(), k.1.as_str(), k.2)).collect();
+        pairs.sort();
+        assert_eq!(pairs, [("A", "B", -40), ("A", "o", -40), ("A", "space", -5), ("Aacute", "o", -10), ("Aacute", "space", -5), ("B", "B", -20), ("B", "o", -20)]);
+        assert_eq!(f.ligatures, [(vec!["A".to_string(), "o".to_string()], "B".to_string()), (vec!["o".to_string(), "o".to_string()], "Double".to_string())]);
+        // The font becomes a TrueType font.
+        let back = read_font(&write_ttf(&f).unwrap(), 0).unwrap();
+        assert_eq!(back.glyphs.len(), f.glyphs.len());
+        assert_eq!(back.kerning.len(), 7);
+    }
+
+    #[test]
+    fn ufo3_picks_its_default_layer_and_protects_paths() {
+        let mut files = ufo2_files();
+        let s = |v: &str| Plist::Str(v.to_string());
+        files.insert("metainfo.plist".into(), plist_bytes(&dict(vec![("creator", s("test")), ("formatVersion", Plist::Int(3))])));
+        let layers = Plist::Array(vec![Plist::Array(vec![s("Background"), s("glyphs.background")]), Plist::Array(vec![s("public.default"), s("glyphs.main")])]);
+        files.insert("layercontents.plist".into(), plist_bytes(&layers));
+        let moved: Vec<(String, Vec<u8>)> = files.iter().filter(|(k, _)| k.starts_with("glyphs/")).map(|(k, v)| (k.replacen("glyphs/", "glyphs.main/", 1), v.clone())).collect();
+        files.retain(|k, _| !k.starts_with("glyphs/"));
+        files.extend(moved);
+        files.insert("glyphs.background/contents.plist".into(), plist_bytes(&Plist::Dict(vec![("Z".into(), s("Z_.glif"))])));
+        let f = read_ufo(&UfoSource::Files(files.clone())).unwrap();
+        assert_eq!(f.glyphs.len(), 10);
+        // A layer name that climbs out of the folder is not followed (the default "glyphs" is not there).
+        files.insert("layercontents.plist".into(), plist_bytes(&Plist::Array(vec![Plist::Array(vec![s("public.default"), s("../glyphs.main")])])));
+        assert!(read_ufo(&UfoSource::Files(files)).is_err());
+        assert!(!plain_name("../x") && !plain_name("a/b") && !plain_name("") && !plain_name("..") && plain_name("a.glif"));
+        assert!(read_ufo(&UfoSource::Files(HashMap::new())).unwrap_err().contains("metainfo"));
+    }
+
+    #[test]
+    fn ufo_glyph_file_names_follow_the_rules() {
+        let mut taken = HashSet::new();
+        let mut name = |n: &str| ufo_file_name(n, &mut taken);
+        assert_eq!(name("a"), "a.glif");
+        assert_eq!(name("A"), "A_.glif");
+        assert_eq!(name("Ab"), "A_b.glif");
+        assert_eq!(name(".notdef"), "_notdef.glif");
+        assert_eq!(name("a/b:c"), "a_b_c.glif");
+        assert_eq!(name("con"), "_con.glif");
+        assert_eq!(name("Con.alt"), "C_on.alt.glif");
+        assert_eq!(name("aux.alt"), "_aux.alt.glif");
+        assert_eq!(name("Ñ"), "Ñ_.glif");
+        // "a_b" is taken once the case is ignored ("Ab" is A_b): it gets a counter, and again.
+        assert_eq!(name("a_b"), "a_b000000000000001.glif");
+        assert_eq!(name("a_b"), "a_b000000000000002.glif");
+        assert_eq!(name("A_b"), "A__b.glif");
+        let long = "x".repeat(400);
+        let first = name(&long);
+        assert!(first.len() <= 255 && first.ends_with(".glif"), "{}", first.len());
+        let second = name(&long);
+        assert!(second.len() <= 255 && second != first);
+    }
+
+    #[test]
+    fn ufo_writing_reads_back_through_every_path() {
+        let src = sample();
+        let files = write_ufo(&src);
+        let paths: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        for want in ["metainfo.plist", "fontinfo.plist", "layercontents.plist", "lib.plist", "glyphs/contents.plist", "kerning.plist", "features.fea",
+            "glyphs/_notdef.glif", "glyphs/A_.glif", "glyphs/space.glif", "glyphs/fi.glif", "glyphs/smile.glif"] {
+            assert!(paths.contains(&want), "{want} in {paths:?}");
+        }
+        assert_eq!(paths.len(), paths.iter().copied().collect::<HashSet<&str>>().len());
+        assert_eq!(paths.iter().filter(|p| p.ends_with(".glif")).count(), 9);
+        let text = |p: &str| String::from_utf8(files.iter().find(|f| f.0 == p).unwrap().1.clone()).unwrap();
+        assert!(text("glyphs/A_.glif").contains("<glyph name=\"A\" format=\"2\">") && text("glyphs/A_.glif").contains("<unicode hex=\"0041\"/>"));
+        assert!(text("glyphs/smile.glif").contains("<unicode hex=\"1F600\"/>"));
+        assert!(text("features.fea").contains("sub f i by fi;"));
+        assert!(text("fontinfo.plist").contains("<key>familyName</key>") && text("fontinfo.plist").contains("Mi Fuente Ñ"));
+        let lib = plist_parse(&files.iter().find(|f| f.0 == "lib.plist").unwrap().1).unwrap();
+        let Some(Plist::Array(order)) = lib.get("public.glyphOrder") else { panic!("no glyph order") };
+        assert_eq!(order.first().and_then(Plist::text), Some(".notdef"));
+
+        let want = read_font(&write_ttf(&src).unwrap(), 0).unwrap();
+        let from_zip = read_any(&write_ufoz(&src).unwrap(), "ufoz", 0).unwrap();
+        assert_same_glyphs(&want, &from_zip, 1.0, true, "ufoz");
+        assert_eq!((&from_zip.kerning, &from_zip.ligatures), (&want.kerning, &want.ligatures));
+        assert_eq!((from_zip.info.family.as_str(), from_zip.info.version.as_str(), from_zip.info.upm), ("Mi Fuente Ñ", "1.002", 1000));
+        assert_eq!((from_zip.info.designer.as_str(), from_zip.info.license.as_str(), from_zip.info.description.as_str()), ("Estudio Ñandú", "Uso libre", "Fuente de prueba"));
+        assert_eq!((from_zip.info.x_height, from_zip.info.line_gap, from_zip.info.underline_position), (480, 90, -120));
+        // The same files in a folder, and in a zip without the .ufo folder or with junk beside it.
+        let dir = std::env::temp_dir().join(format!("presscraft-fontfile-{}.ufo", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, data) in &files {
+            let full = dir.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, data).unwrap();
+        }
+        let from_dir = read_ufo_dir(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_same_glyphs(&from_zip, &from_dir.unwrap(), 0.0, true, "folder");
+        assert!(read_ufo_dir(&dir).is_err());
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (path, data) in &files {
+            z.start_file(path.as_str(), options).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.start_file("__MACOSX/._metainfo.plist", options).unwrap();
+        z.write_all(b"junk").unwrap();
+        let flat = read_any(&z.finish().unwrap().into_inner(), "ufoz", 0).unwrap();
+        assert_same_glyphs(&from_zip, &flat, 0.0, true, "flat zip");
+        assert!(read_any(b"", "ufo", 0).unwrap_err().contains("carpeta"));
+    }
+
+    #[test]
+    fn ufo_outlines_survive_writing() {
+        // Shapes of every kind, with a start point that is not the first corner.
+        let mut path = BezPath::new();
+        path.move_to((0., 0.));
+        path.line_to((100., 0.));
+        path.quad_to((150., 0.), (150., 50.));
+        path.curve_to((150., 100.), (100., 150.), (50., 150.));
+        path.line_to((0., 100.));
+        path.close_path();
+        path.move_to((20., 20.));
+        path.curve_to((30., 20.), (40., 30.), (40., 40.));
+        path.curve_to((40., 50.), (30., 60.), (20., 60.));
+        path.curve_to((10., 60.), (0., 50.), (0., 40.));
+        path.curve_to((0., 30.), (10., 20.), (20., 20.)); // ends on its start point
+        path.close_path();
+        let f = FontData { glyphs: vec![glyph("shape", Some(0x41), 300, path.clone())], ..Default::default() };
+        let back = read_any(&write_ufoz(&f).unwrap(), "ufoz", 0).unwrap();
+        let got = &glyph_named(&back, "shape").outline;
+        assert_eq!(got.bounding_box(), path.bounding_box());
+        assert_eq!(got.elements().iter().filter(|e| matches!(e, PathEl::CurveTo(..))).count(), 5);
+        assert_eq!(got.elements().iter().filter(|e| matches!(e, PathEl::QuadTo(..))).count(), 1);
+        assert!((got.area().abs() - path.area().abs()).abs() < 1e-6, "{} vs {}", got.area(), path.area());
+        // Duplicate and empty names are made unique and kept.
+        let twice = FontData {
+            glyphs: vec![glyph("a", Some(0x61), 100, BezPath::new()), glyph("a", Some(0x62), 100, BezPath::new()), glyph("", None, 100, BezPath::new())],
+            ..Default::default()
+        };
+        let back = read_any(&write_ufoz(&twice).unwrap(), "ufoz", 0).unwrap();
+        assert_eq!(names(&back), [".notdef", "a", "a.1", "glyph"]);
+    }
+
+    #[test]
+    fn plists_round_trip() {
+        let value = dict(vec![
+            ("text", Plist::Str("a < b & \"c\" ñ".into())),
+            ("int", Plist::Int(-7)),
+            ("real", Plist::Real(-8.5)),
+            ("yes", Plist::Bool(true)),
+            ("no", Plist::Bool(false)),
+            ("list", Plist::Array(vec![Plist::Int(1), Plist::Array(vec![]), dict(vec![])])),
+            ("nested", dict(vec![("deep", Plist::Array(vec![Plist::Str(String::new())]))])),
+        ]);
+        assert_eq!(plist_parse(&plist_bytes(&value)), Some(value));
+        assert_eq!(plist_parse(b"<plist><dict><key>a</key></dict></plist>"), None);
+        assert_eq!(plist_parse(b"not xml"), None);
+        assert_eq!(plist_parse(b"<html/>"), None);
+        // Absurd nesting is cut at a fixed depth instead of recursing without end.
+        let deep = format!("<plist>{}{}</plist>", "<array>".repeat(5000), "</array>".repeat(5000));
+        let mut depth = 0;
+        let mut at = plist_parse(deep.as_bytes());
+        while let Some(Plist::Array(mut items)) = at {
+            depth += 1;
+            at = items.pop();
+        }
+        assert!((20..=26).contains(&depth), "{depth}");
+    }
+
+    // ── Hostile input ───────────────────────────────────────────────────────────────────────
+
+    /// Feeds `read` every prefix (each `step` bytes) and scrambled copies of `bytes`; nothing may panic.
+    fn hammer(bytes: &[u8], step: usize, rounds: usize, seed: &mut u32, read: &dyn Fn(&[u8])) {
+        for cut in (0..bytes.len()).step_by(step) {
+            read(&bytes[..cut]);
+        }
+        for _ in 0..rounds {
+            let mut copy = bytes.to_vec();
+            for _ in 0..(1 + *seed % 6) {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 17;
+                *seed ^= *seed << 5;
+                let at = *seed as usize % copy.len();
+                copy[at] = (*seed >> 24) as u8;
+            }
+            read(&copy);
+        }
+    }
+
+    #[test]
+    fn damaged_files_never_panic() {
+        let mut seed = 0x9E37_79B9u32;
+        let ttf = write_ttf(&sample()).unwrap();
+        let svg = write_svg_font(&sample(), true).into_bytes();
+        let pfa = write_type1(&sample()).unwrap();
+        let ufoz = write_ufoz(&sample()).unwrap();
+        let eot = write_eot(&ttf, &["https://a.example".into()]).unwrap();
+        let woff2 = write_woff2(&ttf, &quick()).unwrap();
+        let woff = write_woff(&ttf).unwrap();
+        let collection = woff2_collection(&[&ttf, &ttf]);
+        hammer(&woff, 29, 400, &mut seed, &|b| {
+            let _ = unwrap_woff(b);
+        });
+        for file in [&woff2, &collection, &HMTX_LSB_WOFF2.to_vec(), &TRANSFORM_WOFF2.to_vec()] {
+            hammer(file, 7, 600, &mut seed, &|b| {
+                let _ = unwrap_woff2(b, 0);
+                let _ = unwrap_woff2(b, 1);
+                let _ = woff2_font_count(b);
+            });
+        }
+        hammer(&eot, 17, 400, &mut seed, &|b| {
+            let _ = unwrap_eot(b);
+        });
+        hammer(&svg, 997, 150, &mut seed, &|b| {
+            let _ = read_svg_font(b, 0);
+            let _ = svg_font_count(b);
+        });
+        hammer(SVG_FONT.as_bytes(), 31, 400, &mut seed, &|b| {
+            let _ = read_svg_font(b, 0);
+        });
+        for file in [&pfa, &TYPE1_PFB.to_vec(), &TYPE1_BIN_PFA.to_vec()] {
+            hammer(file, 53, 250, &mut seed, &|b| {
+                let _ = read_type1(b);
+            });
+        }
+        hammer(&ufoz, 97, 150, &mut seed, &|b| {
+            let _ = read_ufoz(b);
+        });
+        let files = ufo2_files();
+        for (name, data) in &files {
+            for _ in 0..60 {
+                let mut broken = data.clone();
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let at = seed as usize % broken.len();
+                broken[at] = (seed >> 24) as u8;
+                broken.truncate(1 + (seed as usize >> 8) % data.len());
+                let mut copy = files.clone();
+                copy.insert(name.clone(), broken);
+                let _ = read_ufo(&UfoSource::Files(copy));
+            }
+        }
+        // The same through the public door, where a panic would be caught but must not happen anyway.
+        for (bytes, ext) in [(&woff2, "woff2"), (&eot, "eot"), (&svg, "svg"), (&pfa, "pfa"), (&ufoz, "ufoz"), (&ttf, "ttf")] {
+            for cut in (0..bytes.len()).step_by(bytes.len() / 20 + 1) {
+                let _ = read_any(&bytes[..cut], ext, 0);
+                let _ = font_count(&bytes[..cut], ext);
+            }
+        }
+    }
+
+    #[test]
+    fn decompression_bombs_are_refused_quickly() {
+        let start = std::time::Instant::now();
+        // WOFF2: a table claiming 3 GB, then 200 MB behind a stream that is tiny, then four of 100 MB.
+        let mut directory = vec![0u8]; // cmap, untransformed
+        push_base128(&mut directory, 3_000_000_000);
+        assert!(unwrap_woff2(&raw_woff2(0x0001_0000, 1, &directory, &[0x3B]), 0).is_err());
+        let mut directory = vec![0u8];
+        push_base128(&mut directory, 200 << 20);
+        let packed = brotli_encode(&[7u8; 100], 1).unwrap();
+        assert!(unwrap_woff2(&raw_woff2(0x0001_0000, 1, &directory, &packed), 0).is_err());
+        let mut directory = Vec::new();
+        for tag in 0..4u8 {
+            directory.push(tag);
+            push_base128(&mut directory, 100 << 20);
+        }
+        assert!(unwrap_woff2(&raw_woff2(0x0001_0000, 4, &directory, &packed), 0).is_err());
+        // A glyf transform that says it has 65535 glyphs and a few bytes of data.
+        let mut transformed = vec![0u8, 0, 0, 0, 0xFF, 0xFF, 0, 0];
+        transformed.extend([0u8; 28]);
+        let mut directory = vec![10u8];
+        push_base128(&mut directory, 1000);
+        push_base128(&mut directory, transformed.len() as u32);
+        directory.push(11);
+        push_base128(&mut directory, 0);
+        push_base128(&mut directory, 0);
+        let packed = brotli_encode(&transformed, 1).unwrap();
+        assert!(unwrap_woff2(&raw_woff2(0x0001_0000, 2, &directory, &packed), 0).is_err());
+        // WOFF 1.0: a table of 1 GB.
+        let mut woff = write_woff(&write_ttf(&sample()).unwrap()).unwrap();
+        woff[44 + 12..44 + 16].copy_from_slice(&(1u32 << 30).to_be_bytes());
+        assert!(unwrap_woff(&woff).is_err());
+        // XML with nested entities (the "billion laughs"): refused by the parser, not expanded.
+        let mut xml = String::from("<?xml version=\"1.0\"?><!DOCTYPE svg [<!ENTITY a0 \"lol\">");
+        for k in 1..10 {
+            xml += &format!("<!ENTITY a{k} \"{}\">", format!("&a{};", k - 1).repeat(10));
+        }
+        xml += "]><svg><font horiz-adv-x=\"1\"><glyph glyph-name=\"&a9;\" unicode=\"a\"/></font></svg>";
+        assert!(read_svg_font(xml.as_bytes(), 0).is_err());
+        assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+    }
+
+    // ── Real files on this machine (skipped where they are not) ─────────────────────────────
+
+    const GIDOCGEN: &str = "/opt/local/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/site-packages/gidocgen/templates/basic";
+    const FONTAWESOME: &str = "/Applications/Graphisoft/Archicad 29 (Intel-based Mac)/Cineware/resource/modules/licensing.module/html/my/assets/css/libs/fontawesome/webfonts";
+    const FAMILYTREE: &str = "/Applications/MacFamilyTree 10.app/Contents/Frameworks/MacFamilyTreeCore.framework/Versions/A/Resources/WebSiteExport/Themes";
+    const URW: &str = "/opt/local/share/fonts/urw-fonts";
+    const ADOBE_FONTS: &str = "/Applications/Adobe Illustrator 2027/Adobe Illustrator.app/Contents/Required/PDFL Resource/Resource/Fonts";
+
+    fn real(path: &str) -> Option<Vec<u8>> {
+        let bytes = std::fs::read(path).ok();
+        if bytes.is_none() {
+            eprintln!("skipped, no such file here: {path}");
+        }
+        bytes
+    }
+
+    #[test]
+    fn real_woff2_files_equal_their_woff_twins() {
+        let cases = [(GIDOCGEN, "RedHatText-Regular"), (GIDOCGEN, "RedHatDisplay-BoldItalic"), (GIDOCGEN, "RedHatDisplay-Black"),
+            (FONTAWESOME, "fa-solid-900"), (FONTAWESOME, "fa-brands-400"), (FONTAWESOME, "fa-regular-400")];
+        for (dir, stem) in cases {
+            let (Some(woff2), Some(woff)) = (real(&format!("{dir}/{stem}.woff2")), real(&format!("{dir}/{stem}.woff"))) else { continue };
+            let (a, b) = (read_any(&woff2, "woff2", 0).unwrap(), read_any(&woff, "woff", 0).unwrap());
+            assert!(a.glyphs.len() > 100);
+            assert_same_glyphs(&b, &a, 0.0, true, stem);
+            for (x, y) in a.glyphs.iter().zip(&b.glyphs) {
+                assert_eq!(x.outline.segments().count(), y.outline.segments().count(), "{stem}: {}", x.name);
+            }
+            assert_eq!((&a.kerning, &a.ligatures, &a.info), (&b.kerning, &b.ligatures, &b.info), "{stem}");
+        }
+        // Writing it again: the glyph transform pays off on a real font, and what it makes reads back.
+        for stem in ["RedHatText-Regular", "RedHatDisplay-Bold"] {
+            let Some(woff2) = real(&format!("{GIDOCGEN}/{stem}.woff2")) else { continue };
+            let sfnt = unwrap_woff2(&woff2, 0).unwrap();
+            let slow = |transform| write_woff2(&sfnt, &Woff2Options { quality: 8, transform, ..Default::default() }).unwrap();
+            let (stored, transformed) = (slow(false), slow(true));
+            assert!(transformed.len() * 100 < stored.len() * 97, "{stem}: {} vs {}", transformed.len(), stored.len());
+            let (want, got) = (read_font(&sfnt, 0).unwrap(), read_any(&transformed, "woff2", 0).unwrap());
+            assert_same_glyphs(&want, &got, 0.0, true, stem);
+            assert_eq!((&got.kerning, &got.ligatures), (&want.kerning, &want.ligatures));
+            let tables = |b: &[u8]| tables_of(&unwrap_woff2(b, 0).unwrap());
+            let (before, after) = (tables(&woff2), tables(&transformed));
+            let canonical = |t: &BTreeMap<[u8; 4], Vec<u8>>| transform_glyf(&t[b"glyf"], &t[b"loca"], &t[b"head"], &t[b"maxp"]).unwrap();
+            assert_eq!(canonical(&before), canonical(&after), "{stem}: the glyph data holds the same");
+        }
+        let segoe = "/Applications/Microsoft Word.app/Contents/Resources/sdx/FA000000203/OfflineFiles";
+        for (dir, stem) in [(GIDOCGEN, "RedHatText-Medium"), (segoe, "Segoe-Sans-Text_0ba95e3ed3ce668e54e76445bc4d720e")] {
+            if let Some(bytes) = real(&format!("{dir}/{stem}.woff2")) {
+                let f = read_any(&bytes, "", 0).unwrap();
+                assert!(f.glyphs.len() > 50 && f.info.upm > 0 && !f.info.family.is_empty());
+                assert!(f.glyphs.iter().filter(|g| g.outline.segments().next().is_some()).count() > 40);
+            }
+        }
+    }
+
+    #[test]
+    fn real_eot_files_read_and_compressed_ones_are_explained() {
+        for stem in ["fa-solid-900", "fa-brands-400", "fa-regular-400"] {
+            let (Some(eot), Some(woff)) = (real(&format!("{FONTAWESOME}/{stem}.eot")), real(&format!("{FONTAWESOME}/{stem}.woff"))) else { continue };
+            let (a, b) = (read_any(&eot, "eot", 0).unwrap(), read_any(&woff, "woff", 0).unwrap());
+            assert_same_glyphs(&b, &a, 0.0, true, stem);
+        }
+        for path in ["Scroll/Images/AlexBrush-Regular", "Water/Images/JosefinSans-Light", "Clean/Images/GenR102", "Pink/Images/OFLGoudyStMTT"] {
+            if let Some(eot) = real(&format!("{FAMILYTREE}/{path}.eot")) {
+                let f = read_any(&eot, "eot", 0).unwrap();
+                assert!(f.glyphs.len() > 150 && f.glyphs[0].name == ".notdef" && !f.info.family.is_empty(), "{path}");
+            }
+        }
+        let bootstrap = "/Applications/Panels.app/Contents/Resources/GCDWebServer_GCDWebServers.bundle/Contents/Resources/GCDWebUploader.bundle/Contents/Resources/fonts/glyphicons-halflings-regular.eot";
+        if let Some(eot) = real(bootstrap) {
+            assert!(read_any(&eot, "eot", 0).unwrap_err().contains("MicroType Express"));
+        }
+    }
+
+    #[test]
+    fn real_type1_fonts_read() {
+        if let Some(pfb) = real(&format!("{URW}/n019003l.pfb")) {
+            let f = read_any(&pfb, "pfb", 0).unwrap();
+            assert_eq!((f.info.family.as_str(), f.info.style.as_str(), f.info.weight, f.info.upm), ("Nimbus Sans L", "Regular", 400, 1000));
+            assert_eq!(f.glyphs.len(), 563);
+            let a = glyph_named(&f, "A");
+            assert_eq!((a.advance, a.unicodes.as_slice()), (667, [0x41].as_slice()));
+            assert_eq!(a.outline.bounding_box(), Rect::new(17.0, 0.0, 653.0, 729.0));
+            // Accented letters are `seac` composites of two other glyphs.
+            let aacute = glyph_named(&f, "Aacute");
+            assert_eq!((aacute.advance, aacute.unicodes.as_slice()), (667, [0xC1].as_slice()));
+            assert_eq!(aacute.outline.bounding_box(), Rect::new(17.0, 0.0, 653.0, 939.0));
+            assert_eq!(glyph_named(&f, "Euro").unicodes, [0x20AC]);
+            assert_eq!(glyph_named(&f, "fi").unicodes, [0xFB01]);
+            assert_eq!(f.glyphs[0].name, ".notdef");
+            assert_eq!((f.info.x_height, f.info.cap_height), (524, 729));
+        }
+        if let Some(pfb) = real(&format!("{URW}/s050000l.pfb")) {
+            let f = read_any(&pfb, "pfb", 0).unwrap();
+            assert_eq!(glyph_named(&f, "alpha").unicodes, [0x3B1]);
+            assert_eq!(glyph_named(&f, "alpha").advance, 631);
+            assert_eq!(glyph_named(&f, "summation").unicodes, [0x2211]);
+        }
+        // A Multiple Master font: its blended outlines stay inside the font's own bounding box.
+        if let Some(pfb) = real(&format!("{ADOBE_FONTS}/zx______.pfb")) {
+            let f = read_any(&pfb, "pfb", 0).unwrap();
+            assert_eq!(f.glyphs.len(), 230);
+            let boxes = f.glyphs.iter().filter(|g| g.outline.segments().next().is_some()).map(|g| g.outline.bounding_box());
+            let union = boxes.reduce(|a, b| a.union(b)).unwrap();
+            assert!(union.x0 >= -190.0 && union.y0 >= -263.0 && union.x1 <= 1153.0 && union.y1 <= 864.0, "{union:?}");
+            assert!(union.y0 < -260.0 && union.x1 > 1150.0 && union.y1 > 860.0, "{union:?}");
+            assert!(glyph_named(&f, "A").advance > 300 && glyph_named(&f, "A").advance < 900);
+        }
     }
 }

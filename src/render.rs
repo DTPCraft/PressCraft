@@ -277,7 +277,7 @@ fn numbered_story(s: &crate::model::Story, n: u32) -> crate::model::Story {
     let mut s = s.clone();
     let num = n.to_string();
     for p in &mut s.paras {
-        while let Some(ci) = p.text.chars().position(|c| c == '#') {
+        while let Some(ci) = p.text.chars().position(|c| c == '#' || c == crate::model::FIELD_PAGE) {
             let f = p.fmt_at(ci).clone();
             p.delete(ci, ci + 1);
             p.insert(ci, &num, f);
@@ -722,7 +722,7 @@ fn draw_content(ctx: &Ctx, n: &Node, target: &mut Pixmap, xf: Affine, clip: Opti
             }
             let numbered = ctx.page_number.get().and_then(|num| {
                 let s = ctx.doc.story(tdata.story)?;
-                s.paras.iter().any(|p| p.text.contains('#')).then(|| crate::text::layout_story(ctx.doc, ctx.fonts, &numbered_story(s, num)))
+                s.paras.iter().any(|p| p.text.contains('#') || p.text.contains(crate::model::FIELD_PAGE)).then(|| crate::text::layout_story(ctx.doc, ctx.fonts, &numbered_story(s, num)))
             });
             let fl = match &numbered {
                 Some(l) => l.frame(n.id),

@@ -389,6 +389,20 @@ pub(crate) fn corner_picker(ui: &mut egui::Ui, pal: &crate::theme::Pal, current:
     out
 }
 
+/// An ornamental corner's own setting: how far it reaches out or cuts in ("Forma"), or for the
+/// shells and the teeth how many there are ("Repeticiones"). The new shape (0–100) when changed.
+pub(crate) fn corner_shape_slider(ui: &mut egui::Ui, k: CornerKind) -> Option<u8> {
+    let v = k.shape()?;
+    if let Some(n) = k.repeats() {
+        let mut f = n as f32;
+        let changed = crate::theme::pslider(ui, "Repeticiones", &mut f, 2.0..=10.0, "", 0, false).tip("Cuántas conchas o dientes tiene la esquina (en el Lienzo, su tirador redondo)").changed();
+        return changed.then(|| (((f.round() - 2.0) / 8.0) * 100.0).round().clamp(0.0, 100.0) as u8);
+    }
+    let mut f = v as f32;
+    let changed = crate::theme::pslider(ui, "Forma", &mut f, 0.0..=100.0, " %", 0, false).tip("Cuánto sale o entra el adorno de la esquina (en el Lienzo, su tirador redondo)").changed();
+    changed.then(|| f.round() as u8)
+}
+
 fn color_button(ui: &mut egui::Ui, c: &mut Rgba) -> bool {
     crate::colorui::edit(ui, c)
 }
@@ -1565,13 +1579,12 @@ impl App {
                 // An ornamental corner's shape (also dragged with its round handle on the Lienzo).
                 let now = ck.unwrap_or([CornerKind::Rounded; 4]);
                 let which: Vec<usize> = if each && !chosen_k.is_empty() { chosen_k.clone() } else { (0..4).collect() };
-                if let Some((k, v)) = which.first().map(|i| now[*i]).and_then(|k| k.shape().map(|v| (k, v))) {
-                    let mut f = v as f32;
-                    if crate::theme::pslider(ui, "Forma", &mut f, 0.0..=100.0, " %", 0, false).tip("Cuánto sale o entra el adorno de la esquina (en el Lienzo, su tirador redondo)").changed() {
+                if let Some(k) = which.first().map(|i| now[*i]).filter(|k| k.shape().is_some()) {
+                    if let Some(v) = corner_shape_slider(ui, k) {
                         let mut nk = now;
                         for i in &which {
                             if nk[*i].same(k) {
-                                nk[*i] = nk[*i].with_shape(f.round() as u8);
+                                nk[*i] = nk[*i].with_shape(v);
                             }
                         }
                         *ck = Some(nk);
@@ -2140,6 +2153,8 @@ impl App {
                     fold_section(ui, &pal, "prop-char", "Carácter", true, |ui| self.panel_character(ui));
                 }
             }
+            // A table chosen with a text tool (a click in its cells): Tabla's cards.
+            Tool::ArtText | Tool::FrameText if table.is_some() && sel.len() == 1 && !editing_text => self.table_palette(ui),
             _ if matches!(tool, Tool::ArtText | Tool::FrameText) || editing_text => {
                 section(ui, &pal, "Carácter", None, |ui| self.panel_character(ui));
                 section(ui, &pal, "Párrafo", None, |ui| self.panel_paragraph(ui));

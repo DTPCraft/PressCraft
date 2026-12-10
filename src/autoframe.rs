@@ -81,7 +81,7 @@ pub fn install(doc: &mut Document, af: AutoFrame) {
         frames.push(n.id);
         put_on_page(doc, page, n);
     }
-    doc.stories.push(Story { id: sid, paras: vec![Para::new("", &style, cf, pf)], frames });
+    doc.stories.push(Story::new(sid, vec![Para::new("", &style, cf, pf)], frames));
 }
 
 /// Is `id` an automatic frame?

@@ -428,6 +428,104 @@ página es el bastidor.
 - Android: se usan las fuentes del sistema (/system/fonts) para Math y los códigos; el teclado
   escribe y el botón derecho abre el menú contextual (parche en vendor/winit).
 
+## Pedidos del 9 de diciembre de 2026 (hechos el mismo día)
+
+- Orden de los modos: Draw, Form y Pixel (los que están activos al empezar), luego AI, Board,
+  Chart, Code, Deck, Graph, Font, Math, Pack, Stitch y Trace (Board y Trace no estaban en la
+  lista: van en su sitio alfabético). ⌃1…⌃9 siguen ese orden; los demás no tienen atajo.
+- Maquetación y texto, revisando de nuevo Affinity e InDesign (notas en
+  research/observe/2026-12-09/notes-text.md):
+  - Notas al pie (al pie de la columna, con filete) y notas al final (tras el texto, con su
+    título), con sus opciones (numeración, inicio, reinicio por Lienzo, antes/después del
+    número, superíndice, estilo, filete, espacios). Se insertan, editan y eliminan.
+  - Tabla de contenido desde estilos de párrafo (con niveles, relleno y número de Lienzo), que
+    se actualiza.
+  - Opciones de estilo de párrafo (todos los atributos de Carácter y Párrafo, «Basado en» y
+    «Estilo siguiente») y de carácter (cada atributo marcado o no, «Basado en»). Un cambio de
+    estilo llega a los estilos basados en él y a su texto, salvo lo cambiado a mano. Eliminar
+    estilos no utilizados; importar estilos de texto de un DOCX, ODT, RTF o documento de
+    PressCraft.
+  - Listas con niveles (1.1, 1.2.1), aumentar y reducir nivel, reiniciar numeración.
+  - Cuadrícula base (Documento › Cuadrícula base…, Ver › Cuadrícula base) y párrafos alineados
+    con ella (todas las líneas o la primera).
+  - Estilos anidados y estilos GREP en el párrafo; Buscar y reemplazar con GREP ($1…).
+  - Bordes de párrafo, opciones de subrayado y tachado (grosor, desplazamiento, color, doble),
+    resaltado, empezar en el Lienzo siguiente, impar o par.
+  - Campos: número de Lienzo, número de Lienzos, fecha y título del documento.
+  - Buscar fuente (las del documento, las que faltan) y reemplazarla en todo.
+  - Hipervínculos (⌘K): se aplican al texto y quedan activos en los PDF exportados.
+- Importar textos: Archivo › Abrir (documento nuevo de Form con su tamaño, márgenes, columnas,
+  encabezado y pie en el Lienzo maestro y los Lienzos que haga falta) y Archivo › Colocar (en el
+  cursor, en el marco elegido o en un marco nuevo que añade Lienzos) de DOCX/DOCM/DOTX, ODT/OTT,
+  FODT, RTF y TXT. Sus estilos pasan a estilos de párrafo y de carácter de PressCraft (con
+  «Basado en» y «Estilo siguiente», nombres de Word y LibreOffice en español), con lo que el
+  estilo ya exista se puede traer con otro nombre, redefinir el del documento o usar el del
+  documento. También: formato directo, listas con niveles, tablas (celdas combinadas,
+  encabezados), imágenes, notas al pie y al final, saltos de página y de columna, tabulaciones
+  con relleno, campos de número de página, hipervínculos y comillas tipográficas.
+- Aún no: índice, referencias cruzadas, notas al margen, abarcar/dividir columnas, corrección
+  ortográfica, control de cambios y editor de artículos.
+
+## Pedidos del 9 de diciembre de 2026, segunda tanda (hechos el mismo día)
+
+- FontCraft: el fallo era de PressCraft. La lista de estilos de la fila de fuente quedaba tapada
+  para Accesibilidad por las filas siguientes y muchos botones no tenían nombre; ahora la fila de
+  fuente se dibuja la última, los botones de icono llevan su nombre y un estilo elegido por
+  Accesibilidad no se pierde si el menú se cierra a la vez. La causa principal (10 de diciembre):
+  Craft Anything abre el programa suelto (target/debug/PressCraft), sin identificador de app, y
+  FontCraft busca la app `app.presscraft`; ahora PressCraft, abierto suelto en macOS, se vuelve a
+  abrir desde un PressCraft.app junto a sí mismo. Probado en vivo: FontCraft aplica Georgia Bold.
+- Los avisos rojos de egui («First use of widget ID…») que se veían en la compilación de
+  depuración ya no se muestran (solo con PRESSCRAFT_DEBUG_IDS) y se corrigió el choque de los
+  selectores de alineación de las tablas.
+- Tablas (Board y marcos de texto, con el mismo comportamiento):
+  - Se crean arrastrando en el Lienzo con Celdas el área que ocuparán; luego aparece «Crear
+    tabla». Un clic sin arrastrar muestra en las opciones de herramienta «Defina el área de la
+    tabla, arrastrando el puntero.»
+  - «Trazado de celda» como LibreOffice: disposición de líneas (sin bordes, solo exterior,
+    exterior y horizontales, exterior y todas las interiores, exterior sin cambiar las
+    interiores) y «Definido por el usuario» (cada línea se pone o se quita con un clic), estilo
+    de línea (continua, punteada, discontinua, raya y punto, doble, fina y gruesa…), color,
+    anchura y márgenes internos con «Sincronizar»; para las celdas elegidas o toda la tabla.
+  - Propiedades propias de cada celda: relleno, alineación horizontal y vertical, tipografía
+    (fuente, estilo, tamaño y color), líneas y márgenes. Tipografía y alineación vertical de la
+    tabla.
+  - «Insertar tabla en el texto» abre primero «Crear tabla» (General, Opciones, Estilos); la
+    tabla toma el ancho de la columna donde se crea (menos las sangrías) y nunca lo rebasa. Con
+    la herramienta de texto, un clic en una celda escribe en ella y arrastrar elige celdas.
+- Herramienta Relleno: patrón, textura, puntos y procedimental se editan sobre el objeto (mover,
+  tamaño, giro; arrastrar coloca y orienta el motivo). Nuevos: 10 patrones, 8 texturas, 6
+  formas de puntos y 8 procedimentales.
+- Esquinas: fuera Elegante, Escalonada, Ondulada y Pétalo; el tirador de Concha (y de Dientes)
+  cuenta repeticiones; nuevas: Muesca recta, Pestaña, Dientes, Voluta y Cúspide.
+- «Crear contornos» pasa a Objeto (encima de «Contornear trazado») y al menú contextual;
+  «Contornear trazado» deja un contorno limpio (sin solapes, bucles ni nodos sobrantes) y el
+  relleno como otro objeto sin trazo.
+- Las órdenes que no aplican a la selección aparecen desactivadas en los menús, el menú
+  contextual y las opciones de Selección.
+- Texto › Revisión (modo Form, primera opción): Ortografía (sugerencias, ignorar, añadir al
+  diccionario, corregir todo), Revisión automática (subrayado ondulado), Sinónimos, Idioma,
+  Contador de palabras, Corrección automática, Texto automático, Numeración de párrafos (por
+  niveles de título), Numeración de renglones y Configuración de notas al pie. Usa los
+  diccionarios de LibreOffice, ONLYOFFICE o del sistema.
+- Paleta Estilos en la barra Capas (Capas · Lienzos · Estilos), con Nuevo, Actualizar y Eliminar
+  estilo de párrafo y de carácter; un estilo nuevo abre sus opciones (nombre, basado en) y se
+  aplica al aceptar.
+- Índices como en LibreOffice: tabla de contenido, índice alfabético (entradas marcadas en el
+  texto, claves, separadores alfabéticos, entradas combinadas), de ilustraciones, de tablas, de
+  objetos y definido por el usuario.
+- Deck al estilo de Sozi: las vistas se agrandan o reducen desde sus esquinas conservando la
+  proporción (16:9, 16:10, 4:3, 3:2, 21:9, 1:1, 9:16 o personalizada) y se giran; transiciones
+  vuelo, directa, fundido, fundido a negro y corte, con ritmo y alejamiento; opciones de la
+  presentación (transición por omisión, barra, lista de vistas, zoom con el ratón, fondo) también
+  en la página web exportada.
+- Font: abrir y guardar TTF, OTF, WOFF, WOFF2, EOT, fuentes SVG, PostScript Type 1 y UFO.
+- Abrir archivos de otros programas vectoriales: SVGZ, EMF y WMF, DXF, EPS/PS y ODG/FODG (como
+  dibujos editables, con sus capas y textos). Aún no: VSDX (Visio) y Sketch, que piden exportar a
+  SVG o PDF.
+- Guardar y Guardar como preguntan el tipo de PDF: PDF/X-4 (preimpresión, por omisión), PDF/A-3b o
+  PDF 1.7; todos se siguen editando en PressCraft.
+
 ## Plataformas
 
 - macOS (Apple Silicon e Intel), Windows (x64 y ARM64) y Linux (amd64 y arm64): compilan en

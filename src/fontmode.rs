@@ -228,9 +228,50 @@ pub fn font_data(doc: &Document) -> Option<crate::fontfile::FontData> {
     Some(crate::fontfile::FontData { info, glyphs, kerning, ligatures: vec![] })
 }
 
+/// The formats a font is exported in: name, extension and what it's for.
+pub const FONT_FORMATS: [(&str, &str, &str); 8] = [
+    ("TrueType (TTF)", "ttf", "La fuente para cualquier sistema"),
+    ("OpenType CFF (OTF)", "otf", "OpenType con curvas cúbicas (PostScript)"),
+    ("WOFF", "woff", "Para páginas web, comprimida"),
+    ("WOFF 2.0", "woff2", "Para páginas web, la más pequeña"),
+    ("Embedded OpenType (EOT)", "eot", "Para Internet Explorer"),
+    ("Fuente SVG", "svg", "Glifos como trazados SVG"),
+    ("PostScript Type 1 (PFA)", "pfa", "Para programas antiguos de PostScript"),
+    ("UFO comprimido (UFOZ)", "ufoz", "Para seguir editándola en otros editores de fuentes"),
+];
+
+/// What «Exportar» writes: the format and its options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontExport {
+    pub format: usize,
+    pub glyph_names: bool,
+    pub quality: u8,
+    pub transform: bool,
+    pub meta: crate::fontfile::WoffMeta,
+    pub sites: String,
+    pub kerning: bool,
+}
+
+impl Default for FontExport {
+    fn default() -> Self {
+        FontExport { format: 0, glyph_names: true, quality: 11, transform: true, meta: Default::default(), sites: String::new(), kerning: true }
+    }
+}
+
 /// A font file opened to edit: a Lienzo per glyph with its outline as a shape.
 pub fn import_font(bytes: &[u8], title: &str) -> Result<Document, String> {
-    let fd = crate::fontfile::read_font(bytes, 0)?;
+    import_font_as(bytes, "", title)
+}
+
+/// A font file of any format the Font mode reads (TTF, OTF, TTC, WOFF, WOFF2, EOT, SVG fonts,
+/// PostScript Type 1, UFO zipped), told by its content and then by its extension `ext`.
+pub fn import_font_as(bytes: &[u8], ext: &str, title: &str) -> Result<Document, String> {
+    let fd = crate::fontfile::read_any(bytes, ext, 0)?;
+    font_document(fd, title)
+}
+
+/// A font as a document to edit: a Lienzo per glyph with its outline as a shape.
+pub fn font_document(fd: crate::fontfile::FontData, title: &str) -> Result<Document, String> {
     let mut doc = new_font_document(title, "");
     doc.pages.clear();
     let fp = FontProject {
@@ -408,16 +449,72 @@ impl App {
             self.font_preview(ui, &fp);
         });
         section(ui, &pal, "Exportar", None, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (label, ext, tip) in [("TTF", "ttf", "TrueType: la fuente para cualquier sistema"), ("OTF", "otf", "OpenType con curvas cúbicas (CFF)"), ("WOFF", "woff", "Para páginas web")] {
-                    if ui.button(label).tip(tip).clicked() {
-                        self.font_export(ext);
+            // The format, then its own options (each format's, as font editors offer them).
+            let key = egui::Id::new("font-export-options");
+            let mut ex: FontExport = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+            let (label, _, tip) = FONT_FORMATS[ex.format.min(FONT_FORMATS.len() - 1)];
+            ui.horizontal(|ui| {
+                ui.label("Formato");
+                crate::theme::combo("font-export-format").width((ui.available_width() - 4.0).max(120.0)).selected_text(label).show_ui(ui, |ui| {
+                    for (i, (l, _, t)) in FONT_FORMATS.iter().enumerate() {
+                        ui.selectable_value(&mut ex.format, i, *l).on_hover_text(*t);
                     }
+                });
+            }).response.on_hover_text(tip);
+            match FONT_FORMATS[ex.format.min(FONT_FORMATS.len() - 1)].1 {
+                "ttf" => {
+                    ui.horizontal(|ui| {
+                        ui.label("Nombres de glifos");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::theme::toggle(ui, &pal, &mut ex.glyph_names);
+                        });
+                    });
                 }
-                if ui.button("Abrir una fuente…").tip("TTF, OTF o TTC: sus glifos pasan a Lienzos editables").clicked() {
+                "woff" | "woff2" => {
+                    if FONT_FORMATS[ex.format].1 == "woff2" {
+                        let mut q = ex.quality as f32;
+                        if crate::theme::pslider(ui, "Compresión", &mut q, 0.0..=11.0, "", 0, false).tip("11: el archivo más pequeño (tarda más)").changed() {
+                            ex.quality = q.round() as u8;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Transformar los contornos");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                crate::theme::toggle(ui, &pal, &mut ex.transform);
+                            });
+                        })
+                        .response
+                        .on_hover_text("La transformación de WOFF 2.0: alrededor de una décima parte más pequeño");
+                    }
+                    crate::theme::fold_section(ui, &pal, "font-woff-meta", "Metadatos", false, |ui| {
+                        for (l, v) in [("Fabricante", &mut ex.meta.vendor), ("Web del fabricante", &mut ex.meta.vendor_url), ("Licencia", &mut ex.meta.license), ("Web de la licencia", &mut ex.meta.license_url), ("Descripción", &mut ex.meta.description)] {
+                            ui.label(RichText::new(l).size(11.0).color(pal.muted));
+                            ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY));
+                        }
+                    });
+                }
+                "eot" => {
+                    ui.label(RichText::new("Sitios permitidos").size(11.0).color(pal.muted));
+                    ui.add(egui::TextEdit::singleline(&mut ex.sites).desired_width(f32::INFINITY).hint_text("https://ejemplo.com, https://otro.es")).tip("Las direcciones donde Internet Explorer usa la fuente (vacío: cualquiera)");
+                }
+                "svg" => {
+                    ui.horizontal(|ui| {
+                        ui.label("Interletraje");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::theme::toggle(ui, &pal, &mut ex.kerning);
+                        });
+                    });
+                }
+                _ => {}
+            }
+            ui.horizontal_wrapped(|ui| {
+                if crate::dialogs_ui::primary(ui, &pal, "Exportar…") {
+                    self.font_export_with(&ex);
+                }
+                if ui.button("Abrir una fuente…").tip("TTF, OTF, TTC, WOFF, WOFF2, EOT, SVG, Type 1 o UFO: sus glifos pasan a Lienzos editables").clicked() {
                     self.font_import();
                 }
             });
+            ui.data_mut(|d| d.insert_temp(key, ex));
         });
         // Changes: the font's names and metrics; the glyphs added, removed, gone to or resized.
         if fp != before {
@@ -528,13 +625,31 @@ impl App {
     }
 
     /// Writes the font as `ext` (ttf, otf or woff) where the person chooses.
+    #[allow(dead_code)]
     fn font_export(&mut self, ext: &str) {
+        let ex = FontExport { format: FONT_FORMATS.iter().position(|f| f.1 == ext).unwrap_or(0), ..Default::default() };
+        self.font_export_with(&ex);
+    }
+
+    /// Writes the font in the format and with the options chosen, where the person chooses.
+    fn font_export_with(&mut self, ex: &FontExport) {
         let now = self.graph.now;
         let Some(fd) = self.tab().and_then(|t| font_data(&t.doc)) else { return };
+        let (_, ext, _) = FONT_FORMATS[ex.format.min(FONT_FORMATS.len() - 1)];
+        let meta = (ex.meta != crate::fontfile::WoffMeta::default()).then(|| ex.meta.clone());
+        let ttf = || crate::fontfile::write_ttf_with(&fd, &crate::fontfile::TtfOptions { glyph_names: ex.glyph_names });
         let bytes = match ext {
             "otf" => crate::fontfile::write_otf(&fd),
-            "woff" => crate::fontfile::write_ttf(&fd).and_then(|b| crate::fontfile::write_woff(&b)),
-            _ => crate::fontfile::write_ttf(&fd),
+            "woff" => ttf().and_then(|b| crate::fontfile::write_woff_with(&b, meta.as_ref())),
+            "woff2" => ttf().and_then(|b| crate::fontfile::write_woff2(&b, &crate::fontfile::Woff2Options { quality: ex.quality.min(11), meta: meta.clone(), transform: ex.transform })),
+            "eot" => {
+                let sites: Vec<String> = ex.sites.split([',', ' ', ';']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                ttf().and_then(|b| crate::fontfile::write_eot(&b, &sites))
+            }
+            "svg" => Ok(crate::fontfile::write_svg_font(&fd, ex.kerning).into_bytes()),
+            "pfa" => crate::fontfile::write_type1(&fd),
+            "ufoz" => crate::fontfile::write_ufoz(&fd),
+            _ => ttf(),
         };
         let bytes = match bytes {
             Ok(b) => b,
@@ -554,10 +669,11 @@ impl App {
     /// Opens a font file as a font document to edit.
     fn font_import(&mut self) {
         let now = self.graph.now;
-        let Some(paths) = crate::fileio::pick_open() else { return };
+        let Some(paths) = crate::fileio::pick_fonts() else { return };
         for path in paths {
             let title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Fuente".into());
-            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| import_font(&b, &title)) {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| import_font_as(&b, &ext, &title)) {
                 Ok(doc) => {
                     self.docs.push(crate::app::DocTab::new(doc, None));
                     self.active = self.docs.len() - 1;

@@ -524,6 +524,10 @@ pub enum Drag {
     /// Deck: a new view being drawn, and a view being moved.
     DeckNew { page: usize, start: Point, cur: Point },
     DeckMove { page: usize, index: usize, start: Point },
+    /// Deck: a view resized from a corner (`anchor`, the opposite one, stays).
+    DeckResize { page: usize, index: usize, anchor: Point, corner: usize },
+    /// Deck: a view turned round its middle.
+    DeckTurn { page: usize, index: usize, from: f64, start: f64 },
     Pan { start_pan: Vec2, start: Pos2 },
     Marquee { page: usize, start: Point, cur: Point, add: bool },
     MoveSel { page: usize, start: Point, orig: Vec<(u64, Node)>, bounds: kurbo::Rect, moved: bool, was_dirty: bool },
@@ -590,6 +594,8 @@ pub enum Drag {
     Nib { node: u64, part: u8, center: eframe::egui::Pos2, major: f32 },
     /// Tabla: choosing cells by dragging over them.
     CellRange { table: u64, page: usize },
+    /// Celdas on the empty Lienzo: the area of a new table, dragged.
+    TableArea { page: usize, start: Point, cur: Point },
     /// Board: over a chosen table's column (row) tabs, from the one pressed.
     TableTabs { table: u64, page: usize, cols: bool, from: usize },
     /// Board: a line between columns (rows) dragged: the sizes it started from.
@@ -1355,7 +1361,7 @@ pub fn duplicate_stories(doc: &mut Document, ids: &[u64]) {
         for (fid, sid) in frames {
             if let Some(s) = doc.story(sid).cloned() {
                 let nsid = doc.new_id();
-                doc.stories.push(Story { id: nsid, paras: s.paras, frames: vec![fid] });
+                doc.stories.push(Story { id: nsid, paras: s.paras, frames: vec![fid], notes: s.notes });
                 if let Some(Node { kind: Kind::Text(t), .. }) = doc.get_mut(fid) {
                     t.story = nsid;
                 }
@@ -1409,7 +1415,7 @@ pub fn new_shape_node(id: u64, tool: Tool, r: kurbo::Rect, fill: &Paint, stroke:
         Tool::FrameText => {
             let sid = doc.new_id();
             let style = doc.para_style("Cuerpo").or_else(|| doc.para_styles.first()).cloned().unwrap();
-            doc.stories.push(Story { id: sid, paras: vec![Para::new("", &style.name, style.char.clone(), style.para.clone())], frames: vec![id] });
+            doc.stories.push(Story::new(sid, vec![Para::new("", &style.name, style.char.clone(), style.para.clone())], vec![id]));
             Node::new(id, "Marco de texto", Kind::Text(TextData { kind: TextKind::Frame, w, h, xf: Xf::translate(r.x0, r.y0), story: sid, columns: 1, gutter: 12.0, inset: 0.0, valign: VAlign::Top, fill: Paint::None, stroke: StrokeStyle::default(), opts: FrameOpts::default() }))
         }
         _ => mk(Geom::Rect { w, h, r: 0.0, rc: None, ck: None }, "Rectángulo", fill.clone(), stroke.clone(), false),

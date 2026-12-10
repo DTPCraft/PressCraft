@@ -1692,6 +1692,39 @@ pub struct CharFmt {
     /// Never broken at the end of a line (InDesign's No Break).
     #[serde(default)]
     pub nobreak: bool,
+    /// A colour behind the letters (a highlighter, as word processors mark text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<Rgba>,
+    /// Underline options (InDesign's Underline Options): weight, offset, colour, double.
+    #[serde(default, skip_serializing_if = "LineOpts::is_default")]
+    pub under: LineOpts,
+    /// Strike-through options.
+    #[serde(default, skip_serializing_if = "LineOpts::is_default")]
+    pub strike_opts: LineOpts,
+    /// A hyperlink: where the text takes the reader (a web address or "mailto:"), live in PDFs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// How an underline or a strike-through is drawn (InDesign's Underline and Strikethrough
+/// Options): its weight, how far it moves from the font's own place, its colour and whether it's
+/// doubled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LineOpts {
+    /// Points; 0: the font's own.
+    pub weight: f64,
+    /// Points moved down (underline) or up (strike-through) from the font's place.
+    pub offset: f64,
+    /// Its own colour; none: the text's.
+    pub color: Option<Rgba>,
+    pub double: bool,
+}
+
+impl LineOpts {
+    pub fn is_default(&self) -> bool {
+        *self == LineOpts::default()
+    }
 }
 
 impl Default for CharFmt {
@@ -1716,6 +1749,10 @@ impl Default for CharFmt {
             ot: OtFeatures::default(),
             lang: String::new(),
             nobreak: false,
+            highlight: None,
+            under: LineOpts::default(),
+            strike_opts: LineOpts::default(),
+            link: None,
         }
     }
 }
@@ -1727,6 +1764,85 @@ pub enum ParaStart {
     Anywhere,
     NextColumn,
     NextFrame,
+    /// On the next Lienzo (page).
+    NextPage,
+    /// On the next odd (right-hand) Lienzo.
+    OddPage,
+    /// On the next even (left-hand) Lienzo.
+    EvenPage,
+}
+
+/// Which lines of a paragraph sit on the document's baseline grid (InDesign's Align to Grid).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GridAlign {
+    #[default]
+    None,
+    All,
+    First,
+}
+
+/// A border round a paragraph (InDesign's Paragraph Border, Affinity's decorations): the weight
+/// of each side (top, right, bottom, left; 0: none), its colour and the room round the text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParaBorder {
+    pub weight: [f64; 4],
+    pub color: Rgba,
+    pub pad: [f64; 4],
+}
+
+impl Default for ParaBorder {
+    fn default() -> Self {
+        ParaBorder { weight: [1.0; 4], color: Rgba::BLACK, pad: [4.0, 6.0, 4.0, 6.0] }
+    }
+}
+
+/// What a nested style counts (InDesign's Nested Styles, Affinity's Initial Words).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum NestUnit {
+    #[default]
+    Words,
+    Chars,
+    Letters,
+    Digits,
+    Sentences,
+    Tabs,
+    /// Up to one of these characters.
+    Char(String),
+}
+
+impl NestUnit {
+    pub fn name(&self) -> &'static str {
+        match self {
+            NestUnit::Words => "palabras",
+            NestUnit::Chars => "caracteres",
+            NestUnit::Letters => "letras",
+            NestUnit::Digits => "cifras",
+            NestUnit::Sentences => "frases",
+            NestUnit::Tabs => "tabulaciones",
+            NestUnit::Char(_) => "el carácter",
+        }
+    }
+}
+
+/// A character style on the start of a paragraph: through (or up to) so many words, characters,
+/// sentences, tabs or a given character; each nested style goes on where the one before ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NestedStyle {
+    pub style: String,
+    pub count: u32,
+    pub unit: NestUnit,
+    /// Through the delimiter (else up to it).
+    pub through: bool,
+}
+
+/// A character style on every piece of the paragraph a pattern matches (InDesign's GREP Styles).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GrepStyle {
+    pub style: String,
+    pub pattern: String,
 }
 
 /// How words are split at the end of lines.
@@ -1853,11 +1969,13 @@ pub struct ListStyle {
     pub start: u32,
     /// Room the mark takes (0: as the type size calls for).
     pub indent: f64,
+    /// The numbers of the levels above go first (1.2, 1.2.1...).
+    pub chain: bool,
 }
 
 impl Default for ListStyle {
     fn default() -> Self {
-        ListStyle { bullet: "•".into(), numbers: NumStyle::Arabic, sep: ".".into(), start: 1, indent: 0.0 }
+        ListStyle { bullet: "•".into(), numbers: NumStyle::Arabic, sep: ".".into(), start: 1, indent: 0.0, chain: false }
     }
 }
 
@@ -1923,6 +2041,21 @@ pub struct ParaFmt {
     /// Punctuation hangs outside the column (optical margin alignment).
     #[serde(default)]
     pub hang: bool,
+    /// The list level (0: the first): deeper levels indent further and count on their own.
+    #[serde(default)]
+    pub list_level: u32,
+    /// The list's numbering starts again here.
+    #[serde(default)]
+    pub restart: bool,
+    /// Its lines sit on the document's baseline grid.
+    #[serde(default)]
+    pub grid: GridAlign,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<ParaBorder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<NestedStyle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grep: Vec<GrepStyle>,
 }
 
 fn yes() -> bool {
@@ -1965,6 +2098,12 @@ impl Default for ParaFmt {
             tab_every: 36.0,
             list_style: ListStyle::default(),
             hang: false,
+            list_level: 0,
+            restart: false,
+            grid: GridAlign::None,
+            border: None,
+            nested: vec![],
+            grep: vec![],
         }
     }
 }
@@ -2178,15 +2317,72 @@ impl Para {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Story {
     pub id: u64,
     pub paras: Vec<Para>,
     /// The text frames it flows through, in order (threading).
     pub frames: Vec<u64>,
+    /// Its footnotes and endnotes. Each is marked in the text by a character of its own
+    /// (`note_char`), which shows the note's number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
 }
 
+/// A footnote (at the foot of the column its mark is in) or an endnote (after the story).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Note {
+    pub id: u32,
+    #[serde(default)]
+    pub end: bool,
+    pub paras: Vec<Para>,
+}
+
+/// Notes' marks are characters of Unicode's private use plane 15: U+F0000 plus the note's id.
+pub const NOTE_BASE: u32 = 0xF0000;
+
+pub fn note_char(id: u32) -> char {
+    char::from_u32(NOTE_BASE + id.min(0xFFFD)).unwrap_or('\u{F0000}')
+}
+
+pub fn note_of(c: char) -> Option<u32> {
+    let v = c as u32;
+    (NOTE_BASE..NOTE_BASE + 0xFFFE).contains(&v).then(|| v - NOTE_BASE)
+}
+
+/// Text variables (InDesign's, Affinity's fields): characters of the private use area the text
+/// shows as what they stand for.
+pub const FIELD_PAGE: char = '\u{E010}';
+pub const FIELD_PAGES: char = '\u{E011}';
+pub const FIELD_DATE: char = '\u{E012}';
+pub const FIELD_TITLE: char = '\u{E013}';
+
 impl Story {
+    pub fn new(id: u64, paras: Vec<Para>, frames: Vec<u64>) -> Story {
+        Story { id, paras, frames, notes: vec![] }
+    }
+    /// A note's id for a new mark.
+    pub fn next_note_id(&self) -> u32 {
+        self.notes.iter().map(|n| n.id + 1).max().unwrap_or(1)
+    }
+    pub fn note(&self, id: u32) -> Option<&Note> {
+        self.notes.iter().find(|n| n.id == id)
+    }
+    /// The notes whose marks are in the text, in the order of their marks (footnotes and
+    /// endnotes each numbered on their own).
+    pub fn note_order(&self) -> Vec<u32> {
+        let mut v = vec![];
+        for p in &self.paras {
+            for c in p.text.chars() {
+                if let Some(id) = note_of(c) {
+                    if !v.contains(&id) && self.note(id).is_some() {
+                        v.push(id);
+                    }
+                }
+            }
+        }
+        v
+    }
     pub fn plain_text(&self) -> String {
         self.paras.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n")
     }
@@ -2349,10 +2545,14 @@ pub struct ParaStyle {
     pub para: ParaFmt,
 }
 
-/// A character style: only the attributes it sets.
+/// A character style: only the attributes it sets (the rest stays as the text has it), and the
+/// style it's based on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct CharStyle {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
     pub family: Option<String>,
     pub style: Option<String>,
     pub size: Option<f64>,
@@ -2360,10 +2560,116 @@ pub struct CharStyle {
     pub tracking: Option<f64>,
     pub underline: Option<bool>,
     pub caps: Option<Caps>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strike: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kerning: Option<Kerning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hscale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vscale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skew: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nobreak: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ot: Option<OtFeatures>,
+    /// Some(None) takes a highlight away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<Option<Rgba>>,
 }
 
 impl CharStyle {
+    /// A style that sets everything a format has.
+    pub fn from_fmt(name: &str, f: &CharFmt) -> CharStyle {
+        CharStyle {
+            name: name.to_string(),
+            based_on: None,
+            family: Some(f.family.clone()),
+            style: Some(f.style.clone()),
+            size: Some(f.size),
+            color: Some(f.color),
+            tracking: Some(f.tracking),
+            underline: Some(f.underline),
+            caps: Some(f.caps),
+            strike: Some(f.strike),
+            position: Some(f.position),
+            baseline: Some(f.baseline),
+            kerning: Some(f.kerning),
+            hscale: Some(f.hscale),
+            vscale: Some(f.vscale),
+            skew: Some(f.skew),
+            lang: Some(f.lang.clone()),
+            nobreak: Some(f.nobreak),
+            ot: Some(f.ot.clone()),
+            highlight: Some(f.highlight),
+        }
+    }
+    /// What it sets with what its parents set (its own values first).
+    pub fn resolved(&self, all: &[CharStyle]) -> CharStyle {
+        let mut out = self.clone();
+        let mut seen = vec![self.name.clone()];
+        let mut parent = self.based_on.clone();
+        while let Some(pn) = parent {
+            if seen.contains(&pn) {
+                break;
+            }
+            seen.push(pn.clone());
+            let Some(p) = all.iter().find(|c| c.name == pn) else { break };
+            macro_rules! fill {
+                ($($x:ident),*) => {
+                    $( if out.$x.is_none() { out.$x = p.$x.clone(); } )*
+                };
+            }
+            fill!(family, style, size, color, tracking, underline, caps, strike, position, baseline, kerning, hscale, vscale, skew, lang, nobreak, ot, highlight);
+            parent = p.based_on.clone();
+        }
+        out
+    }
+    /// How many attributes it sets.
+    pub fn count(&self) -> usize {
+        [self.family.is_some(), self.style.is_some(), self.size.is_some(), self.color.is_some(), self.tracking.is_some(), self.underline.is_some(), self.caps.is_some(), self.strike.is_some(), self.position.is_some(), self.baseline.is_some(), self.kerning.is_some(), self.hscale.is_some(), self.vscale.is_some(), self.skew.is_some(), self.lang.is_some(), self.nobreak.is_some(), self.ot.is_some(), self.highlight.is_some()].iter().filter(|b| **b).count()
+    }
     pub fn apply(&self, f: &mut CharFmt) {
+        if let Some(v) = self.strike {
+            f.strike = v;
+        }
+        if let Some(v) = self.position {
+            f.position = v;
+        }
+        if let Some(v) = self.baseline {
+            f.baseline = v;
+        }
+        if let Some(v) = self.kerning {
+            f.kerning = v;
+        }
+        if let Some(v) = self.hscale {
+            f.hscale = v;
+        }
+        if let Some(v) = self.vscale {
+            f.vscale = v;
+        }
+        if let Some(v) = self.skew {
+            f.skew = v;
+        }
+        if let Some(v) = &self.lang {
+            f.lang = v.clone();
+        }
+        if let Some(v) = self.nobreak {
+            f.nobreak = v;
+        }
+        if let Some(v) = &self.ot {
+            f.ot = v.clone();
+        }
+        if let Some(v) = self.highlight {
+            f.highlight = v;
+        }
         if let Some(v) = &self.family {
             f.family = v.clone();
         }
@@ -3661,6 +3967,209 @@ pub struct Document {
     /// Colour schemes made with the colour wheel (harmonies), for Graph's and Chart's colours.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schemes: Vec<ColorScheme>,
+    /// The baseline grid (InDesign's Grids preferences, Affinity's Baseline Grid Manager).
+    #[serde(default)]
+    pub baseline_grid: BaselineGrid,
+    /// How footnotes and endnotes are numbered and set.
+    #[serde(default)]
+    pub note_opts: NoteOpts,
+    /// Tables of contents made from paragraph styles (to update them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tocs: Vec<TocSpec>,
+    /// The kind of PDF it's saved as (Guardar como ▸ Tipo de PDF): PDF/X-4 for print.
+    #[serde(default)]
+    pub pdf_kind: PdfKind,
+    /// Line numbers in the margin of its text (Texto ▸ Revisión ▸ Numeración de renglones).
+    #[serde(default)]
+    pub line_numbers: LineNumbering,
+    /// What each index mark in the text says (Texto ▸ Índices ▸ Entrada de índice).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub index_marks: Vec<IndexMark>,
+}
+
+/// Index marks: characters of Unicode's private use plane 16 (U+100000 plus the mark's id),
+/// invisible in the text; the document keeps what each one puts in its index.
+pub const INDEX_BASE: u32 = 0x100000;
+
+pub fn index_char(id: u32) -> char {
+    char::from_u32(INDEX_BASE + id.min(0xFFFD)).unwrap_or('\u{100000}')
+}
+
+pub fn index_of(c: char) -> Option<u32> {
+    let v = c as u32;
+    (INDEX_BASE..INDEX_BASE + 0xFFFE).contains(&v).then(|| v - INDEX_BASE)
+}
+
+/// What an index mark puts in an index (LibreOffice's Entrada de índice): its entry (empty: the
+/// text marked), up to two keys above it, and the index it goes in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct IndexMark {
+    pub id: u32,
+    pub entry: String,
+    pub key1: String,
+    pub key2: String,
+    pub kind: IndexKind,
+    /// The main entry: its page number in bold.
+    pub main: bool,
+}
+
+/// The kinds of index a document can have (LibreOffice's Índices y tablas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IndexKind {
+    #[default]
+    Contents,
+    Alphabetical,
+    Illustrations,
+    Tables,
+    Objects,
+    UserDefined,
+}
+
+impl IndexKind {
+    pub const ALL: [IndexKind; 6] = [IndexKind::Contents, IndexKind::Alphabetical, IndexKind::Illustrations, IndexKind::Tables, IndexKind::Objects, IndexKind::UserDefined];
+    pub fn name(self) -> &'static str {
+        match self {
+            IndexKind::Contents => "Tabla de contenido",
+            IndexKind::Alphabetical => "Índice alfabético",
+            IndexKind::Illustrations => "Índice de ilustraciones",
+            IndexKind::Tables => "Índice de tablas",
+            IndexKind::Objects => "Índice de objetos",
+            IndexKind::UserDefined => "Índice definido por el usuario",
+        }
+    }
+    /// The title it gets at first.
+    pub fn title(self) -> &'static str {
+        match self {
+            IndexKind::Contents => "Contenido",
+            IndexKind::Alphabetical => "Índice alfabético",
+            IndexKind::Illustrations => "Índice de ilustraciones",
+            IndexKind::Tables => "Índice de tablas",
+            IndexKind::Objects => "Índice de objetos",
+            IndexKind::UserDefined => "Índice",
+        }
+    }
+    /// The paragraph styles it collects at first (captions for figures, tables and objects).
+    pub fn caption_style(self) -> Option<&'static str> {
+        match self {
+            IndexKind::Illustrations => Some("Ilustración"),
+            IndexKind::Tables => Some("Tabla"),
+            IndexKind::Objects => Some("Objeto"),
+            _ => None,
+        }
+    }
+}
+
+/// Line numbers in the margin (LibreOffice's Numeración de líneas): every so many lines, at a
+/// distance from the text, on one side; counted through the document or again on each Lienzo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LineNumbering {
+    pub on: bool,
+    pub every: u32,
+    pub start: u32,
+    pub distance: f64,
+    /// 0 left, 1 right, 2 inside, 3 outside.
+    pub side: u8,
+    pub restart_page: bool,
+    pub size: f64,
+    pub color: Rgba,
+    /// Empty lines count too.
+    pub count_blank: bool,
+    /// Their type (empty: the text's).
+    pub family: String,
+}
+
+impl Default for LineNumbering {
+    fn default() -> Self {
+        LineNumbering { on: false, every: 5, start: 1, distance: 14.0, side: 0, restart_page: false, size: 8.0, color: Rgba::hex(0x8E8E93), count_blank: true, family: String::new() }
+    }
+}
+
+/// Horizontal lines every so many points that lines of text can sit on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BaselineGrid {
+    /// The first line, from the Lienzo's top edge (or its top margin).
+    pub start: f64,
+    pub every: f64,
+    pub from_margin: bool,
+    pub color: Rgba,
+    pub show: bool,
+}
+
+impl Default for BaselineGrid {
+    fn default() -> Self {
+        BaselineGrid { start: 36.0, every: 12.0, from_margin: false, color: Rgba::hex(0x8FB8F0), show: false }
+    }
+}
+
+/// Footnote and endnote options (InDesign's Document Footnote/Endnote Options, Affinity's Notes).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteOpts {
+    pub numbers: NumStyle,
+    pub start: u32,
+    /// Footnote numbers start again on every Lienzo.
+    pub restart_page: bool,
+    /// Before and after the number in the note.
+    pub prefix: String,
+    pub suffix: String,
+    /// The mark in the text is a superscript.
+    pub superscript: bool,
+    /// The notes' paragraph style; empty: the text's, smaller.
+    pub style: String,
+    /// The rule above a column's footnotes.
+    pub rule: bool,
+    pub rule_weight: f64,
+    pub rule_width: f64,
+    pub rule_color: Rgba,
+    /// Room above a column's footnotes and between them.
+    pub space_above: f64,
+    pub between: f64,
+    /// Endnotes: their numbers and the title over them.
+    pub end_numbers: NumStyle,
+    pub end_title: String,
+}
+
+impl Default for NoteOpts {
+    fn default() -> Self {
+        NoteOpts {
+            numbers: NumStyle::Arabic,
+            start: 1,
+            restart_page: false,
+            prefix: String::new(),
+            suffix: ". ".into(),
+            superscript: true,
+            style: String::new(),
+            rule: true,
+            rule_weight: 0.5,
+            rule_width: 72.0,
+            rule_color: Rgba::BLACK,
+            space_above: 9.0,
+            between: 3.0,
+            end_numbers: NumStyle::Arabic,
+            end_title: "Notas".into(),
+        }
+    }
+}
+
+/// A table of contents: the paragraph styles it collects (each at a level), its title, whether
+/// page numbers follow with a leader, and the story it was set into.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TocSpec {
+    pub title: String,
+    pub styles: Vec<(String, u32)>,
+    pub numbers: bool,
+    pub leader: String,
+    pub story: u64,
+    /// What it lists: contents (styles), index marks, or captions.
+    pub kind: IndexKind,
+    /// Alphabetical: a letter over each group of entries.
+    pub letters: bool,
+    /// Alphabetical: the same entry once, with all its page numbers.
+    pub combine: bool,
 }
 
 /// A named set of colours (a harmony from the colour wheel).
@@ -3858,6 +4367,10 @@ impl Document {
     }
     pub fn para_style(&self, name: &str) -> Option<&ParaStyle> {
         self.para_styles.iter().find(|s| s.name == name)
+    }
+    /// A character style with what its parents set too.
+    pub fn char_style(&self, name: &str) -> Option<CharStyle> {
+        self.char_styles.iter().find(|s| s.name == name).map(|s| s.resolved(&self.char_styles))
     }
     /// Pages laid out on the pasteboard: the origin of each page (points).
     pub fn page_origins(&self) -> Vec<Point> {

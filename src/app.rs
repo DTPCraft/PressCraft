@@ -58,8 +58,9 @@ pub enum Persona {
 }
 
 impl Persona {
-    /// In the order the person set: Draw, Form, Pixel, Trace, Board, Chart, Graph, Pack, Stitch.
-    pub const ALL: [Persona; 14] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Trace, Persona::Table, Persona::Chart, Persona::Graph, Persona::Pack, Persona::Stitch, Persona::Code, Persona::Math, Persona::Ai, Persona::Font, Persona::Deck];
+    /// In the order the person set (2026-12-09): the three on from the start (Draw, Form, Pixel),
+    /// then AI, Board, Chart, Code, Deck, Graph, Font, Math, Pack, Stitch and Trace.
+    pub const ALL: [Persona; 14] = [Persona::Vector, Persona::Layout, Persona::Pixel, Persona::Ai, Persona::Table, Persona::Chart, Persona::Code, Persona::Deck, Persona::Graph, Persona::Font, Persona::Math, Persona::Pack, Persona::Stitch, Persona::Trace];
     /// The modes that are kinds of document (the start window's).
     pub const DOCS: [Persona; 3] = [Persona::Vector, Persona::Layout, Persona::Pixel];
     pub fn name(self) -> &'static str {
@@ -442,6 +443,10 @@ impl DocTab {
         // Parts of tables that go on in other frames, edited there: what they hold goes back to
         // their table first.
         crate::tablesplit::take_back_parts(&mut self.doc);
+        // A table in a text frame never reaches past its column.
+        if crate::tablesplit::fit_text_tables(&mut self.doc) {
+            self.rev += 1;
+        }
         self.layouts.clear();
         for s in &self.doc.stories {
             let l = crate::text::layout_story(&self.doc, fonts, s);
@@ -650,6 +655,8 @@ impl DocTab {
 pub struct Settings {
     /// None: follow the system.
     pub dark: Option<bool>,
+    /// Texto ▸ Revisión ▸ Revisión automática: words not in the dictionary underlined as typed.
+    pub auto_spell: bool,
     pub recent: Vec<PathBuf>,
     pub rulers: bool,
     pub guides: bool,
@@ -719,6 +726,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            auto_spell: false,
             math_saved: vec![],
             math_keys: vec![],
             dark: None,
@@ -821,6 +829,8 @@ pub enum FileWhat {
     Place { page: usize },
     /// The records for «Combinar datos» (CSV, TSV).
     MergeData,
+    /// A file whose text styles come in (DOCX, ODT, RTF, a PressCraft document).
+    TextStyles,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -980,6 +990,9 @@ pub struct App {
     /// Deck: the view chosen, and the presentation being shown.
     pub deck_sel: Option<usize>,
     pub deck_show: Option<crate::deck::Show>,
+    /// The font list shows each family on the text under the pointer, except in windows that
+    /// edit a style (the text isn't what they change).
+    pub no_font_preview: bool,
     /// The formula being edited on the Lienzo (Math).
     pub math_edit: Option<crate::mathedit::Editor>,
     /// The Math keyboard shown (Básico... Gráfica).
@@ -995,6 +1008,11 @@ pub struct App {
     pub table_cell: Option<(u64, usize, usize)>,
     /// Tabla: the last cell of the chosen range, when more than one cell is chosen.
     pub table_cell_end: Option<(usize, usize)>,
+    /// Until when the tool options show how to make a table (a click on the Lienzo with Celdas
+    /// without dragging).
+    pub table_hint: f64,
+    /// Texto ▸ Revisión: the spelling checker, thesauri, autocorrect and autotext.
+    pub review: crate::review::Review,
     /// Tabla: the cell being typed into on the Lienzo, and the frames its field has been open.
     pub cell_typing: Option<(u64, usize, usize)>,
     pub cell_focus: u32,
@@ -1024,6 +1042,9 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, screenshot: Option<PathBuf>, open: Vec<PathBuf>) -> App {
         crate::theme::install_fonts(&cc.egui_ctx);
         egui_extras_install(&cc.egui_ctx);
+        // egui paints red notes over widgets that share an id in debug builds (the build Craft
+        // Anything starts): they're for developers, shown only with PRESSCRAFT_DEBUG_IDS.
+        cc.egui_ctx.options_mut(|o| o.warn_on_id_clash = std::env::var_os("PRESSCRAFT_DEBUG_IDS").is_some());
         let settings = Settings::load();
         let dark = settings.dark.unwrap_or_else(|| cc.egui_ctx.system_theme().map(|t| t == egui::Theme::Dark).unwrap_or(true));
         let pal = Pal::new(dark);
@@ -1154,6 +1175,7 @@ impl App {
             formula_draft: crate::mathobj::Formula::default(),
             deck_sel: None,
             deck_show: None,
+            no_font_preview: false,
             math_edit: None,
             math_kb: 0,
             math_read: None,
@@ -1162,6 +1184,8 @@ impl App {
             look_sel: None,
             table_cell: None,
             table_cell_end: None,
+            table_hint: 0.0,
+            review: Default::default(),
             cell_typing: None,
             cell_focus: 0,
             spring: None,
@@ -1406,6 +1430,7 @@ impl App {
             FileWhat::Open { .. } => crate::fileio::ask_open(),
             FileWhat::Place { .. } => crate::fileio::ask_place(),
             FileWhat::MergeData => crate::fileio::ask_data(),
+            FileWhat::TextStyles => crate::fileio::ask_text_styles(),
         };
         self.file_ask = Some((fut, what));
     }
@@ -1425,7 +1450,8 @@ impl App {
                         for p in paths {
                             ok |= self.open_path(&p);
                         }
-                        if ok && from_start {
+                        // The start window closes (a text being imported has its own window).
+                        if ok && from_start && matches!(self.dialog, Some(crate::dialogs::Dialog::NewDocument(_))) {
                             self.dialog = None;
                         }
                     }
@@ -1437,6 +1463,11 @@ impl App {
                     FileWhat::MergeData => {
                         if let Some(p) = paths.first() {
                             self.merge_load(p);
+                        }
+                    }
+                    FileWhat::TextStyles => {
+                        if let Some(p) = paths.first() {
+                            self.start_text_import(p, crate::textimport::ImportMode::Styles, now);
                         }
                     }
                 }
@@ -1480,9 +1511,15 @@ impl App {
         }
     }
     pub fn open_path(&mut self, p: &std::path::Path) -> bool {
+        // Word processors' texts (DOCX, ODT, RTF, TXT): read, then the import window.
+        if crate::textimport::is_text_file(p) {
+            let now = self.graph.now;
+            self.start_text_import(p, crate::textimport::ImportMode::Open, now);
+            return true;
+        }
         match crate::fileio::open_any_with(p, Some(&self.fonts)) {
             Ok(doc) => {
-                let persona = Persona::for_kind(doc.kind);
+                let persona = if doc.font.is_some() { Persona::Font } else { Persona::for_kind(doc.kind) };
                 // PressCraft PDFs are documents: saving writes them back. Older .presscraft files
                 // are saved as a new PDF (Save asks where).
                 let keep_path = p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false);

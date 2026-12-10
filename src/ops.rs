@@ -112,8 +112,25 @@ impl App {
     pub fn save(&mut self, as_new: bool, now: f64) {
         let Some(tab) = self.tab() else { return };
         let is_pdf = tab.path.as_ref().and_then(|p| p.extension()).map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false);
-        let path = if as_new || !is_pdf { crate::fileio::pick_save_document(&tab.title()) } else { tab.path.clone() };
-        let Some(path) = path else { return };
+        // A new place: first the kind of PDF (PDF/X-4 for print unless the document says
+        // otherwise), then where.
+        if as_new || !is_pdf {
+            self.dialog = Some(crate::dialogs::Dialog::SavePdf { kind: tab.doc.pdf_kind });
+            return;
+        }
+        let Some(path) = tab.path.clone() else { return };
+        self.save_at(path, now);
+    }
+
+    /// «Guardar como…» after the kind of PDF: where, then saving there.
+    pub fn save_to_new_path(&mut self, now: f64) {
+        let Some(tab) = self.tab() else { return };
+        let Some(path) = crate::fileio::pick_save_document(&tab.title()) else { return };
+        self.save_at(path, now);
+    }
+
+    fn save_at(&mut self, path: std::path::PathBuf, now: f64) {
+        let Some(tab) = self.tab() else { return };
         match crate::export::save_native(tab, &self.fonts, &path) {
             Ok(()) => {
                 let t = self.tab_mut().unwrap();
@@ -200,7 +217,7 @@ impl App {
                 for (fid, sid) in frames {
                     if let Some(s) = stories.iter().find(|s| s.id == sid) {
                         let nsid = t.doc.new_id();
-                        t.doc.stories.push(Story { id: nsid, paras: s.paras.clone(), frames: vec![fid] });
+                        t.doc.stories.push(Story { id: nsid, paras: s.paras.clone(), frames: vec![fid], notes: s.notes.clone() });
                         remap.push((fid, nsid));
                     }
                 }
@@ -670,32 +687,67 @@ impl App {
         });
     }
 
+    /// «Contornear trazado»: each chosen object's line as a clean filled outline (its overlaps,
+    /// the loops its joins make and needless nodes gone; dashes, patterns, arrowheads and
+    /// variable widths as drawn), in the line's paint. A fill the object had stays as an object
+    /// of its own, without the line, under the outline; both stay chosen.
     pub fn expand_stroke(&mut self) {
         let Some(tab) = self.tab() else { return };
         let ids = tab.sel.clone();
-        self.edit("Contornear trazo", |t| {
+        self.edit("Contornear trazado", |t| {
+            let mut chosen = vec![];
             for id in ids {
-                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
-                    if !s.stroke.visible() {
-                        continue;
-                    }
-                    let style = kurbo::Stroke::new(s.stroke.width)
-                        .with_caps(match s.stroke.cap {
-                            Cap::Butt => kurbo::Cap::Butt,
-                            Cap::Round => kurbo::Cap::Round,
-                            Cap::Square => kurbo::Cap::Square,
-                        })
-                        .with_join(match s.stroke.join {
-                            Join::Miter => kurbo::Join::Miter,
-                            Join::Round => kurbo::Join::Round,
-                            Join::Bevel => kurbo::Join::Bevel,
-                        })
-                        .with_miter_limit(s.stroke.miter);
-                    let out = kurbo::stroke(s.geom.to_bez().elements().iter().cloned(), &style, &kurbo::StrokeOpts::default(), 0.05);
-                    s.geom = Geom::Path(VPath::from_bez(&out));
-                    s.fill = s.stroke.paint.clone();
-                    s.stroke.paint = Paint::None;
+                let Some(n) = t.doc.get(id).cloned() else { continue };
+                let Kind::Shape(s) = &n.kind else { continue };
+                if !s.stroke.visible() || matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)) {
+                    continue;
                 }
+                let local = s.geom.to_bez();
+                let closed = local.elements().iter().any(|e| matches!(e, kurbo::PathEl::ClosePath));
+                let Some(mut area) = crate::strokes::stroke_area(&local, &s.stroke, 1.0, closed) else { continue };
+                for (m, _) in crate::strokes::marker_shapes(&local, &s.stroke, closed) {
+                    area.extend(m);
+                }
+                let align = if closed {
+                    match s.stroke.align {
+                        StrokeAlign::Inside => 1,
+                        StrokeAlign::Outside => 2,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                let clean = crate::booleans::clean_stroke_outline(&area, Some(&local), align, s.stroke.width.max(0.01));
+                if clean.elements().is_empty() {
+                    continue;
+                }
+                // The fill, kept as an object of its own without the line, under the outline.
+                if !matches!(s.fill, Paint::None) {
+                    let mut f = n.clone();
+                    f.id = t.doc.new_id();
+                    f.children.clear();
+                    f.name = format!("{} (relleno)", n.name);
+                    if let Kind::Shape(fs) = &mut f.kind {
+                        fs.stroke.paint = Paint::None;
+                        fs.frame = false;
+                    }
+                    let fid = f.id;
+                    if let Some(p) = t.doc.find(id) {
+                        if let Some((list, i)) = t.doc.siblings_mut(&p) {
+                            list.insert(i, f);
+                            chosen.push(fid);
+                        }
+                    }
+                }
+                if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
+                    s.geom = Geom::Path(VPath::from_bez(&clean));
+                    s.fill = s.stroke.paint.clone();
+                    s.stroke = StrokeStyle { paint: Paint::None, ..StrokeStyle::default() };
+                }
+                chosen.push(id);
+            }
+            if !chosen.is_empty() {
+                t.sel = chosen;
             }
         });
     }
@@ -834,7 +886,7 @@ impl App {
                 }
                 let (cf, style, pf) = t.doc.story(sid).and_then(|s| s.paras.first()).map(|p| (p.fmt_at(0).clone(), p.style.clone(), p.fmt.clone())).unwrap_or_default();
                 let nsid = t.doc.new_id();
-                t.doc.stories.push(Story { id: nsid, paras: vec![Para::new("", &style, cf, pf)], frames: vec![id] });
+                t.doc.stories.push(Story::new(nsid, vec![Para::new("", &style, cf, pf)], vec![id]));
                 if let Some(Node { kind: Kind::Text(td), .. }) = t.doc.get_mut(id) {
                     td.story = nsid;
                 }

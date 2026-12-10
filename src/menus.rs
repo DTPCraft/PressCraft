@@ -160,6 +160,12 @@ pub enum Action {
     /// Text styles from the selection (Affinity's Text Styles menu): 0 new paragraph style, 1
     /// update it, 2 delete it, 3 clear the overrides, 4 new character style, 5 update it, 6 delete it.
     TextStyle(u8),
+    /// Text commands of the second pass (InDesign's and Affinity's): 0 footnote, 1 endnote,
+    /// 2 edit note, 3 notes' options, 4 table of contents, 5 update contents, 6 baseline grid,
+    /// 7 show baseline grid, 8 find font, 9 list level up, 10 down, 11 restart numbering,
+    /// 12 import text styles, 13 edit paragraph style, 14 edit character style, 15 new character
+    /// style, 16 delete unused styles, 17 bullets, 18 numbers.
+    TextMore(u8),
     TextFrameOptions,
     Wrap(WrapMode),
     Unthread,
@@ -434,6 +440,7 @@ impl App {
                     }),
                     a("Márgenes y columnas…", A::MarginsColumns, None),
                     a("Crear guías…", A::CreateGuides, None),
+                    a("Cuadrícula base…", A::TextMore(6), None),
                     a("Borrar guías del Lienzo", A::ClearGuides, None),
                     a("Numeración de Lienzos…", A::Numbering, None),
                     S(),
@@ -469,6 +476,17 @@ impl App {
                     sub("Mayúsculas", vec![a("Ninguna", A::SetCaps(Caps::Normal), None), a("Todo en mayúsculas", A::SetCaps(Caps::All), None), a("Versalitas", A::SetCaps(Caps::Small), None), a("Todo en versalitas", A::SetCaps(Caps::AllSmall), None), S(), a("Cambiar a MAYÚSCULAS", A::ChangeCase(0), None), a("Cambiar a minúsculas", A::ChangeCase(1), None), a("Tipo Título", A::ChangeCase(2), None), a("Tipo frase", A::ChangeCase(3), None)]),
                     sub("Línea de base", vec![a("Superíndice", A::Superscript, Some("Ctrl+Cmd+=")), a("Subíndice", A::Subscript, Some("Ctrl+Cmd+-")), a("Normal", A::BaselineNormal, None)]),
                     sub(
+                        "Lista",
+                        vec![
+                            a("Viñetas", A::TextMore(17), None),
+                            a("Números", A::TextMore(18), None),
+                            S(),
+                            a("Aumentar nivel", A::TextMore(9), Some("Ctrl+Shift+]")),
+                            a("Reducir nivel", A::TextMore(10), Some("Ctrl+Shift+[")),
+                            a("Reiniciar numeración", A::TextMore(11), None),
+                        ],
+                    ),
+                    sub(
                         "Alineación",
                         vec![
                             a("Izquierda", A::TextAlign(Align::Left), None),
@@ -500,19 +518,46 @@ impl App {
                             a("Crear estilo de carácter", A::TextStyle(4), None),
                             a("Actualizar estilo de carácter", A::TextStyle(5), None),
                             a("Eliminar estilo de carácter", A::TextStyle(6), None),
+                            S(),
+                            a("Opciones de estilo de párrafo…", A::TextMore(13), None),
+                            a("Opciones de estilo de carácter…", A::TextMore(14), None),
+                            S(),
+                            a("Eliminar estilos no utilizados", A::TextMore(16), None),
+                            a("Importar estilos de texto…", A::TextMore(12), None),
                         ],
                     ),
                     S(),
-                    a("Crear contornos", A::CreateOutlines, Some("Shift+Cmd+O")),
+                    a("Buscar fuente…", A::TextMore(8), None),
                     S(),
                     a("Colocar texto en el trazado", A::TextOnPath, None),
                     a("Separar texto del trazado", A::TextOffPath, None),
                     S(),
                     sub(
+                        "Notas",
+                        vec![
+                            a("Insertar nota al pie", A::TextMore(0), None),
+                            a("Insertar nota al final", A::TextMore(1), None),
+                            a("Editar nota…", A::TextMore(2), None),
+                            S(),
+                            a("Opciones de notas al pie y al final…", A::TextMore(3), None),
+                        ],
+                    ),
+                    sub("Índices", vec![a("Insertar índice o tabla…", A::TextMore(4), None), a("Insertar entrada de índice…", A::TextMore(41), None), S(), a("Actualizar índices", A::TextMore(5), None)]),
+                    sub("Hipervínculos", vec![a("Insertar hipervínculo…", A::TextMore(19), Some("Cmd+K")), a("Quitar hipervínculo", A::TextMore(20), None)]),
+                    S(),
+                    sub(
                         "Insertar",
                         vec![
                             a("Texto de relleno", A::FillPlaceholder, None),
-                            sub("Campos", vec![a("Número de Lienzo", A::InsertChar("#"), None)]),
+                            sub(
+                                "Campos",
+                                vec![
+                                    a("Número de Lienzo", A::InsertChar("\u{E010}"), None),
+                                    a("Número de Lienzos", A::InsertChar("\u{E011}"), None),
+                                    a("Fecha", A::InsertChar("\u{E012}"), None),
+                                    a("Título del documento", A::InsertChar("\u{E013}"), None),
+                                ],
+                            ),
                             sub(
                                 "Símbolos",
                                 vec![
@@ -643,7 +688,8 @@ impl App {
                     ),
                     sub("Geometría", vec![a("Añadir", A::Boolean(BoolOp::Add), None), a("Sustraer", A::Boolean(BoolOp::Subtract), None), a("Intersección", A::Boolean(BoolOp::Intersect), None), a("Excluir", A::Boolean(BoolOp::Xor), None), a("Dividir", A::Boolean(BoolOp::Divide), None)]),
                     S(),
-                    a("Contornear trazo", A::ExpandStroke, None),
+                    a("Crear contornos", A::CreateOutlines, Some("Shift+Cmd+O")),
+                    a("Contornear trazado", A::ExpandStroke, None),
                     sub("Trazados", vec![a("Combinar", A::CompoundPath, Some("Cmd+8")), a("Descombinar", A::ReleaseCompound, Some("Alt+Cmd+8")), S(), a("Cerrar trazado", A::ClosePath, None), a("Invertir dirección", A::ReversePath, None)]),
                     sub("Máscara de recorte", vec![a("Crear", A::ClipMask, Some("Cmd+7")), a("Liberar", A::ReleaseClip, Some("Alt+Cmd+7"))]),
                     // Live copies (Illustrator's Object ▸ Repeat, Affinity's power duplicate).
@@ -749,7 +795,7 @@ impl App {
                     S(),
                     sub("Modo", {
                         let shown = st.visible_modes();
-                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), Some(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9"][i.min(8)]), self.persona == *p)).collect();
+                        let mut v: Vec<MItem> = Persona::ALL.iter().enumerate().filter(|(_, p)| shown.contains(p)).map(|(i, p)| ck(p.name(), A::SetPersona(*p), ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9"].get(i).copied(), self.persona == *p)).collect();
                         v.push(S());
                         v.push(sub("Mostrar en la barra", Persona::ALL.iter().map(|p| ck(p.name(), A::ToggleMode(*p), None, shown.contains(p))).collect()));
                         v.push(a("Modos…", A::ManageModes, None));
@@ -777,6 +823,7 @@ impl App {
                     ck("Reglas", A::ToggleRulers, Some("Cmd+R"), st.rulers),
                     ck("Guías, márgenes y columnas", A::ToggleGuides, Some("Cmd+;"), st.guides),
                     ck("Cuadrícula", A::ToggleGrid, Some("Cmd+'"), st.grid),
+                    ck("Cuadrícula base", A::TextMore(7), Some("Alt+Cmd+'"), tab.map(|t| t.doc.baseline_grid.show).unwrap_or(false)),
                     sub("Ajuste", snap_items(st)),
                     ck("Bordes de marco", A::ToggleFrameEdges, Some("Ctrl+Cmd+H"), st.frame_edges),
                     S(),
@@ -822,6 +869,28 @@ impl App {
             ),
             ("Ayuda".to_string(), vec![a("Ayuda de PressCraft", A::Help, None), a("Atajos de teclado", A::Shortcuts, None), S(), a("Acerca de PressCraft", A::About, None)]),
         ];
+        // Form: Revisión first in Texto (LibreOffice's and OnlyOffice's review tools).
+        if self.persona == Persona::Layout {
+            if let Some(m) = menus.iter_mut().find(|m| m.0 == "Texto") {
+                let auto = self.settings.auto_spell;
+                let review = sub(
+                    "Revisión",
+                    vec![
+                        a("Ortografía…", A::TextMore(30), None),
+                        ck("Revisión automática", A::TextMore(31), None, auto),
+                        a("Sinónimos…", A::TextMore(32), None),
+                        sub("Idioma", vec![a("Para la selección…", A::TextMore(33), None), a("Para el párrafo…", A::TextMore(34), None), a("Para todo el texto…", A::TextMore(35), None)]),
+                        a("Contador de palabras…", A::TextMore(36), None),
+                        a("Corrección automática…", A::TextMore(37), None),
+                        a("Texto automático…", A::TextMore(38), None),
+                        a("Numeración de párrafos…", A::TextMore(39), None),
+                        a("Numeración de renglones…", A::TextMore(40), None),
+                        a("Configuración de notas al pie…", A::TextMore(3), None),
+                    ],
+                );
+                m.1.splice(0..0, [review, S()]);
+            }
+        }
         for (_, items) in &mut menus {
             self.gate_items(items);
         }

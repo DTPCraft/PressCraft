@@ -72,7 +72,7 @@ procesadores de ese sistema y, al instalarse, usa el del equipo. No hay que eleg
 | Windows 10 y 11 (64 bits) | `PressCraft-<versión>-Windows-Setup.exe` | x64 y ARM64 | el instalador mira el procesador e instala solo ese |
 | Linux (Debian, Ubuntu y derivados) | `presscraft_<versión>_all.deb` | amd64 y arm64 | al instalarse deja solo el del procesador del equipo |
 | Android | `PressCraft-<versión>-Android.apk` | ARM64 y x64 | Android instala la parte de su procesador |
-| iPhone y iPad | — | ARM64 | necesita Xcode y una cuenta de Apple (ver abajo) |
+| iPhone y iPad (iOS y iPadOS 15 o posterior) | `PressCraft-<versión>-iOS.ipa` | ARM64 | el mismo paquete sirve para los dos (ver abajo cómo instalarlo) |
 
 GitHub los crea en cada envío (ver [SUBIR-A-GITHUB.md](SUBIR-A-GITHUB.md)) y prueba cada uno
 instalándolo. Para crearlos en un ordenador, con el código descargado, en la carpeta del proyecto:
@@ -83,11 +83,14 @@ instalándolo. Para crearlos en un ordenador, con el código descargado, en la c
 | Windows | Rust, Visual Studio Build Tools con «Desarrollo para el escritorio con C++» y el componente «Herramientas de compilación de MSVC para ARM64», e Inno Setup 6.3 o posterior (el script lo instala si falta) | `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1` | el `.exe` de instalación |
 | Linux | Rust, `sudo apt install gcc-aarch64-linux-gnu` (o `gcc-x86-64-linux-gnu` en un equipo ARM) | `packaging/linux/build-deb.sh` | el `.deb` |
 | Android | `cargo install cargo-apk --version 0.10.0`, el SDK y el NDK de Android y una clave de firma en `CARGO_APK_RELEASE_KEYSTORE` y `CARGO_APK_RELEASE_KEYSTORE_PASSWORD` | `cargo apk build -p presscraft-mobile --release` | `target/release/apk/PressCraft.apk` |
+| iPhone y iPad | Rust y Xcode (con el SDK de iPhone y iPad), en un Mac | `packaging/ipados/build-ipa.sh` | el `.ipa` |
 
 Cada script compila las dos versiones primero; con `--no-build` (`-NoBuild` en Windows) usa las ya
 compiladas. Para comprobar un instalador: `packaging/macos/check-dmg.sh`,
 `sudo packaging/linux/check-deb.sh` o `packaging\windows\check-installer.ps1` (lo instala, mira
-que el programa sea el del procesador del equipo, que arranque, y lo desinstala).
+que el programa sea el del procesador del equipo, que arranque, y lo desinstala), y
+`packaging/ipados/check-ipa.sh` (abre el .ipa y revisa el programa, la versión, los iconos y la
+firma).
 
 **Al abrirlo por primera vez.** Los instaladores aún no van firmados con un certificado de Apple
 o de Microsoft, así que el sistema avisa una vez:
@@ -104,9 +107,13 @@ o de Microsoft, así que el sistema avisa una vez:
   aplicaciones y como la orden `presscraft`. Necesita glibc 2.35 o posterior (Ubuntu 22.04,
   Debian 12 o más recientes).
 
-**iPhone y iPad.** `cargo build --release --target aarch64-apple-ios` compila la app; para
-instalarla hay que empaquetarla y firmarla con Xcode y una cuenta de Apple (la gratuita sirve
-para tu propio dispositivo; la App Store pide la cuenta de desarrollador).
+**iPhone y iPad.** El `.ipa` lleva una firma local (ad hoc), como el de FontCraft: lo instalan
+AltStore, Sideloadly o TrollStore, y Xcode o Apple Configurator con una cuenta de Apple (la
+gratuita sirve para tus propios dispositivos; la App Store pide la cuenta de desarrollador). Los
+documentos que guarda aparecen en la app Archivos, en **En mi iPhone/iPad ▸ PressCraft**. Su icono
+es `packaging/ipados/AppIcon-1024.png`, dibujado por PressCraft (`--write-icons` escribe
+`presscraft-ios-1024.png`): si cambia `assets/presscraft-icon.svg`, hay que copiarlo otra vez
+(`cargo test` avisa).
 
 En Android e iOS la app abre y guarda en su carpeta de documentos; los selectores de archivos del
 sistema llegarán con los paquetes móviles. Cómo publicar el proyecto con GitHub Desktop, paso a

@@ -103,18 +103,19 @@ la del procesador del equipo.
 | Windows (x64 y ARM64) · instalador | `PressCraft-<versión>-Windows-Setup.exe` | PC con Windows 10 u 11 de 64 bits, Intel, AMD o ARM |
 | Linux (x64 y ARM64) · .deb | `presscraft_<versión>_all.deb` | Debian, Ubuntu y derivados, en PC o en ARM |
 | Android (ARM64 y x64) · .apk | `PressCraft-<versión>-Android.apk` | teléfonos, tabletas, Chromebooks y emuladores |
-| iPhone y iPad (compilación) | — | comprueba que compila; instalarlo necesita Xcode |
+| iPhone y iPad · .ipa | `PressCraft-<versión>-iOS.ipa` | iPhone y iPad con iOS o iPadOS 15 o posterior |
 
 Cada trabajo también **prueba su instalador**: lo instala, comprueba que eligió el programa del
 procesador del equipo, que PressCraft arranca y, en Windows y Linux, que se desinstala sin dejar
-nada. El .deb se prueba además en un equipo ARM64 emulado.
+nada. El .deb se prueba además en un equipo ARM64 emulado. El .ipa se abre y se revisa por dentro
+(programa para iPhone y iPad, versión, iconos y firma).
 
 1. En la página del repositorio, abre la pestaña **Actions**.
 2. Pulsa la ejecución más reciente de **Compilar**. La primera tarda entre 20 y 40 minutos; las
    siguientes, menos, porque GitHub guarda lo ya compilado.
 3. Al acabar, el apartado **Artifacts** del final tiene un archivo por sistema: **PressCraft-macOS**,
-   **PressCraft-Windows**, **PressCraft-Linux** y **PressCraft-Android**. Cada uno es un .zip con el
-   instalador dentro.
+   **PressCraft-Windows**, **PressCraft-Linux**, **PressCraft-iOS** y **PressCraft-Android**. Cada
+   uno es un .zip con el instalador dentro.
 4. Para compilar sin publicar nada nuevo: **Actions ▸ Compilar ▸ Run workflow**.
 
 Si algún sistema sale en rojo, copia el mensaje de error y pídeme que lo arregle. Cómo se abre
@@ -155,7 +156,8 @@ instaladores en la página del repositorio (**Releases**), con su número de ver
 3. Pulsa **Push origin**: envía la etiqueta.
 
 GitHub compila todo y, si todo sale bien, crea la versión **PressCraft 0.3.0** en **Releases** con
-los cuatro instaladores. En un repositorio privado solo la ven las personas con acceso a él.
+los cinco instaladores (también el .ipa de iPhone y iPad). En un repositorio privado solo la ven
+las personas con acceso a él.
 
 ## El paquete de Android y su firma
 

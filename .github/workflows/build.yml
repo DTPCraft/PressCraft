@@ -6,7 +6,8 @@ name: Compilar
 #   Windows  PressCraft-<versión>-Windows-Setup.exe    x64 and ARM64
 #   Linux    presscraft_<versión>_all.deb              amd64 and arm64
 #   Android  PressCraft-<versión>-Android.apk          ARM64 and x64
-# iPhone and iPad are built to check them; installing them needs Xcode and an Apple account.
+#   iPhone and iPad  PressCraft-<versión>-iOS.ipa      ARM64, with an ad-hoc signature (AltStore,
+#                                                       Sideloadly or Xcode install it)
 # A tag like v0.3.0 also publishes the installers as a GitHub release.
 
 on:
@@ -109,7 +110,8 @@ jobs:
           path: target/dist/*.deb
 
   ios:
-    name: iPhone y iPad (compilación)
+    name: iPhone y iPad · .ipa
+    # A Mac with Xcode, whose iPhone and iPad SDK builds and signs the app.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,8 +119,14 @@ jobs:
         with:
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
-      - name: Compilar
-        run: cargo build --release --target aarch64-apple-ios
+      - name: Compilar la app y el .ipa
+        run: bash packaging/ipados/build-ipa.sh
+      - name: Probar el .ipa
+        run: bash packaging/ipados/check-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PressCraft-iOS
+          path: target/dist/*.ipa
 
   android:
     name: Android (ARM64 y x64) · .apk
@@ -174,7 +182,7 @@ jobs:
     name: Publicar la versión
     # Only for tags like v0.3.0 (GitHub Desktop: History, right-click a change, Create Tag…).
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, windows, linux, android]
+    needs: [macos, windows, linux, ios, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write

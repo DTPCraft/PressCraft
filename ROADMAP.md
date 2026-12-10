@@ -536,7 +536,11 @@ página es el bastidor.
 - Android (x64 y ARM64) e iPhone/iPad: compilan y se abren. Probado en el emulador de Android
   (Android 17) y en el simulador de iPad. Ocupan la pantalla completa y la interfaz se escala para
   caber en pantallas pequeñas.
+- iPhone y iPad (10 de diciembre de 2026): GitHub crea en cada envío
+  `PressCraft-<versión>-iOS.ipa` (packaging/ipados/build-ipa.sh, como el de FontCraft) con firma
+  local, pantalla completa, icono propio a sangre y su carpeta Documentos visible en Archivos; lo
+  revisa packaging/ipados/check-ipa.sh y «Publicar la versión» lo incluye.
 - Pendiente en móviles:
   - botones y tiradores más grandes para los dedos;
   - selectores de archivos y portapapeles del sistema;
-  - un paquete de iPhone/iPad listo para la App Store (proyecto de Xcode).
+  - firmar el .ipa con una cuenta de desarrollador de Apple para la App Store.

@@ -158,15 +158,32 @@ fn icon_png(px: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The icon for iPhone and iPad: the same drawing filling the whole square, because iOS rounds
+/// the corners itself and shows transparent pixels as black.
+fn ios_icon_svg() -> String {
+    APP_ICON_SVG.replacen(r#"viewBox="0 0 1024 1024""#, r#"viewBox="100 100 824 824""#, 1).replacen(r#"rx="186""#, r#"rx="0""#, 1)
+}
+
+/// The iPhone and iPad icon's pixels, `px` wide, without transparency (red, green, blue).
+fn ios_icon_rgb(px: u32) -> Result<Vec<u8>, String> {
+    let rgba = rasterize(&ios_icon_svg(), px).ok_or("no se pudo dibujar el icono")?.take_demultiplied();
+    Ok(rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect())
+}
+
 /// The app's icon at every size the installers use (`--write-icons <folder>`):
-/// `presscraft-<n>.png` from 16 to 1024 pixels (Linux's icon theme), `presscraft.icns` (the Mac)
-/// and `presscraft.ico` from 16 to 256 (Windows: the small sizes as 32-bit bitmaps, which every
-/// Windows tool reads, and 256 as PNG).
+/// `presscraft-<n>.png` from 16 to 1024 pixels (Linux's icon theme), `presscraft.icns` (the Mac),
+/// `presscraft.ico` from 16 to 256 (Windows: the small sizes as 32-bit bitmaps, which every
+/// Windows tool reads, and 256 as PNG) and `presscraft-ios-1024.png` (iPhone and iPad: kept as
+/// packaging/ipados/AppIcon-1024.png, since GitHub's iOS build has no PressCraft to draw it).
 pub fn write_app_icons(dir: &std::path::Path) -> Result<(), String> {
+    use image::ImageEncoder as _;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for px in [16, 32, 48, 64, 128, 256, 512, 1024] {
         std::fs::write(dir.join(format!("presscraft-{px}.png")), icon_png(px)?).map_err(|e| e.to_string())?;
     }
+    let mut ios = vec![];
+    image::codecs::png::PngEncoder::new(&mut ios).write_image(&ios_icon_rgb(1024)?, 1024, 1024, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("presscraft-ios-1024.png"), ios).map_err(|e| e.to_string())?;
     let sizes = [16u32, 24, 32, 48, 64, 128, 256];
     let mut images: Vec<Vec<u8>> = vec![];
     for &px in &sizes {
@@ -234,5 +251,22 @@ pub fn window_icon() -> egui::IconData {
     match rasterize(APP_ICON_SVG, 256) {
         Some(pm) => egui::IconData { rgba: pm.take_demultiplied(), width: 256, height: 256 },
         None => egui::IconData::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// packaging/ipados/AppIcon-1024.png (the iPhone and iPad icon) is the app's current icon.
+    /// After changing assets/presscraft-icon.svg, write it again: `PressCraft --write-icons
+    /// <carpeta>` and copy its presscraft-ios-1024.png there.
+    #[test]
+    fn ios_icon_is_the_current_one() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/ipados/AppIcon-1024.png");
+        let kept = image::open(&path).expect("packaging/ipados/AppIcon-1024.png").to_rgb8();
+        assert_eq!(kept.dimensions(), (1024, 1024));
+        let now = super::ios_icon_rgb(1024).unwrap();
+        let diff: u64 = kept.as_raw().iter().zip(&now).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+        let mean = diff as f64 / now.len() as f64;
+        assert!(mean < 0.5, "packaging/ipados/AppIcon-1024.png no es el icono actual (diferencia media {mean:.2}): escríbelo otra vez con --write-icons");
     }
 }

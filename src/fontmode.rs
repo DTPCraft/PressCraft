@@ -69,10 +69,17 @@ impl Default for FontProject {
 
 impl FontProject {
     /// The guides of a glyph's Lienzo: the baseline, x-height and cap height (its top and bottom
-    /// are the ascender and the descender).
+    /// are the ascender and the descender), each once (two metrics at one height share a guide).
     fn guides(&self) -> Vec<Guide> {
         let base = self.ascender;
-        vec![Guide { vertical: false, pos: base }, Guide { vertical: false, pos: base - self.x_height }, Guide { vertical: false, pos: base - self.cap_height }]
+        let mut v: Vec<Guide> = vec![];
+        for y in [base, base - self.x_height, base - self.cap_height] {
+            let g = Guide::new(false, y);
+            if !v.iter().any(|h| h.same_line(&g)) {
+                v.push(g);
+            }
+        }
+        v
     }
     fn height(&self) -> f64 {
         (self.ascender - self.descender).max(10.0)
@@ -153,6 +160,38 @@ pub fn add_glyph(doc: &mut Document, c: char) -> Option<usize> {
         f.glyphs.push(GlyphMeta { page: id, name, unicodes: vec![c as u32] });
     }
     Some(doc.pages.len() - 1)
+}
+
+/// Puts a glyph Lienzo's guides right: the metric guides of `fp` there once each (and those of the
+/// `old` metrics gone), the person's own guides kept, and no guide twice.
+pub fn sync_glyph_guides(p: &mut Page, old: Option<&FontProject>, fp: &FontProject) {
+    let metric = fp.guides();
+    let stale = old.map(|o| o.guides()).unwrap_or_default();
+    let mut out: Vec<Guide> = vec![];
+    for m in &metric {
+        // A metric guide keeps its lock.
+        out.push(p.guides.iter().find(|g| g.same_line(m)).copied().unwrap_or(*m));
+    }
+    for g in &p.guides {
+        let gone = stale.iter().any(|s| s.same_line(g));
+        if !gone && !out.iter().any(|h| h.same_line(g)) {
+            out.push(*g);
+        }
+    }
+    p.guides = out;
+}
+
+/// Every glyph Lienzo of a font document with its guides once (see `sync_glyph_guides`); `old`:
+/// the metrics they had. True when something changed.
+pub fn sync_guides(doc: &mut Document, old: Option<&FontProject>) -> bool {
+    let Some(fp) = doc.font.as_deref().cloned() else { return false };
+    let mut changed = false;
+    for p in doc.pages.iter_mut().filter(|p| fp.glyphs.iter().any(|g| g.page == p.id)) {
+        let before = p.guides.clone();
+        sync_glyph_guides(p, old, &fp);
+        changed |= p.guides != before;
+    }
+    changed
 }
 
 /// How a glyph's Lienzo is named: its character (or its code when it doesn't show).
@@ -463,12 +502,7 @@ impl App {
             }).response.on_hover_text(tip);
             match FONT_FORMATS[ex.format.min(FONT_FORMATS.len() - 1)].1 {
                 "ttf" => {
-                    ui.horizontal(|ui| {
-                        ui.label("Nombres de glifos");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            crate::theme::toggle(ui, &pal, &mut ex.glyph_names);
-                        });
-                    });
+                    crate::theme::checkbox(ui, &mut ex.glyph_names, "Nombres de glifos");
                 }
                 "woff" | "woff2" => {
                     if FONT_FORMATS[ex.format].1 == "woff2" {
@@ -476,14 +510,7 @@ impl App {
                         if crate::theme::pslider(ui, "Compresión", &mut q, 0.0..=11.0, "", 0, false).tip("11: el archivo más pequeño (tarda más)").changed() {
                             ex.quality = q.round() as u8;
                         }
-                        ui.horizontal(|ui| {
-                            ui.label("Transformar los contornos");
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                crate::theme::toggle(ui, &pal, &mut ex.transform);
-                            });
-                        })
-                        .response
-                        .on_hover_text("La transformación de WOFF 2.0: alrededor de una décima parte más pequeño");
+                        crate::theme::checkbox(ui, &mut ex.transform, "Transformar los contornos").on_hover_text("La transformación de WOFF 2.0: alrededor de una décima parte más pequeño");
                     }
                     crate::theme::fold_section(ui, &pal, "font-woff-meta", "Metadatos", false, |ui| {
                         for (l, v) in [("Fabricante", &mut ex.meta.vendor), ("Web del fabricante", &mut ex.meta.vendor_url), ("Licencia", &mut ex.meta.license), ("Web de la licencia", &mut ex.meta.license_url), ("Descripción", &mut ex.meta.description)] {
@@ -497,12 +524,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut ex.sites).desired_width(f32::INFINITY).hint_text("https://ejemplo.com, https://otro.es")).tip("Las direcciones donde Internet Explorer usa la fuente (vacío: cualquiera)");
                 }
                 "svg" => {
-                    ui.horizontal(|ui| {
-                        ui.label("Interletraje");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            crate::theme::toggle(ui, &pal, &mut ex.kerning);
-                        });
-                    });
+                    crate::theme::checkbox(ui, &mut ex.kerning, "Interletraje");
                 }
                 _ => {}
             }
@@ -522,9 +544,10 @@ impl App {
             let fp2 = fp.clone();
             self.live_edit("Fuente", |t| {
                 if metrics_changed {
+                    // The metric guides move (each glyph keeps them once, and its own guides).
                     for p in t.doc.pages.iter_mut().filter(|p| fp2.glyphs.iter().any(|g| g.page == p.id)) {
                         p.h = fp2.height();
-                        p.guides = fp2.guides();
+                        sync_glyph_guides(p, Some(&before), &fp2);
                     }
                     t.need_fit = true;
                 }

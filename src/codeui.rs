@@ -92,16 +92,9 @@ fn preview(ui: &mut egui::Ui, key: &str, r: egui::Rect, path: &BezPath, w: f64, 
     ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
 }
 
-/// A switch row: a label on the left, the switch on the right.
-fn switch_row(ui: &mut egui::Ui, pal: &crate::theme::Pal, label: &str, on: &mut bool) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            changed = crate::theme::toggle(ui, pal, on).changed();
-        });
-    });
-    changed
+/// An on/off option: the app's checkbox with its name.
+fn switch_row(ui: &mut egui::Ui, _pal: &crate::theme::Pal, label: &str, on: &mut bool) -> bool {
+    crate::theme::checkbox(ui, on, RichText::new(label).size(12.0)).changed()
 }
 
 impl App {

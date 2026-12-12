@@ -112,6 +112,7 @@ pub fn about(t: Tool) -> &'static str {
         Tool::Solarize => "Invierte los tonos claros donde pintas",
         Tool::VEraser => "Borra partes de los objetos por donde pasas",
         Tool::Contour => "Contornos concéntricos por dentro o por fuera",
+        Tool::Blend => "Pasos intermedios de un objeto a otro",
         Tool::Dimension => "Cotas que miden y siguen a los objetos",
         Tool::Measure => "Mide distancias y ángulos al momento",
         Tool::Code => "Códigos de barras, QR y bidimensionales",

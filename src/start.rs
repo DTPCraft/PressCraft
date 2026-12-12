@@ -232,7 +232,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 let mut show = self.settings.show_start;
-                if ui.checkbox(&mut show, RichText::new("Mostrar al abrir").size(12.0)).changed() {
+                if crate::theme::checkbox(ui, &mut show, RichText::new("Mostrar al abrir").size(12.0)).changed() {
                     self.settings.show_start = show;
                     self.settings.save();
                 }
@@ -337,21 +337,27 @@ impl App {
                                 ui.horizontal(|ui| {
                                     for pr in row {
                                         let (r, resp) = ui.allocate_exact_size(card, Sense::click());
-                                        let on = st.preset == pr.name && (st.w - pr.w).abs() < 0.5 && (st.h - pr.h).abs() < 0.5;
+                                        // The chosen format stays chosen when it's turned (Orientación);
+                                        // its card shows it as it will be made.
+                                        let same = |w: f64, h: f64| (w - pr.w).abs() < 0.5 && (h - pr.h).abs() < 0.5;
+                                        let on = st.preset == pr.name && (same(st.w, st.h) || same(st.h, st.w));
+                                        let (pw, ph) = if on { (st.w, st.h) } else { (pr.w, pr.h) };
                                         let fill = if on { pal.accent_soft } else if resp.hovered() { pal.hover } else { Color32::TRANSPARENT };
                                         ui.painter().rect_filled(r, CornerRadius::same(10), fill);
                                         if on {
                                             ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
                                         }
                                         let thumb = Rect::from_min_size(r.min + Vec2::new(14.0, 10.0), Vec2::new(r.width() - 28.0, 70.0));
-                                        paint_page_thumb(ui.painter(), thumb, pr.w, pr.h, mode == Persona::Layout, &pal);
+                                        paint_page_thumb(ui.painter(), thumb, pw, ph, mode == Persona::Layout, &pal);
                                         ui.painter().text(egui::pos2(r.center().x, r.top() + 96.0), Align2::CENTER_CENTER, pr.name, crate::theme::semibold(11.5), pal.ink);
-                                        ui.painter().text(egui::pos2(r.center().x, r.top() + 113.0), Align2::CENTER_CENTER, size_text(pr.w, pr.h, pr.unit, pr.dpi), FontId::proportional(10.5), pal.muted);
-                                        if resp.clicked() {
+                                        ui.painter().text(egui::pos2(r.center().x, r.top() + 113.0), Align2::CENTER_CENTER, size_text(pw, ph, pr.unit, pr.dpi), FontId::proportional(10.5), pal.muted);
+                                        if resp.clicked() && !on {
                                             apply_preset(st, pr);
                                         }
                                         if resp.double_clicked() {
-                                            apply_preset(st, pr);
+                                            if !on {
+                                                apply_preset(st, pr);
+                                            }
                                             create = true;
                                         }
                                     }
@@ -437,10 +443,10 @@ impl App {
             ui.label("Alto");
             crate::dialogs_ui::unit_field(ui, &mut st.h, st.unit, st.dpi);
             ui.end_row();
-            ui.label("Orientación");
+            ui.label("Orientación").tip("Lienzo vertical o apaisado: intercambia el ancho y el alto");
             let mut landscape = st.w > st.h;
             let was = landscape;
-            crate::theme::segmented(ui, &pal, &mut landscape, &[(false, "icon:rectangle-vertical"), (true, "icon:rectangle-horizontal")], 80.0);
+            crate::theme::segmented(ui, &pal, &mut landscape, &[(false, "icon:lienzo-vertical"), (true, "icon:lienzo-apaisado")], 80.0);
             if landscape != was {
                 std::mem::swap(&mut st.w, &mut st.h);
             }
@@ -473,7 +479,7 @@ impl App {
                     crate::theme::num_field!(ui, &mut st.pages, 1..=999, ui.add(crate::units::Num::new(&mut st.pages).range(1..=999)));
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut st.facing, "Lienzos enfrentados");
+                    crate::theme::checkbox(ui, &mut st.facing, "Lienzos enfrentados");
                     ui.end_row();
                     ui.label("Márgenes");
                     crate::dialogs_ui::unit_field(ui, &mut st.margins, st.unit, st.dpi);
@@ -491,7 +497,7 @@ impl App {
                     if mode == Persona::Layout {
                         let mut on = st.auto_frame.is_some();
                         ui.label("");
-                        if ui.checkbox(&mut on, "Marco de texto automático").tip("Un marco de texto en cada Lienzo, dentro de los márgenes y enlazado con el siguiente: el texto que no cabe crea los Lienzos que hagan falta").changed() {
+                        if crate::theme::checkbox(ui, &mut on, "Marco de texto automático").tip("Un marco de texto en cada Lienzo, dentro de los márgenes y enlazado con el siguiente: el texto que no cabe crea los Lienzos que hagan falta").changed() {
                             st.auto_frame = on.then(crate::autoframe::AutoFrame::default);
                         }
                         ui.end_row();
@@ -516,7 +522,7 @@ impl App {
                     crate::dialogs_ui::unit_field(ui, &mut st.bleed, st.unit, st.dpi);
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut st.transparent, "Fondo transparente");
+                    crate::theme::checkbox(ui, &mut st.transparent, "Fondo transparente");
                     ui.end_row();
                 }
                 Persona::Pixel => {
@@ -524,7 +530,7 @@ impl App {
                     ui.label(RichText::new(size_text(st.w, st.h, Unit::Px, st.dpi)).color(pal.muted));
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut st.transparent, "Fondo transparente");
+                    crate::theme::checkbox(ui, &mut st.transparent, "Fondo transparente");
                     ui.end_row();
                 }
             }

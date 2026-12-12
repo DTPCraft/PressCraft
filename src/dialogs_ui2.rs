@@ -45,27 +45,27 @@ impl App {
                     ui.end_row();
                     ui.label("Lienzo");
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut s.rulers, "Mostrar reglas");
-                        ui.checkbox(&mut s.guides, "Mostrar guías, márgenes y columnas");
-                        ui.checkbox(&mut s.frame_edges, "Mostrar bordes de marco");
-                        ui.checkbox(&mut s.snap, "Ajustar a guías y objetos");
+                        crate::theme::checkbox(ui, &mut s.rulers, "Mostrar reglas");
+                        crate::theme::checkbox(ui, &mut s.guides, "Mostrar guías, márgenes y columnas");
+                        crate::theme::checkbox(ui, &mut s.frame_edges, "Mostrar bordes de marco");
+                        crate::theme::checkbox(ui, &mut s.snap, "Ajustar a guías y objetos");
                     });
                     ui.end_row();
                     ui.label("Historial");
                     crate::theme::num_field!(ui, &mut s.undo_levels, 10..=500, ui.add(crate::units::Num::new(&mut s.undo_levels).range(10..=500).suffix(" pasos")));
                     ui.end_row();
                     ui.label("Al abrir");
-                    ui.checkbox(&mut s.show_start, "Mostrar la ventana de inicio");
+                    crate::theme::checkbox(ui, &mut s.show_start, "Mostrar la ventana de inicio");
                     ui.end_row();
                     ui.label("Ayuda");
-                    ui.checkbox(&mut s.tooltips, "Mostrar información emergente sobre botones y herramientas");
+                    crate::theme::checkbox(ui, &mut s.tooltips, "Mostrar información emergente sobre botones y herramientas");
                     ui.end_row();
                     ui.label("Modos");
                     ui.vertical(|ui| {
                         let shown = s.visible_modes();
                         for p in Persona::ALL {
                             let mut on = shown.contains(&p);
-                            if ui.checkbox(&mut on, p.name()).tip(p.description()).changed() {
+                            if crate::theme::checkbox(ui, &mut on, p.name()).tip(p.description()).changed() {
                                 if on {
                                     s.modes.push(p);
                                 } else if shown.len() > 1 {
@@ -229,8 +229,8 @@ impl App {
                     ui.end_row();
                     ui.label("");
                     ui.horizontal(|ui| {
-                        ui.checkbox(case, "Distinguir mayúsculas y minúsculas");
-                        ui.checkbox(grep, "GREP").tip("Buscar con patrones, como InDesign");
+                        crate::theme::checkbox(ui, case, "Distinguir mayúsculas y minúsculas");
+                        crate::theme::checkbox(ui, grep, "GREP").tip("Buscar con patrones, como InDesign");
                     });
                     ui.end_row();
                 });
@@ -326,7 +326,7 @@ impl App {
                     ui.label("Filete entre columnas");
                     ui.horizontal(|ui| {
                         let mut on = opts.col_rule.is_some();
-                        if ui.checkbox(&mut on, "").changed() {
+                        if crate::theme::checkbox(ui, &mut on, "").changed() {
                             opts.col_rule = on.then_some((0.5, Rgba::BLACK));
                         }
                         if let Some((w, c)) = &mut opts.col_rule {
@@ -341,7 +341,7 @@ impl App {
                         if !per_side {
                             crate::theme::num_field!(ui, inset, 0.0..=200.0, ui.add(crate::units::Num::new(inset).range(0.0..=200.0).suffix(" pt")));
                         }
-                        if ui.checkbox(&mut per_side, "por lado").changed() {
+                        if crate::theme::checkbox(ui, &mut per_side, "por lado").changed() {
                             opts.insets = per_side.then_some([*inset; 4]);
                         }
                     });
@@ -373,7 +373,7 @@ impl App {
                     crate::theme::segmented(ui, &pal, valign, &[(VAlign::Top, "Arriba"), (VAlign::Center, "Centro"), (VAlign::Bottom, "Abajo"), (VAlign::Justify, "Justificar")], 280.0);
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut opts.autosize, "El marco crece con su texto (ajuste automático de altura)");
+                    crate::theme::checkbox(ui, &mut opts.autosize, "El marco crece con su texto (ajuste automático de altura)");
                     ui.end_row();
                 });
                 ui.add_space(12.0);
@@ -477,7 +477,7 @@ impl App {
             }
             Dialog::Filter { layer, filter, orig, preview } => {
                 let mut changed = filter_editor(ui, filter);
-                changed |= ui.checkbox(preview, "Previsualizar").changed();
+                changed |= crate::theme::checkbox(ui, preview, "Previsualizar").changed();
                 if changed {
                     let (id, f, o, fg, bg) = (*layer, *filter, orig.clone(), self.fg, self.bg);
                     if *preview {

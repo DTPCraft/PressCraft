@@ -526,6 +526,48 @@ página es el bastidor.
 - Guardar y Guardar como preguntan el tipo de PDF: PDF/X-4 (preimpresión, por omisión), PDF/A-3b o
   PDF 1.7; todos se siguen editando en PressCraft.
 
+## Pedidos del 10 de diciembre de 2026 (hechos el 11 y 12 de diciembre)
+
+- Tabla: la sección Tabla reúne Crear/Eliminar tabla, Filas de cabecera (con sus dos colores
+  pequeños, como las Muestras), Repetir, No dividir, Filas alternas y Fondo; Opciones desaparece.
+  Estilo solo tiene las muestras (16 de serie) y «Agregar estilo» (el de la tabla elegida, guardado
+  en el documento; clic derecho: «Eliminar estilo»); sin Tipografía ni Tamaño. Propiedades de celda
+  recoge lo de Celdas (bajo «Como la tabla») y lo de Tamaño (al final). Con Selección sobre una
+  tabla no sale Efectos. Marcadores como los de Numbers: pestañas grises A, B, C… y 1, 2, 3…,
+  resaltadas con lo elegido, clic/⇧/arrastre para elegir, bordes para cambiar el tamaño, el círculo
+  de la esquina elige y mueve la tabla, «=» y «||» añaden o quitan filas y columnas, y la flecha de
+  cada pestaña abre su menú (insertar, eliminar, ordenar, ajustar). Las celdas combinadas se ven y
+  se eligen como una sola.
+- Guías: editor de líneas guía en una pestaña junto a Estilos (Objeto › «Editar líneas guía», al
+  final, o «Editar guía» en el menú de una guía); guías inclinadas; doble clic en una guía la gira
+  con su centro movible y dos tiradores (⇧: de 15° en 15°); «Crear guías a partir de objetos» (una
+  línea da una guía con su ángulo); menú de la guía con Editar guía, Borrar, Bloquear y Desbloquear
+  (atenuados cuando no aplican). En Font cada glifo tiene sus guías una sola vez.
+- Herramienta Mezclar (con Recortar, Cuchilla, Borrador y Silueta): mezclas vivas entre dos
+  objetos con pasos, rotación y bucle, color directo u horario/antihorario, aceleraciones,
+  Invertir, Separar mezcla y Quitar mezcla.
+- Orientación vertical o apaisada en la ventana de creación, en las propiedades del documento y con
+  dos iconos en la barra de Lienzos.
+- Los objetos arrastrados a otro Lienzo pasan a ese Lienzo y se ven donde se sueltan.
+- Puntas y marcadores a partir de los objetos vectoriales elegidos (Trazo, menú Objeto y menú del
+  objeto; atenuado con imágenes). Editor de esquinas al estilo del de puntas: esquinas nuevas desde
+  trazados del Lienzo o desde las de serie, guardadas en el documento.
+- Contornear trazado y Crear contornos dan curvas Bézier en los tramos curvos (un anillo: 8 nodos
+  en vez de 52, a 0,04 pt del contorno exacto).
+- Casillas en lugar de interruptores en toda la app, con un solo diseño (el de Apple); en los
+  títulos de sección, la casilla va delante del nombre.
+- Formatos de imagen para exportar (con sus opciones) y abrir: BMP, PCX, PICT, HEIF (en macOS,
+  iPadOS e iOS), ICO, ICNS, JPEG XL, WBMP, WebP, AVIF (se abre en macOS, iPadOS e iOS), TGA, TIFF
+  y GIF; los lentos se escriben sin parar la ventana.
+- Formatos vectoriales para exportar, con sus opciones: AI, EPS, PostScript, CDR (X3, X4, X5),
+  CMX, WMF, EMF, DXF (R12, 2000, 2004) y PLT (HP-GL/2). Comprobados abriéndolos en LibreOffice e
+  Inkscape; CorelDRAW e Illustrator no se abrieron.
+- Math lee una imagen con una fórmula o una gráfica sin inteligencia artificial externa
+  (mathocr.rs y plotread.rs): fórmulas impresas de tamaño normal exactas (26 de 26, también con
+  ruido), gráficas con sus funciones a menos del 2,6 %. Aún flojo: letra muy pequeña y tipos de
+  letra muy distintos de los del sistema.
+- La exportación SVG de rellenos de motivo ya no los deja vacíos.
+
 ## Plataformas
 
 - macOS (Apple Silicon e Intel), Windows (x64 y ARM64) y Linux (amd64 y arm64): compilan en

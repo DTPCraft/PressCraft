@@ -421,12 +421,7 @@ impl App {
             if pslider(ui, "Proporción personalizada", &mut ratio, 0.4..=3.0, ":1", 2, false).tip("Ancho entre alto de las vistas").changed() {
                 d.aspect = ratio as f64;
             }
-            ui.horizontal(|ui| {
-                ui.label("Al terminar, volver al principio");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::theme::toggle(ui, &pal, &mut d.loops);
-                });
-            });
+            crate::theme::checkbox(ui, &mut d.loops, "Al terminar, volver al principio");
         });
         // Sozi's defaults for new views and its player's options.
         crate::theme::fold_section(ui, &pal, "deck-defaults", "Transición por omisión", false, |ui| {
@@ -457,12 +452,7 @@ impl App {
         });
         crate::theme::fold_section(ui, &pal, "deck-player", "Reproductor", false, |ui| {
             for (label, v, tip) in [("Barra de navegación", &mut d.nav_bar, "Anterior, siguiente y pantalla completa al pasar el puntero"), ("Lista de vistas", &mut d.frame_list, "Un menú con las vistas para saltar a cualquiera"), ("Zoom y desplazamiento con el ratón", &mut d.mouse_nav, "La rueda acerca y aleja; arrastrar mueve la vista")] {
-                ui.horizontal(|ui| {
-                    ui.label(label).on_hover_text(tip);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        crate::theme::toggle(ui, &pal, v);
-                    });
-                });
+                crate::theme::checkbox(ui, v, label).on_hover_text(tip);
             }
             ui.horizontal(|ui| {
                 ui.label("Fondo");
@@ -541,12 +531,7 @@ impl App {
                         });
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.label("En la lista de vistas");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        crate::theme::toggle(ui, &pal, &mut f.in_list);
-                    });
-                });
+                crate::theme::checkbox(ui, &mut f.in_list, "En la lista de vistas");
                 pslider(ui, "Avanzar sola a los", &mut f.auto, 0.0..=60.0, " s", 0, false).tip("0: espera a una tecla o un clic");
                 ui.label(RichText::new("Notas").size(11.0).color(pal.muted));
                 ui.add(egui::TextEdit::multiline(&mut f.notes).desired_rows(2).desired_width(f32::INFINITY));

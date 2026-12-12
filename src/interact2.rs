@@ -520,6 +520,8 @@ impl App {
             }
             // Silueta: dragged from an object's edge outward or inward.
             Tool::Contour => self.contour_press(page, p, tol),
+            // Mezclar: dragged from one object to another.
+            Tool::Blend => self.blend_press(page, p, tol),
             // The eraser: its trail, erased when the button is let go.
             Tool::VEraser => {
                 self.drag = Drag::Erase { page, pts: vec![p] };
@@ -927,6 +929,10 @@ impl App {
                 *b = self.dim_snap_shown(*page, q, Some(*a)).0;
                 true
             }
+            Drag::BlendDraw { page, cur, .. } => {
+                *cur = self.to_page(*page, pos);
+                true
+            }
             Drag::KnifeFree { page, pts } | Drag::Erase { page, pts } => {
                 let q = self.to_page(*page, pos);
                 let zoom = self.docs[self.active].zoom;
@@ -1038,6 +1044,10 @@ impl App {
                 true
             }
             Drag::TableTabs { .. } | Drag::CellObject { .. } => true,
+            Drag::TableGrow { table, orig, .. } => {
+                self.table_grow_done(table, &orig);
+                true
+            }
             Drag::Nib { .. } => {
                 self.hint.clear();
                 true
@@ -1082,6 +1092,11 @@ impl App {
             // The measure stays shown until the next one.
             Drag::Measure { page, a, b } => {
                 self.measure_last = Some((page, a, b));
+                true
+            }
+            Drag::BlendDraw { page, from, start, .. } => {
+                let end = self.to_page(page, pos);
+                self.blend_release(page, from, start, end);
                 true
             }
             Drag::KnifeLine { page, start, .. } => {
@@ -1632,9 +1647,8 @@ impl App {
                 painter.text(r.left_top() + egui::vec2(0.0, -6.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.0), accent);
             }
         }
-        // Tabla: the chosen cells, tinted and framed.
+        // Tabla: the chosen cells, tinted and framed (the tabs round the table: canvas.rs).
         self.paint_cells(painter, view);
-        self.paint_table_tabs(painter, view);
         // Stitch: the hoop round the page and the simulation's needle.
         self.paint_stitch(painter, view);
     }

@@ -40,6 +40,9 @@ pub fn extra_arrows() -> Vec<Marker> {
     ]
 }
 
+/// Where «Objeto» sits in the window's own menu bar (PRESSCRAFT_TEST=objmenu clicks there).
+pub const OBJECT_MENU_X: f32 = 242.0;
+
 /// Every arrowhead to start from: the built-in ones, the extra ones and the document's.
 pub fn arrow_choices(lib: &StrokeLibrary) -> Vec<Marker> {
     let mut out: Vec<Marker> = ArrowHead::ALL.iter().filter(|a| **a != ArrowHead::None).map(|a| Marker::from_arrow(*a)).collect();
@@ -101,6 +104,83 @@ fn motif_choices_first() -> Option<Motif> {
     builtin_motifs().into_iter().next()
 }
 
+/// Whether an object can become (part of) an arrowhead: vector objects only — shapes, paths,
+/// texts whose letters are laid out (they become outlines), and groups of those.
+fn vector_node(tab: &crate::app::DocTab, n: &Node) -> bool {
+    match &n.kind {
+        Kind::Shape(s) => !matches!(s.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)) && n.children.iter().all(|c| vector_node(tab, c)),
+        Kind::Text(t) => tab.layouts.get(&t.story).and_then(|l| l.frame(n.id)).is_some_and(|f| !f.glyphs.is_empty()),
+        Kind::Group => !n.children.is_empty() && n.children.iter().all(|c| vector_node(tab, c)),
+        Kind::Pixel(_) | Kind::Adjust(_) => false,
+    }
+}
+
+/// What the objects cover on the page, each piece with whether it fills even-odd: their fills
+/// (a shape with neither fill nor line counts as filled), their lines as the areas they cover
+/// and their letters' outlines.
+fn node_areas(tab: &crate::app::DocTab, n: &Node, out: &mut Vec<(BezPath, bool)>) {
+    if !n.visible {
+        return;
+    }
+    match &n.kind {
+        Kind::Shape(s) => {
+            let local = s.geom.to_bez();
+            let xf = s.xf.a();
+            let line = s.stroke.visible();
+            if !s.fill.is_none() || !line {
+                out.push((xf * local.clone(), true));
+            }
+            if line {
+                let closed = local.elements().iter().any(|e| matches!(e, kurbo::PathEl::ClosePath));
+                if let Some(area) = crate::ops::line_outline(&local, &s.stroke, closed) {
+                    out.push((xf * area, false));
+                }
+            }
+            for c in &n.children {
+                node_areas(tab, c, out);
+            }
+        }
+        Kind::Text(_) => {
+            if let Some(b) = crate::ops::text_outline(tab, n) {
+                out.push((b, false));
+            }
+        }
+        Kind::Group => {
+            for c in &n.children {
+                node_areas(tab, c, out);
+            }
+        }
+        Kind::Pixel(_) | Kind::Adjust(_) => {}
+    }
+}
+
+/// An arrowhead made from an outline drawn on the page, pointing right: in line widths, as wide
+/// across the line as the built-in arrowheads (6) and no longer than 15 along it, with its tip —
+/// the middle of what reaches furthest right — at the line's end.
+pub fn marker_from_outline(outline: &BezPath, name: &str) -> Option<Marker> {
+    if outline.elements().is_empty() {
+        return None;
+    }
+    let bb = kurbo::Shape::bounding_box(outline);
+    if bb.width() <= 1e-9 || bb.height() <= 1e-9 {
+        return None;
+    }
+    let s = (6.0 / bb.height()).min(15.0 / bb.width());
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    let edge = bb.x1 - bb.width() * 0.005;
+    kurbo::flatten(outline.elements().iter().copied(), bb.width().max(bb.height()) * 1e-4, |el| {
+        if let kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) = el {
+            if p.x >= edge {
+                lo = lo.min(p.y);
+                hi = hi.max(p.y);
+            }
+        }
+    });
+    let tip = Point::new(bb.x1, if lo <= hi { (lo + hi) / 2.0 } else { bb.center().y });
+    let a = Affine::scale(s) * Affine::translate(-tip.to_vec2());
+    Some(Marker { name: name.into(), path: VPath::from_bez(&(a * outline.clone())), ..Default::default() })
+}
+
 impl ArrowEdit {
     pub fn new(marker: Marker, place: u8) -> ArrowEdit {
         let name = if marker.name.is_empty() { "Mi flecha".into() } else { marker.name.clone() };
@@ -145,6 +225,49 @@ impl App {
             self.open_arrow_editor(1);
         } else {
             self.open_palette(crate::studio::P_STYLE);
+        }
+    }
+
+    /// PRESSCRAFT_TEST=arrowmade (an arrowhead made from a leaf and a ring, on a line's two ends,
+    /// Estilo open), =arrowmenu and =objmenu (the leaf and the ring chosen), =arrowmenupic and
+    /// =objmenupic (a picture chosen): see topbar.rs.
+    pub(crate) fn test_arrow_objects(&mut self, v: &str) {
+        self.set_persona(crate::app::Persona::Vector);
+        self.set_tool(crate::tools::Tool::Move);
+        let Some(tab) = self.tab_mut() else { return };
+        let page = tab.page;
+        if let Some(pg) = tab.pages_mut().get_mut(page) {
+            for l in &mut pg.layers {
+                l.children.clear();
+            }
+        }
+        let violet = Rgba::hex(0x5A22B8);
+        let leaf = VPath::from_bez(&BezPath::from_svg("M0 40 C30 -6 90 -6 130 40 C90 86 30 86 0 40 Z").unwrap_or_default());
+        let a = tab.doc.new_id();
+        tab.insert(page, Node::new(a, "Hoja", Kind::Shape(ShapeData { geom: Geom::Path(leaf), fill: Paint::Solid(violet), stroke: StrokeStyle::default(), xf: Xf::translate(260.0, 120.0), frame: false })));
+        let b = tab.doc.new_id();
+        tab.insert(page, Node::new(b, "Anillo", Kind::Shape(ShapeData { geom: Geom::Ellipse { w: 56.0, h: 56.0 }, fill: Paint::None, stroke: StrokeStyle::solid(violet, 9.0), xf: Xf::translate(196.0, 132.0), frame: false })));
+        tab.sel = vec![a, b];
+        if v.ends_with("pic") {
+            let id = tab.doc.new_id();
+            let pm = crate::raster::landscape(480, 320, false);
+            tab.insert(page, Node::new(id, "Foto", Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(Affine::translate((200.0, 300.0)) * Affine::scale(0.5)), source: None })));
+            tab.sel = vec![id];
+        }
+        tab.touch();
+        if v == "arrowmade" {
+            self.arrow_from_selection(0.0);
+            let Some(tab) = self.tab_mut() else { return };
+            let m = tab.doc.library.arrows.last().cloned();
+            let mut st = StrokeStyle::solid(Rgba::hex(0x1C3D6E), 3.0);
+            st.start_marker = m.clone();
+            st.end_marker = m;
+            let path = VPath::from_bez(&BezPath::from_svg("M0 90 C90 -10 200 -10 260 70 S400 150 460 30").unwrap_or_default());
+            let id = tab.doc.new_id();
+            tab.insert(page, Node::new(id, "Línea", Kind::Shape(ShapeData { geom: Geom::Path(path), fill: Paint::None, stroke: st, xf: Xf::translate(120.0, 300.0), frame: false })));
+            tab.sel = vec![id];
+            tab.touch();
+            self.open_palette(crate::studio::P_STROKE);
         }
     }
 
@@ -233,6 +356,46 @@ impl App {
         }
     }
 
+    /// Whether the objects chosen can become an arrowhead (vector objects only: «Crear punta» is
+    /// dimmed for pictures and the like).
+    pub(crate) fn arrow_source_ok(&self) -> bool {
+        let Some(tab) = self.tab() else { return false };
+        let sel = tab.selected();
+        !sel.is_empty() && sel.iter().all(|n| vector_node(tab, n))
+    }
+
+    /// «Crear punta con la selección»: the outline of the objects chosen (fills, lines and
+    /// letters as one shape, with few curves) kept in the document as an arrowhead, in the lists
+    /// of the line's start, end and nodes (and the arrowhead editor's, to adjust it).
+    pub(crate) fn arrow_from_selection(&mut self, now: f64) {
+        if !self.arrow_source_ok() {
+            self.notify("Elige formas, trazados o textos para hacer la punta (las imágenes no sirven).", now);
+            return;
+        }
+        let Some(tab) = self.tab() else { return };
+        let mut pieces = vec![];
+        for n in tab.selected() {
+            node_areas(tab, n, &mut pieces);
+        }
+        let bb = pieces.iter().map(|(p, _)| kurbo::Shape::bounding_box(p)).reduce(|a, b| a.union(b));
+        let Some(bb) = bb.filter(|b| b.width() > 1e-6 && b.height() > 1e-6) else {
+            self.notify("Los objetos elegidos no tienen contorno para hacer una punta.", now);
+            return;
+        };
+        // Within a two-thousandth of its size: few nodes to adjust in the editor.
+        let tol = (bb.width().max(bb.height()) * 0.0005).clamp(0.002, 0.05);
+        let polys = crate::booleans::merge_areas(&pieces, tol / 10.0);
+        let outline = crate::curvefit::fit_polygons(&polys, tol, tol / 10.0);
+        let taken: Vec<String> = tab.doc.library.arrows.iter().map(|m| m.name.clone()).collect();
+        let name = (1..).map(|i| format!("Punta {i}")).find(|n| !taken.contains(n)).unwrap_or_default();
+        let Some(m) = marker_from_outline(&outline, &name) else {
+            self.notify("Los objetos elegidos no tienen contorno para hacer una punta.", now);
+            return;
+        };
+        self.edit("Crear punta de flecha", |t| t.doc.library.arrows.push(m));
+        self.notify(format!("«{name}» guardada en el documento: elígela en Trazado ▸ Puntas y marcadores, para el inicio, el final o los nodos."), now);
+    }
+
     /// The editor's window; true when it closes.
     pub(crate) fn dialog_arrowhead(&mut self, ui: &mut egui::Ui, ed: &mut ArrowEdit, escape: bool) -> bool {
         let pal = self.pal;
@@ -282,11 +445,9 @@ impl App {
                 crate::theme::pslider(ui, "Rotación", &mut m.angle, -180.0..=180.0, "°", 0, false);
                 crate::theme::pslider(ui, "Inclinación", &mut m.skew, -70.0..=70.0, "°", 0, false);
                 ui.horizontal(|ui| {
-                    crate::theme::toggle(ui, &pal, &mut m.flip);
-                    ui.label(RichText::new("Reflejar").size(12.0));
+                    crate::theme::checkbox(ui, &mut m.flip, RichText::new("Reflejar").size(12.0));
                     ui.add_space(10.0);
-                    crate::theme::toggle(ui, &pal, &mut m.outline);
-                    ui.label(RichText::new("Solo contorno").size(12.0));
+                    crate::theme::checkbox(ui, &mut m.outline, RichText::new("Solo contorno").size(12.0));
                 });
                 let h = ui.cursor().top() - top;
                 ui.data_mut(|d| d.insert_temp(col_key, h));

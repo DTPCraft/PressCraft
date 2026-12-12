@@ -137,7 +137,7 @@ impl App {
         });
         row(ui, "Resaltado", |ui| {
             let mut on = v.highlight.is_some();
-            if ui.checkbox(&mut on, "").tip("Un color detrás de las letras, como un rotulador").changed() {
+            if crate::theme::checkbox(ui, &mut on, "").tip("Un color detrás de las letras, como un rotulador").changed() {
                 v.highlight = on.then_some(Rgba::hex(0xFFF176));
             }
             if let Some(c) = &mut v.highlight {
@@ -159,9 +159,9 @@ impl App {
         crate::theme::segmented(ui, &pal, &mut v.caps, &[(Caps::Normal, "Aa"), (Caps::All, "AA"), (Caps::Small, "Versalitas"), (Caps::AllSmall, "Todo vers.")], w);
         crate::theme::segmented(ui, &pal, &mut v.position, &[(0i8, "Normal"), (1i8, "Superíndice"), (-1i8, "Subíndice")], w);
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut v.underline, "Subrayado");
-            ui.checkbox(&mut v.strike, "Tachado");
-            ui.checkbox(&mut v.nobreak, "No separar").tip("Nunca se parte al final de una línea");
+            crate::theme::checkbox(ui, &mut v.underline, "Subrayado");
+            crate::theme::checkbox(ui, &mut v.strike, "Tachado");
+            crate::theme::checkbox(ui, &mut v.nobreak, "No separar").tip("Nunca se parte al final de una línea");
         });
         // OpenType (Affinity's Typography, InDesign's OpenType menu): what the font offers is
         // listed with its stylistic sets.
@@ -170,7 +170,7 @@ impl App {
             let has = |t: &[u8; 4]| font.as_ref().map(|f| f.has_feature(t)).unwrap_or(true);
             let tick = |ui: &mut egui::Ui, on: &mut bool, label: &str, tag: &[u8; 4]| {
                 let offered = has(tag);
-                ui.add_enabled_ui(offered || *on, |ui| ui.checkbox(on, label)).response.tip(if offered { "La fuente lo ofrece" } else { "Esta fuente no lo tiene" });
+                ui.add_enabled_ui(offered || *on, |ui| crate::theme::checkbox(ui, on, label)).response.tip(if offered { "La fuente lo ofrece" } else { "Esta fuente no lo tiene" });
             };
             tick(ui, &mut v.ot.liga, "Ligaduras estándar", b"liga");
             tick(ui, &mut v.ot.dlig, "Ligaduras discrecionales", b"dlig");
@@ -217,13 +217,13 @@ impl App {
                 });
                 row(ui, "Color", |ui| {
                     let mut own = o.color.is_some();
-                    if ui.checkbox(&mut own, "").tip("Sin marcar: el color del texto").changed() {
+                    if crate::theme::checkbox(ui, &mut own, "").tip("Sin marcar: el color del texto").changed() {
                         o.color = own.then_some(v.color);
                     }
                     if let Some(c) = &mut o.color {
                         crate::colorui::edit(ui, c);
                     }
-                    ui.checkbox(&mut o.double, "Doble");
+                    crate::theme::checkbox(ui, &mut o.double, "Doble");
                 });
             }
         });
@@ -299,7 +299,7 @@ impl App {
         };
         row(ui, "Interlineado", |ui| {
             crate::theme::num_field!(ui, &mut val, 1.0..=1000.0, ui.add(crate::units::Num::new(&mut val).range(1.0..=1000.0).speed(0.2).max_decimals(1).suffix(if auto { " %" } else { " pt" })));
-            if ui.checkbox(&mut auto, "auto").changed() {
+            if crate::theme::checkbox(ui, &mut auto, "auto").changed() {
                 val = if auto { 120.0 } else { 14.0 };
             }
         });
@@ -356,14 +356,14 @@ impl App {
             });
             if v.list == ListKind::Number {
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut v.list_style.chain, "Con los niveles superiores").tip("1.1, 1.2, 1.2.1…");
-                    ui.checkbox(&mut v.restart, "Reiniciar la numeración");
+                    crate::theme::checkbox(ui, &mut v.list_style.chain, "Con los niveles superiores").tip("1.1, 1.2, 1.2.1…");
+                    crate::theme::checkbox(ui, &mut v.restart, "Reiniciar la numeración");
                 });
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut v.hyphenate, "Separación de sílabas");
-            ui.checkbox(&mut v.hang, "Puntuación colgante").tip("Comillas, guiones y puntos quedan fuera del margen (alineación óptica)");
+            crate::theme::checkbox(ui, &mut v.hyphenate, "Separación de sílabas");
+            crate::theme::checkbox(ui, &mut v.hang, "Puntuación colgante").tip("Comillas, guiones y puntos quedan fuera del margen (alineación óptica)");
         });
         fold_section(ui, &pal, "para-hyph", "Separación de sílabas", false, |ui| {
             row(ui, "Palabras de", |ui| {
@@ -378,7 +378,7 @@ impl App {
             row(ui, "Guiones seguidos", |ui| {
                 crate::theme::num_field!(ui, &mut v.hyph.limit, 0..=20, ui.add(crate::units::Num::new(&mut v.hyph.limit).range(0..=20).custom_formatter(|x, _| if x < 1.0 { "sin límite".into() } else { format!("{x:.0} como máximo") })));
             });
-            ui.checkbox(&mut v.hyph.caps, "Separar palabras en mayúsculas");
+            crate::theme::checkbox(ui, &mut v.hyph.caps, "Separar palabras en mayúsculas");
         });
         fold_section(ui, &pal, "para-just", "Justificación", false, |ui| {
             ui.label(RichText::new("Mínimo · deseado · máximo").size(11.0).color(pal.muted));
@@ -431,7 +431,7 @@ impl App {
         fold_section(ui, &pal, "para-rules", "Filetes, sombreado y borde", false, |ui| {
             for (title, rule) in [("Filete superior", &mut v.rule_above), ("Filete inferior", &mut v.rule_below)] {
                 let mut on = rule.is_some();
-                if ui.checkbox(&mut on, title).changed() {
+                if crate::theme::checkbox(ui, &mut on, title).changed() {
                     *rule = on.then(ParaRule::default);
                 }
                 if let Some(r) = rule {
@@ -446,11 +446,11 @@ impl App {
                         num(ui, &mut r.left, -100.0..=500.0, " pt");
                         num(ui, &mut r.right, -100.0..=500.0, " pt");
                     });
-                    ui.checkbox(&mut r.column, "Ancho de la columna (si no, del texto)");
+                    crate::theme::checkbox(ui, &mut r.column, "Ancho de la columna (si no, del texto)");
                 }
             }
             let mut on = v.shading.is_some();
-            if ui.checkbox(&mut on, "Sombreado").changed() {
+            if crate::theme::checkbox(ui, &mut on, "Sombreado").changed() {
                 v.shading = on.then(Shading::default);
             }
             if let Some(s) = &mut v.shading {
@@ -466,7 +466,7 @@ impl App {
             }
             // InDesign's Paragraph Border: each side its own weight.
             let mut on = v.border.is_some();
-            if ui.checkbox(&mut on, "Borde").changed() {
+            if crate::theme::checkbox(ui, &mut on, "Borde").changed() {
                 v.border = on.then(ParaBorder::default);
             }
             if let Some(b) = &mut v.border {
@@ -492,7 +492,7 @@ impl App {
             row(ui, "Al inicio, al menos", |ui| {
                 crate::theme::num_field!(ui, &mut v.keep_start, 0..=10, ui.add(crate::units::Num::new(&mut v.keep_start).range(0..=10).suffix(" líneas")));
             });
-            ui.checkbox(&mut v.keep_together, "Mantener todas las líneas juntas");
+            crate::theme::checkbox(ui, &mut v.keep_together, "Mantener todas las líneas juntas");
             row(ui, "Empieza", |ui| {
                 let names = [(ParaStart::Anywhere, "En cualquier lugar"), (ParaStart::NextColumn, "En la columna siguiente"), (ParaStart::NextFrame, "En el marco siguiente"), (ParaStart::NextPage, "En el Lienzo siguiente"), (ParaStart::OddPage, "En el siguiente Lienzo impar"), (ParaStart::EvenPage, "En el siguiente Lienzo par")];
                 let shown = names.iter().find(|(s, _)| *s == v.start).map(|(_, n)| *n).unwrap_or("En cualquier lugar");

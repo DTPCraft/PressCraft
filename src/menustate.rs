@@ -89,6 +89,8 @@ impl App {
             A::AddMask | A::DuplicateLayer | A::DeleteLayer | A::MergeDown | A::SelectSame(_) | A::MakeSymbol | A::MakePattern | A::MakeMotif | A::StepRepeat | A::CropToObjects => any,
             A::Rasterize => s.shapes + s.texts + s.groups >= 1,
             A::ExpandStroke => tab.selected().iter().any(|n| matches!(&n.kind, Kind::Shape(sd) if sd.stroke.visible() && !matches!(sd.geom, Geom::Table(_) | Geom::Chart(_) | Geom::Diagram(_) | Geom::Pack(_)))),
+            // Vector objects only (shapes, paths, texts, groups of those).
+            A::MakeArrow => self.arrow_source_ok(),
             A::Undo => !tab.undo.is_empty(),
             A::Redo => !tab.redo.is_empty(),
             A::Cut | A::Copy | A::Delete | A::Duplicate | A::Deselect | A::Lock | A::Hide | A::FlipH | A::FlipV | A::Rotate(_) | A::FreeTransform | A::TransformDialog | A::Arrange(_) | A::AlignObjects(_) | A::ShowSection(_) | A::DropShadow | A::OuterGlow | A::ClearEffects | A::Wrap(_) | A::AddToShapes(_) => any,

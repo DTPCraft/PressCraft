@@ -348,6 +348,8 @@ impl App {
             // The eraser across the first square; Silueta outward from its right edge.
             Tool::VEraser => drag(&mut plan, &mut f, Point::new(R1.x0 - 10.0, r1.y), Point::new(R1.x1 + 10.0, r1.y)),
             Tool::Contour => drag(&mut plan, &mut f, Point::new(R1.x1 - 1.0, r1.y), Point::new(R1.x1 + 40.0, r1.y)),
+            // Mezclar: from the grey square to the blue one.
+            Tool::Blend => drag(&mut plan, &mut f, r1, r2),
             // Medir: across the first square.
             Tool::Measure => drag(&mut plan, &mut f, Point::new(R1.x0 - 20.0, r1.y), Point::new(R1.x1 + 20.0, r1.y)),
             // Cotas: the square's top corners, then where the line goes.

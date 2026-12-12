@@ -506,8 +506,9 @@ pub fn note_overflow(what: &str, over: f32) {
 }
 
 /// A group of options set apart as Pixelmator Pro does in its tool options: a rounded card a
-/// shade lighter than the panel, its title (and, when given, an on/off switch) at the top.
-/// Returns what `add` returns, or None when the switch is off (the content is then hidden).
+/// shade lighter than the panel, its title (and, when given, a checkbox that turns it on and off)
+/// at the top. Returns what `add` returns, or None when the checkbox is off (the content is then
+/// hidden).
 pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let key = ui.id().with(("section-open", title));
     let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(true);
@@ -528,15 +529,17 @@ pub fn section<R>(ui: &mut Ui, pal: &Pal, title: &str, switch: Option<&mut bool>
             }
             ui.set_width(ui.available_width());
             let right = ui.max_rect().right();
-            // The title row: the name, the switch (when it has one) and, at the far right, the
-            // chevron that folds the section away until it's clicked again.
+            // The title row: the checkbox that turns it on and off (when it has one) before the
+            // name, as Apple's apps put it, and, at the far right, the chevron that folds the
+            // section away until it's clicked again.
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::click());
-            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
+            let name_x = if switch.is_some() { r.left() + CHECK_SIZE + 6.0 } else { r.left() };
+            ui.painter().text(Pos2::new(name_x, r.center().y), Align2::LEFT_CENTER, title, semibold(12.0), pal.ink);
             chevron(ui.painter(), Pos2::new(r.right() - 6.0, r.center().y), 8.0, if open { Dir::Down } else { Dir::Right }, if resp.hovered() { pal.ink } else { pal.muted });
             let mut on = true;
             let mut on_switch = false;
             if let Some(sw) = switch {
-                let sr = Rect::from_center_size(Pos2::new(r.right() - 34.0, r.center().y), Vec2::new(28.0, 16.0));
+                let sr = Rect::from_center_size(Pos2::new(r.left() + CHECK_SIZE / 2.0, r.center().y), Vec2::splat(CHECK_SIZE + 4.0));
                 let sresp = toggle_in(ui, pal, sr, sw);
                 on_switch = sresp.hovered() || sresp.clicked();
                 on = *sw;
@@ -607,31 +610,96 @@ pub fn fold_section<R>(ui: &mut Ui, pal: &Pal, id: &str, title: &str, default_op
         .inner
 }
 
-/// A small on/off switch (macOS's).
-pub fn toggle(ui: &mut Ui, pal: &Pal, on: &mut bool) -> Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 16.0), Sense::click());
-    toggle_paint(ui, pal, r, resp, on)
+/// An on/off option without a name of its own (the name is beside it): the app's checkbox — on/off
+/// options are always checkboxes, never sliding switches (the person's rule).
+pub fn toggle(ui: &mut Ui, _pal: &Pal, on: &mut bool) -> Response {
+    ui.add(Check::new(on, ""))
 }
 
-/// The switch drawn in a given place (over a row that answers clicks of its own: a section's
-/// title row, which has one switch at most).
+/// The checkbox drawn in a given place (over a row that answers clicks of its own: a section's
+/// title row, which has one at most).
 pub fn toggle_in(ui: &mut Ui, pal: &Pal, r: Rect, on: &mut bool) -> Response {
     // An id of its own place (sibling cards share `ui.id()`).
-    let resp = ui.interact(r, ui.next_auto_id().with("section-switch"), Sense::click());
-    toggle_paint(ui, pal, r, resp, on)
-}
-
-fn toggle_paint(ui: &mut Ui, pal: &Pal, r: Rect, mut resp: Response, on: &mut bool) -> Response {
+    let mut resp = ui.interact(r, ui.next_auto_id().with("section-switch"), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    let t = ui.ctx().animate_bool(resp.id, *on);
-    let track = if *on { pal.accent } else if pal.dark { Color32::from_rgb(0x48, 0x48, 0x4D) } else { Color32::from_rgb(0xD0, 0xD0, 0xD5) };
-    ui.painter().rect_filled(r, CornerRadius::same(8), track);
-    let x = r.left() + 8.0 + t * (r.width() - 16.0);
-    ui.painter().circle_filled(Pos2::new(x, r.center().y), 6.5, Color32::WHITE);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CheckBox, ui.is_enabled(), *on, ""));
+    paint_check(ui, pal, Rect::from_center_size(r.center(), Vec2::splat(CHECK_SIZE)), *on, &resp);
     resp
+}
+
+/// The side of the checkbox's square.
+pub const CHECK_SIZE: f32 = 14.0;
+
+/// The app's checkbox, the one every on/off option uses: Apple's small rounded square, with a
+/// hairline edge when off and filled with the accent colour, with a white tick, when on. Its name
+/// (when it has one) sits at its right and answers clicks too.
+pub struct Check<'a> {
+    on: &'a mut bool,
+    text: egui::WidgetText,
+}
+
+impl<'a> Check<'a> {
+    pub fn new(on: &'a mut bool, text: impl Into<egui::WidgetText>) -> Self {
+        Check { on, text: text.into() }
+    }
+}
+
+impl egui::Widget for Check<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let Check { on, text } = self;
+        let gap = 6.0;
+        let galley = (!text.is_empty()).then(|| text.into_galley(ui, None, (ui.available_width() - CHECK_SIZE - gap).max(10.0), egui::TextStyle::Body));
+        let text_size = galley.as_ref().map(|g| g.size()).unwrap_or(Vec2::ZERO);
+        let w = CHECK_SIZE + if galley.is_some() { gap + text_size.x } else { 0.0 };
+        let h = text_size.y.max(ui.spacing().interact_size.y);
+        let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+        if resp.clicked() {
+            *on = !*on;
+            resp.mark_changed();
+        }
+        let label = galley.as_ref().map(|g| g.text().to_string()).unwrap_or_default();
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CheckBox, ui.is_enabled(), *on, &label));
+        if ui.is_rect_visible(rect) {
+            let pal = Pal::new(ui.visuals().dark_mode);
+            let square = Rect::from_center_size(Pos2::new(rect.left() + CHECK_SIZE / 2.0, rect.center().y), Vec2::splat(CHECK_SIZE));
+            paint_check(ui, &pal, square, *on, &resp);
+            if let Some(g) = galley {
+                let pos = Pos2::new(square.right() + gap, rect.center().y - g.size().y / 2.0);
+                ui.painter().galley(pos, g, ui.visuals().text_color());
+            }
+        }
+        resp
+    }
+}
+
+/// `ui.checkbox`, drawn as the app's checkbox ([`Check`]).
+pub fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    ui.add(Check::new(on, text))
+}
+
+/// The checkbox's square: off, the field colour with a hairline edge (darker under the pointer);
+/// on, the accent colour (darker while pressed) with a white tick. A disabled one is dimmed by
+/// its `Ui`, like every other control.
+fn paint_check(ui: &Ui, pal: &Pal, r: Rect, on: bool, resp: &Response) {
+    let p = ui.painter();
+    let radius = CornerRadius::same(4);
+    if on {
+        let fill = if resp.is_pointer_button_down_on() { mix(pal.accent, Color32::BLACK, 0.18) } else { pal.accent };
+        p.rect_filled(r, radius, fill);
+        let pt = |x: f32, y: f32| Pos2::new(r.left() + x * r.width(), r.top() + y * r.height());
+        p.add(egui::Shape::line(vec![pt(0.25, 0.52), pt(0.43, 0.70), pt(0.76, 0.30)], Stroke::new(1.8, Color32::WHITE)));
+    } else {
+        let (fill, edge, edge_hover) = if pal.dark {
+            (Color32::from_rgb(0x2C, 0x2C, 0x30), Color32::from_rgb(0x5E, 0x5E, 0x64), Color32::from_rgb(0x7C, 0x7C, 0x84))
+        } else {
+            (Color32::WHITE, Color32::from_rgb(0xB0, 0xB0, 0xB6), Color32::from_rgb(0x8E, 0x8E, 0x95))
+        };
+        let fill = if resp.is_pointer_button_down_on() { mix(fill, pal.accent, 0.15) } else { fill };
+        p.rect(r, radius, fill, Stroke::new(1.0, if resp.hovered() { edge_hover } else { edge }), egui::StrokeKind::Inside);
+    }
 }
 
 /// A section title inside a card, FontCraft's style: small, muted, sentence case.

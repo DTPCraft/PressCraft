@@ -580,6 +580,8 @@ pub struct StrokeLibrary {
     pub arrows: Vec<Marker>,
     /// Motifs made from objects, for lines.
     pub motifs: Vec<Motif>,
+    /// Corner kinds made in the corner editor, for rectangles.
+    pub corners: Vec<CustomCorner>,
 }
 
 /// The built-in dash patterns (dashes and gaps in line widths; 0.01 draws a dot with round ends).
@@ -3165,6 +3167,10 @@ pub struct Node {
     /// A graph of functions (Math): this group's shapes are made from it, again whenever it changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot: Option<Box<crate::plot::Plot>>,
+    /// Mezclar: this group is a live blend between two of its members (its other members are the
+    /// steps, made again whenever the ends or the settings change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_spec: Option<Box<crate::blends::BlendSpec>>,
 }
 
 /// How an advanced repeat lays out its copies (Illustrator's Repeat, Affinity's power duplicate,
@@ -3431,6 +3437,7 @@ impl Node {
             repeat: None,
             stitch: None,
             plot: None,
+            blend_spec: None,
         }
     }
     /// The opacity and blend of one of its added fills and strokes.
@@ -3711,8 +3718,19 @@ impl Node {
     pub fn reassign_ids(&mut self, next: &mut u64) {
         self.id = *next;
         *next += 1;
+        let old: Vec<u64> = self.children.iter().map(|c| c.id).collect();
         for c in &mut self.children {
             c.reassign_ids(next);
+        }
+        // A blend knows its ends and steps by their ids: they follow.
+        if let Some(s) = self.blend_spec.as_deref_mut() {
+            let new: Vec<u64> = self.children.iter().map(|c| c.id).collect();
+            let map = |id: u64| old.iter().position(|o| *o == id).and_then(|i| new.get(i).copied()).unwrap_or(id);
+            s.from = map(s.from);
+            s.to = map(s.to);
+            for m in &mut s.made {
+                *m = map(*m);
+            }
         }
     }
 }
@@ -3720,10 +3738,24 @@ impl Node {
 // ---------------------------------------------------------------------------------------------
 // Pages and the document
 
+/// A guide: a line across the Lienzo that never prints. Vertical (x = `pos`) or horizontal
+/// (y = `pos`), or inclined: turned `angle` degrees from that about its centre point, which sits
+/// `at` along it (its y on a vertical guide, its x on a horizontal one). Documents saved before
+/// guides could turn or lock have only `vertical` and `pos`. See src/guides.rs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Guide {
     pub vertical: bool,
     pub pos: f64,
+    /// Degrees it is turned (counter-clockwise as seen) from vertical or horizontal; 0 for a
+    /// straight guide, else within ±45.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub angle: f64,
+    /// Where its centre point is along it (page points).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub at: f64,
+    /// Locked: it can't be moved or turned (only unlocked from its menu or the guides' editor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// How the guides, the margins, the columns with their gutters and the grid look on screen,
@@ -3967,6 +3999,9 @@ pub struct Document {
     /// Colour schemes made with the colour wheel (harmonies), for Graph's and Chart's colours.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schemes: Vec<ColorScheme>,
+    /// Table styles of its own (Tabla ▸ Estilo ▸ «Agregar estilo»), after the ready-made ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_styles: Vec<TableLook>,
     /// The baseline grid (InDesign's Grids preferences, Affinity's Baseline Grid Manager).
     #[serde(default)]
     pub baseline_grid: BaselineGrid,

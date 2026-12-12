@@ -64,12 +64,12 @@ pub(crate) fn general(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         });
         ui.radio_value(&mut st.range, 3, "Selección");
         crate::theme::segmented(ui, pal, &mut st.parity, &[(0, "Todas"), (1, "Impares"), (2, "Pares")], 240.0);
-        ui.checkbox(&mut st.reverse, "Orden inverso (la última hoja primero)");
+        crate::theme::checkbox(ui, &mut st.reverse, "Orden inverso (la última hoja primero)");
     });
     section(ui, pal, "Copias", None, |ui| {
         ui.horizontal(|ui| {
             crate::theme::num_field!(ui, &mut st.copies, 1..=999, ui.add(crate::units::Num::new(&mut st.copies).range(1..=999)));
-            ui.checkbox(&mut st.collate, "Intercalar");
+            crate::theme::checkbox(ui, &mut st.collate, "Intercalar");
         });
     });
 }
@@ -99,10 +99,7 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     let dpi = st.dpi;
     let separated = st.color >= 2;
     section(ui, pal, "Tintas y tramas", None, |ui| {
-        ui.horizontal(|ui| {
-            crate::theme::toggle(ui, pal, &mut st.halftone);
-            ui.label(RichText::new("Simular la trama de semitonos").size(12.0));
-        });
+        crate::theme::checkbox(ui, &mut st.halftone, RichText::new("Simular la trama de semitonos").size(12.0));
         // Every ink at once: a lineature and a dot shape for all of them.
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Para todas").size(11.0).color(pal.muted));
@@ -159,7 +156,7 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
                 ui.spacing_mut().item_spacing.x = gap;
                 cell(ui, chk_w, &mut |ui| {
                     let print = if i < 4 { &mut st.plates[i] } else { &mut st.spots[i - 4].print };
-                    ui.add_enabled(separated, egui::Checkbox::without_text(print)).tip("Imprimir su plancha");
+                    ui.add_enabled(separated, crate::theme::Check::new(print, "")).tip("Imprimir su plancha");
                 });
                 cell(ui, name_w, &mut |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -188,8 +185,8 @@ pub(crate) fn output(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             }
         });
         ui.add_enabled_ui(separated, |ui| {
-            ui.checkbox(&mut st.skip_empty, "Omitir las planchas vacías");
-            ui.checkbox(&mut st.ink_in_color, "Mostrar cada plancha en su color");
+            crate::theme::checkbox(ui, &mut st.skip_empty, "Omitir las planchas vacías");
+            crate::theme::checkbox(ui, &mut st.ink_in_color, "Mostrar cada plancha en su color");
         });
         note(ui, pal, &format!("Lineaturas de 1 a 300 lpp. A {dpi:.0} ppp caben hasta {:.0} lpp; sin trama simulada, la impresora o la filmadora trama las hojas con su propio lineaje.", dpi / 6.0));
     });
@@ -256,7 +253,7 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
                 crate::theme::num_field!(ui, &mut st.creep, 0.0..=3.0, ui.add(crate::units::Num::new(&mut st.creep).range(0.0..=3.0).speed(0.01).max_decimals(2).suffix(" mm por hoja")));
                 ui.end_row();
                 ui.label("");
-                ui.checkbox(&mut st.fold_marks, "Marcas de plegado");
+                crate::theme::checkbox(ui, &mut st.fold_marks, "Marcas de plegado");
                 ui.end_row();
             }
         });
@@ -275,7 +272,7 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
             ui.label("Superposición");
             crate::theme::num_field!(ui, &mut st.overlap, 0.0..=100.0, ui.add(crate::units::Num::new(&mut st.overlap).range(0.0..=100.0).suffix(" mm")));
         });
-        ui.checkbox(&mut st.tile_marks, "Marcas de mosaico");
+        crate::theme::checkbox(ui, &mut st.tile_marks, "Marcas de mosaico");
     });
     section(ui, pal, "Sangrado", None, |ui| {
         ui.horizontal(|ui| {
@@ -287,8 +284,8 @@ pub(crate) fn imposition(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
 
 pub(crate) fn marks(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
     section(ui, pal, "Papel o película", None, |ui| {
-        ui.checkbox(&mut st.invert, "Negativo");
-        ui.checkbox(&mut st.mirror, "Emulsión abajo (imagen reflejada)");
+        crate::theme::checkbox(ui, &mut st.invert, "Negativo");
+        crate::theme::checkbox(ui, &mut st.mirror, "Emulsión abajo (imagen reflejada)");
     });
     section(ui, pal, "Marcas de corte", Some(&mut st.crop_marks), |ui| {
         grid(ui, "print-crop", |ui| {
@@ -304,14 +301,14 @@ pub(crate) fn marks(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState) {
         });
     });
     section(ui, pal, "Registro y control", None, |ui| {
-        ui.checkbox(&mut st.reg_marks, "Marcas de registro (en todas las planchas)");
-        ui.checkbox(&mut st.color_bars, "Barras de calibración");
-        ui.checkbox(&mut st.densitometer, "Escala de densitómetro");
+        crate::theme::checkbox(ui, &mut st.reg_marks, "Marcas de registro (en todas las planchas)");
+        crate::theme::checkbox(ui, &mut st.color_bars, "Barras de calibración");
+        crate::theme::checkbox(ui, &mut st.densitometer, "Escala de densitómetro");
     });
     section(ui, pal, "Información", None, |ui| {
-        ui.checkbox(&mut st.file_info, "Nombre del archivo y Lienzo");
-        ui.checkbox(&mut st.page_numbers, "Números de Lienzo");
-        ui.checkbox(&mut st.plate_info, "Plancha, lineatura y ángulo");
+        crate::theme::checkbox(ui, &mut st.file_info, "Nombre del archivo y Lienzo");
+        crate::theme::checkbox(ui, &mut st.page_numbers, "Números de Lienzo");
+        crate::theme::checkbox(ui, &mut st.plate_info, "Plancha, lineatura y ángulo");
     });
 }
 

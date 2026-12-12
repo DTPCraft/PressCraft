@@ -351,13 +351,14 @@ fn convert(p: &Paint, kind: usize) -> Paint {
 
 /// A colour button: it opens the colour editor (colorui.rs) with the colour model chosen last.
 /// The corner types as tiles, each with a little rectangle cut that way (Pixelmator's shape
-/// tiles); `current` None when the corners differ. Returns the one clicked.
-pub(crate) fn corner_picker(ui: &mut egui::Ui, pal: &crate::theme::Pal, current: Option<CornerKind>) -> Option<CornerKind> {
+/// tiles); `current` None when the corners differ. `kinds`: the built-in ones and the document's
+/// own (`CornerKind::offered`). Returns the one clicked.
+pub(crate) fn corner_picker(ui: &mut egui::Ui, pal: &crate::theme::Pal, current: Option<CornerKind>, kinds: &[CornerKind]) -> Option<CornerKind> {
     let mut out = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let w = ((ui.available_width() - 5.0 * 4.0) / 6.0).clamp(28.0, 40.0);
-        for k in CornerKind::ALL {
+        for &k in kinds {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
             let on = current.is_some_and(|c| c.same(k));
             let fill = if on {
@@ -853,7 +854,7 @@ impl App {
                     crate::theme::num_field!(ui, &mut d.angle, -360.0..=360.0, ui.add(crate::units::Num::new(&mut d.angle).range(-360.0..=360.0).suffix("°")));
                     ui.end_row();
                 });
-                ui.checkbox(&mut d.stagger, "Filas alternas (al tresbolillo)");
+                crate::theme::checkbox(ui, &mut d.stagger, "Filas alternas (al tresbolillo)");
                 let mut fade = d.fade * 100.0;
                 if crate::theme::pslider(ui, "Semitono", &mut fade, 0.0..=100.0, " %", 0, false).tip("Los puntos se achican hasta desaparecer a lo largo del objeto, como una trama de imprenta").changed() {
                     d.fade = fade / 100.0;
@@ -996,7 +997,7 @@ impl App {
             ui.label("Color");
             ui.horizontal(|ui| {
                 let mut on = !st.paint.is_none();
-                if ui.checkbox(&mut on, "").changed() {
+                if crate::theme::checkbox(ui, &mut on, "").changed() {
                     st.paint = if on { Paint::Solid(Rgba::hex(0x1D1D1F)) } else { Paint::None };
                 }
                 if let Paint::Solid(c) = &mut st.paint {
@@ -1410,6 +1411,10 @@ impl App {
                 let now = ui.ctx().input(|i| i.time);
                 self.motif_from_selection(now);
             }
+            Some(crate::strokeui::StrokeAsk::ArrowFromSelection) => {
+                let now = ui.ctx().input(|i| i.time);
+                self.arrow_from_selection(now);
+            }
             None => {}
         }
         if st != st0 {
@@ -1508,7 +1513,7 @@ impl App {
                 crate::theme::section_title(ui, &pal, "Sombra");
                 ui.horizontal(|ui| {
                     let s = &mut n.effects.drop_shadow;
-                    ui.checkbox(&mut s.on, "");
+                    crate::theme::checkbox(ui, &mut s.on, "");
                     color_button(ui, &mut s.color);
                     crate::theme::num_field!(ui, &mut s.blur, 0.0..=200.0, ui.add(crate::units::Num::new(&mut s.blur).range(0.0..=200.0).prefix("Desenf. ").suffix(" pt")));
                 });
@@ -1564,8 +1569,9 @@ impl App {
                 } else {
                     Some(kinds[0]).filter(|k0| kinds.iter().all(|x| x == k0))
                 };
-                ui.label(RichText::new("Tipo de esquina").size(11.0).color(pal.muted));
-                if let Some(k) = corner_picker(ui, &pal, shown) {
+                let editor = crate::corneredit::corner_kind_title(ui, &pal);
+                let offered = self.tab().map(|t| CornerKind::offered(&t.doc.library)).unwrap_or_else(|| CornerKind::ALL.to_vec());
+                if let Some(k) = corner_picker(ui, &pal, shown, &offered) {
                     let mut nk = kinds;
                     if each && !chosen_k.is_empty() {
                         for i in &chosen_k {
@@ -1593,11 +1599,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Esquinas").font(crate::theme::semibold(12.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::theme::toggle(ui, &pal, &mut each).changed() {
+                        if crate::theme::checkbox(ui, &mut each, RichText::new("Cada una").size(11.0).color(pal.muted)).changed() {
                             *rc = if each { Some(radii) } else { None };
                             *r = radii[0];
                         }
-                        ui.label(RichText::new("Cada una").size(11.0).color(pal.muted));
                     });
                 });
                 if let Some(c) = rc {
@@ -1620,6 +1625,9 @@ impl App {
                     pslider(ui, "Radio", r, 0.0..=200.0, " pt", 1, false);
                 }
                 crate::theme::note(ui, "Arrastra los rombos naranjas de las esquinas; ⇧ clic elige esquinas para cambiar solo esas, ⌥ arrastra solo una.");
+                if editor {
+                    self.open_corner_editor();
+                }
             }
             Geom::Polygon { sides, star, inner, round, twist, .. } => {
                 pslider(ui, if *star { "Puntas" } else { "Lados" }, sides, 3..=40, "", 0, false);
@@ -1786,7 +1794,7 @@ impl App {
                     new_bg = Some(Some(c.with_a(1.0)));
                 }
                 ui.label("Papel");
-                if ui.checkbox(&mut clear, "Transparente").changed() {
+                if crate::theme::checkbox(ui, &mut clear, "Transparente").changed() {
                     new_bg = Some(if clear { None } else { Some(Rgba::WHITE) });
                 }
                 if let Some(bg) = new_bg {
@@ -1857,7 +1865,7 @@ impl App {
                 });
             });
             let mut follow = !pg.own_setup;
-            if ui.add_enabled(pg.master.is_some(), egui::Checkbox::new(&mut follow, "Toda la configuración")).tip("Tamaño, márgenes, columnas, medianil y papel; sus guías y objetos se ven siempre").changed() {
+            if ui.add_enabled(pg.master.is_some(), crate::theme::Check::new(&mut follow, "Toda la configuración")).tip("Tamaño, márgenes, columnas, medianil y papel; sus guías y objetos se ven siempre").changed() {
                 act = Some(A::FollowMaster(follow));
             }
             ui.horizontal_wrapped(|ui| {
@@ -1921,14 +1929,14 @@ impl App {
         };
         section(ui, &pal, "Guías", None, |ui| {
             color(ui, "Color de las guías", &mut look.guide);
-            ui.checkbox(&mut look.guides_all, "Guías a todos los Lienzos").tip(crate::keys::os("Las que crees, muevas o borres en un Lienzo lo hacen en todos (también con ⌥)"));
+            crate::theme::checkbox(ui, &mut look.guides_all, "Guías a todos los Lienzos").tip(crate::keys::os("Las que crees, muevas o borres en un Lienzo lo hacen en todos (también con ⌥)"));
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!pg.guides.is_empty() && n_pages > 1, egui::Button::new("Copiar a todos los Lienzos")).clicked() {
                     let guides = pg.guides.clone();
                     self.edit("Copiar guías a todos los Lienzos", |t| {
                         for p in t.pages_mut().iter_mut() {
                             for g in &guides {
-                                if !p.guides.iter().any(|h| h.vertical == g.vertical && (h.pos - g.pos).abs() < 1e-9) {
+                                if !p.guides.iter().any(|h| h.same_line(g)) {
                                     p.guides.push(*g);
                                 }
                             }
@@ -1991,7 +1999,7 @@ impl App {
         });
         section(ui, &pal, "Cuadrícula", None, |ui| {
             let mut show = self.settings.grid;
-            if ui.checkbox(&mut show, "Mostrar la cuadrícula (al fondo del Lienzo)").changed() {
+            if crate::theme::checkbox(ui, &mut show, "Mostrar la cuadrícula (al fondo del Lienzo)").changed() {
                 self.settings.grid = show;
                 self.settings.save();
             }
@@ -2121,6 +2129,7 @@ impl App {
             Tool::Knife => self.knife_options(ui),
             Tool::VEraser => self.eraser_options(ui),
             Tool::Contour => self.contour_options(ui),
+            Tool::Blend => self.blend_options(ui),
             Tool::Dimension => self.dim_options(ui),
             Tool::Measure => self.measure_options(ui),
             Tool::Move if self.dim_target().is_some() => {
@@ -2159,11 +2168,10 @@ impl App {
                 section(ui, &pal, "Carácter", None, |ui| self.panel_character(ui));
                 section(ui, &pal, "Párrafo", None, |ui| self.panel_paragraph(ui));
             }
-            // A table chosen with the selection: Tabla's cards, then its place and effects.
+            // A table chosen with the selection: Tabla's cards, then its place (no effects).
             Tool::Move if table.is_some() && sel.len() == 1 => {
                 self.table_palette(ui);
                 section(ui, &pal, "Posición y tamaño", None, |ui| self.panel_transform(ui));
-                fold_section(ui, &pal, "prop-fx", "Efectos", false, |ui| self.panel_vfx(ui));
             }
             // The selection: place and size, a live shape's settings, duplication, the repeat
             // matrix, organizing, alignment, extrusion and effects (fill and stroke have their

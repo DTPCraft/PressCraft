@@ -748,7 +748,6 @@ impl App {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
         self.ai_poll(&ctx);
-        self.math_read_poll(&ctx);
         let mut cfg = self.ai_cfg();
         let before = (cfg.provider, cfg.model.clone(), cfg.openai_model.clone(), cfg.base_url.clone());
         if self.ai.key_known.map(|k| k.0) != Some(cfg.provider) {
@@ -893,109 +892,5 @@ impl App {
             let text = std::mem::take(&mut self.ai.input);
             self.ai_send(text);
         }
-    }
-}
-
-/// What the assistant is asked to do with a picture of a formula or a graph.
-const READ_MATH: &str = "Lee la fórmula matemática o la gráfica de esta imagen (puede estar escrita a mano). Si es una fórmula, responde solo con su código LaTeX, sin $ ni explicaciones. Si es la gráfica de una o varias funciones, responde solo con JSON: {\"graph\": [\"expresión en x\", ...], \"x\": [mín, máx], \"y\": [mín, máx]}.";
-
-impl App {
-    /// Sends a picture (PNG) to the assistant to read the formula or graph in it; what it reads
-    /// goes on page `page` at `at` (see `math_read_poll`).
-    pub(crate) fn ai_read_math(&mut self, png: Vec<u8>, page: usize, at: kurbo::Point) {
-        let cfg = self.ai_cfg();
-        let Some(key) = read_key(cfg.provider).or_else(|| (cfg.provider == Provider::OpenAi && !cfg.base_url.contains("openai.com")).then(String::new)) else {
-            self.math_read_note = Some("Falta configurar el asistente de IA: hazlo en el modo AI (Ajustes del asistente).".into());
-            return;
-        };
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
-        let (url, headers, body) = match cfg.provider {
-            Provider::Anthropic => (
-                "https://api.anthropic.com/v1/messages".to_string(),
-                vec![format!("x-api-key: {key}"), "anthropic-version: 2023-06-01".into(), "content-type: application/json".into()],
-                json!({"model": cfg.model, "max_tokens": 1024, "messages": [{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
-                    {"type": "text", "text": READ_MATH}
-                ]}]}),
-            ),
-            Provider::OpenAi => {
-                let mut h = vec!["content-type: application/json".to_string()];
-                if !key.is_empty() {
-                    h.push(format!("authorization: Bearer {key}"));
-                }
-                (
-                    format!("{}/chat/completions", cfg.base_url.trim_end_matches('/')),
-                    h,
-                    json!({"model": cfg.openai_model, "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": READ_MATH},
-                        {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{b64}")}}
-                    ]}]}),
-                )
-            }
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(post(&url, &headers, &body));
-        });
-        self.math_read = Some((rx, page, at));
-    }
-
-    /// Every pass: what the assistant read from a picture, when it's come: a formula, or a
-    /// graph of the functions it saw.
-    pub(crate) fn math_read_poll(&mut self, ctx: &egui::Context) {
-        let Some((rx, page, at)) = &self.math_read else { return };
-        let (page, at) = (*page, *at);
-        let res = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
-                return;
-            }
-            Err(_) => Err("La petición se interrumpió.".into()),
-        };
-        self.math_read = None;
-        let v = match res {
-            Ok(v) => v,
-            Err(e) => {
-                self.math_read_note = Some(e);
-                return;
-            }
-        };
-        // The answer's text (either service's way).
-        let text = v.get("content").and_then(|c| c.as_array()).and_then(|a| a.iter().find_map(|b| b.get("text").and_then(|t| t.as_str()).map(|t| t.to_string())))
-            .or_else(|| v.pointer("/choices/0/message/content").and_then(|t| t.as_str()).map(|t| t.to_string()))
-            .unwrap_or_default();
-        let text = text.trim().trim_start_matches("```latex").trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim().trim_matches('$').trim().to_string();
-        if text.is_empty() {
-            self.math_read_note = Some("No se pudo leer nada en la imagen.".into());
-            return;
-        }
-        if let Ok(g) = serde_json::from_str::<Value>(&text) {
-            if let Some(list) = g.get("graph").and_then(|l| l.as_array()) {
-                let fns: Vec<String> = list.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
-                let range = |k: &str, d: [f64; 2]| -> [f64; 2] {
-                    g.get(k).and_then(|r| r.as_array()).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])).filter(|r| r[1] > r[0]).unwrap_or(d)
-                };
-                self.plot_from_reading(page, at, fns, range("x", [-6.0, 6.0]), range("y", [-4.0, 4.0]));
-                self.math_read_note = Some("Gráfica leída: ajusta sus funciones en la pestaña Gráfica.".into());
-                return;
-            }
-        }
-        // A formula.
-        let mut f: crate::mathobj::Formula = self.formula_draft.clone();
-        f.src = text;
-        f.built = None;
-        f.edit_src = None;
-        if f.family.is_empty() {
-            f.family = crate::mathobj::default_family(&self.fonts);
-        }
-        let ink = self.formula_ink;
-        self.edit("Fórmula leída de una imagen", |t| {
-            let id = t.doc.new_id();
-            t.insert(page, Node::new(id, "Fórmula", Kind::Shape(ShapeData { geom: Geom::Math(Box::new(f)), fill: Paint::Solid(ink), stroke: StrokeStyle::default(), xf: Xf::translate(at.x, at.y), frame: false })));
-            t.sel = vec![id];
-        });
-        self.math_read_note = Some("Fórmula leída: edítala en el Lienzo con doble clic.".into());
     }
 }

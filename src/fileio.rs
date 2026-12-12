@@ -10,9 +10,47 @@ use std::path::{Path, PathBuf};
 
 pub use crate::export::{export, package};
 
+/// The document's own corner kinds its rectangles use that its library doesn't hold (pasted from
+/// another document, or kept no more): they go into the file too, so it opens as it was.
+fn corners_missing(doc: &Document) -> Vec<CustomCorner> {
+    let mut out: Vec<CustomCorner> = vec![];
+    let mut look = |n: &Node| {
+        n.walk(&mut |c| {
+            if let Kind::Shape(ShapeData { geom: Geom::Rect { ck: Some(kinds), .. }, .. }) = &c.kind {
+                for k in kinds {
+                    if let CornerKind::Custom(id, _) = k {
+                        if !doc.library.corners.iter().chain(out.iter()).any(|x| x.id() == *id) {
+                            if let Some(known) = crate::model_ext::custom_corner(*id) {
+                                let mut cc = known.corner.clone();
+                                cc.name = known.name.to_string();
+                                out.push(cc);
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    };
+    doc.all_nodes(&mut look);
+    for s in &doc.symbols {
+        for n in &s.nodes {
+            look(n);
+        }
+    }
+    out
+}
+
 /// The editable document as a zip (mimetype first, then document.json).
 pub fn document_bytes(doc: &Document) -> Result<Vec<u8>, String> {
-    let json = serde_json::to_vec(doc).map_err(|e| e.to_string())?;
+    let missing = corners_missing(doc);
+    let json = if missing.is_empty() {
+        serde_json::to_vec(doc)
+    } else {
+        let mut d = doc.clone();
+        d.library.corners.extend(missing);
+        serde_json::to_vec(&d)
+    }
+    .map_err(|e| e.to_string())?;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("mimetype", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).map_err(|e| e.to_string())?;
@@ -30,6 +68,10 @@ pub fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
     let mut v: serde_json::Value = serde_json::from_slice(&s).map_err(|e| format!("documento dañado: {e}"))?;
     upgrade_legacy(&mut v);
     let mut doc: Document = serde_json::from_value(v).map_err(|e| format!("documento dañado: {e}"))?;
+    // A font's glyphs have their guides once (older versions could leave copies).
+    crate::fontmode::sync_guides(&mut doc, None);
+    // Its own corner kinds, known to every drawing.
+    crate::model_ext::register_corners(&doc.library.corners);
     // Lienzos maestros made before 2026-12-08 were named «A-Maestra»: they're «A-Maestro» now.
     for m in &mut doc.masters {
         if let Some(letter) = m.name.strip_suffix("-Maestra") {
@@ -154,10 +196,19 @@ pub fn pixmap_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<tiny_skia::Pixmap
     Some(pm)
 }
 
+/// A picture file in any format imgformats.rs reads (PNG, JPEG, HEIF, WebP, AVIF, JPEG XL, TIFF,
+/// GIF, BMP, TGA, PCX, PICT, WBMP, ICO, ICNS).
 pub fn load_image(path: &Path) -> Result<tiny_skia::Pixmap, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?.to_rgba8();
-    let (w, h) = img.dimensions();
-    pixmap_from_rgba(w, h, img.as_raw()).ok_or_else(|| "imagen vacía".to_string())
+    let pic = crate::imgformats::load(path)?;
+    pixmap_from_rgba(pic.w, pic.h, &pic.rgba).ok_or_else(|| "imagen vacía".to_string())
+}
+
+/// A file window's list of extensions with every picture format's added (those not in it yet).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn with_pictures(exts: &[&'static str]) -> Vec<&'static str> {
+    let mut v = exts.to_vec();
+    v.extend(crate::imgformats::READ_EXTS.iter().filter(|e| !exts.contains(e)));
+    v
 }
 
 /// A photo document holding one picture.
@@ -517,10 +568,10 @@ pub fn ask_open() -> FileAnswer {
     {
         let d = rfd::AsyncFileDialog::new()
             .set_title("Abrir")
-            .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md", "svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfa", "pfb", "ufoz"])
+            .add_filter("Documentos e imágenes", &with_pictures(&["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md", "svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfa", "pfb", "ufoz"]))
             .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
             .add_filter("Textos (Word, LibreOffice, RTF, TXT)", &["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"])
-            .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
+            .add_filter("Imágenes", crate::imgformats::READ_EXTS)
             .add_filter("SVG", &["svg"])
             .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"])
             .add_filter("Otros programas de dibujo (EMF, WMF, DXF, EPS, ODG, SVGZ)", &["svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg"])
@@ -572,7 +623,7 @@ pub fn ask_text_styles() -> FileAnswer {
 pub fn ask_place() -> FileAnswer {
     #[cfg(target_os = "macos")]
     {
-        let d = rfd::AsyncFileDialog::new().set_title("Colocar").add_filter("Imágenes, SVG y textos", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"]);
+        let d = rfd::AsyncFileDialog::new().set_title("Colocar").add_filter("Imágenes, SVG y textos", &with_pictures(&["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"]));
         Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]) })
     }
     #[cfg(not(target_os = "macos"))]
@@ -587,10 +638,10 @@ pub fn ask_place() -> FileAnswer {
 pub fn pick_open() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .set_title("Abrir")
-        .add_filter("Documentos e imágenes", &["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md", "svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfa", "pfb", "ufoz"])
+        .add_filter("Documentos e imágenes", &with_pictures(&["pdf", "presscraft", "ai", "vectorcraft", "tdraw", "cdr", "png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md", "svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfa", "pfb", "ufoz"]))
         .add_filter("Documentos de PressCraft (PDF)", &["pdf", "presscraft"])
         .add_filter("Textos (Word, LibreOffice, RTF, TXT)", &["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"])
-        .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"])
+        .add_filter("Imágenes", crate::imgformats::READ_EXTS)
         .add_filter("SVG", &["svg"])
         .add_filter("Illustrator, VectorCraft, TraceDraw, CorelDRAW", &["ai", "vectorcraft", "tdraw", "cdr"])
             .add_filter("Otros programas de dibujo (EMF, WMF, DXF, EPS, ODG, SVGZ)", &["svgz", "emf", "wmf", "emz", "wmz", "dxf", "eps", "ps", "odg", "fodg", "otg"])
@@ -606,7 +657,7 @@ pub fn pick_fonts() -> Option<Vec<PathBuf>> {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn pick_place() -> Option<PathBuf> {
-    rfd::FileDialog::new().set_title("Colocar").add_filter("Imágenes, SVG y textos", &["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"]).pick_file()
+    rfd::FileDialog::new().set_title("Colocar").add_filter("Imágenes, SVG y textos", &with_pictures(&["png", "jpg", "jpeg", "svg", "gif", "bmp", "tif", "tiff", "webp", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "txt", "text", "md"])).pick_file()
 }
 
 /// Where to save a document (PressCraft's PDF).
@@ -630,6 +681,16 @@ pub fn pick_save(name: &str, ext: &str) -> Option<PathBuf> {
         _ => "Archivo",
     };
     rfd::FileDialog::new().set_title(if ext == "presscraft" { "Guardar" } else { "Exportar" }).set_file_name(format!("{name}.{ext}")).add_filter(label, &[ext]).save_file()
+}
+
+/// Where to export in a format: its name and every extension it takes in the window's filter.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pick_export(name: &str, kind: crate::menus::ExportKind) -> Option<PathBuf> {
+    let mut p = rfd::FileDialog::new().set_title("Exportar").set_file_name(format!("{name}.{}", kind.ext())).add_filter(kind.name(), kind.exts()).save_file()?;
+    if !p.extension().and_then(|e| e.to_str()).is_some_and(|e| kind.exts().iter().any(|x| x.eq_ignore_ascii_case(e))) {
+        p.set_extension(kind.ext());
+    }
+    Some(p)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -695,6 +756,9 @@ mod mobile {
     }
     pub fn pick_save(name: &str, ext: &str) -> Option<PathBuf> {
         Some(documents().join(format!("{name}.{ext}")))
+    }
+    pub fn pick_export(name: &str, kind: crate::menus::ExportKind) -> Option<PathBuf> {
+        Some(documents().join(format!("{name}.{}", kind.ext())))
     }
     pub fn pick_folder() -> Option<PathBuf> {
         Some(documents())

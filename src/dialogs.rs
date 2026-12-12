@@ -47,6 +47,10 @@ pub struct ExportState {
     pub page: usize,
     /// PDF: also carry the editable document, so PressCraft can open it again.
     pub keep_editing: bool,
+    /// Each picture format's own options (the export window shows the chosen format's).
+    pub img: crate::imgformats::ImgOptions,
+    /// The vector formats' options (EPS, PS, CDR, CMX, WMF, EMF, DXF, PLT).
+    pub vec: crate::vecexport::VecOptions,
 }
 
 impl ExportState {
@@ -56,7 +60,7 @@ impl ExportState {
             DocKind::Pixel => ExportKind::Jpeg,
             DocKind::Vector => ExportKind::Png,
         };
-        ExportState { kind, dpi: if tab.doc.kind == DocKind::Pixel { tab.doc.dpi } else { 300.0 }, all_pages: true, quality: 90, transparent: false, page: tab.page, keep_editing: false }
+        ExportState { kind, dpi: if tab.doc.kind == DocKind::Pixel { tab.doc.dpi } else { 300.0 }, all_pages: true, quality: 90, transparent: false, page: tab.page, keep_editing: false, img: Default::default(), vec: Default::default() }
     }
 }
 
@@ -91,6 +95,8 @@ pub enum Dialog {
     Filter { layer: u64, filter: Filter, orig: Raster, preview: bool },
     /// The arrowhead editor (src/arrowedit.rs).
     Arrowhead(Box<crate::arrowedit::ArrowEdit>),
+    /// The corner editor (src/corneredit.rs).
+    Corner(Box<crate::corneredit::CornerEdit>),
     /// «Crear tabla» (src/tablemode.rs): General, Opciones and Estilos.
     CreateTable(crate::tablemode::TableDraft),
     /// «Guardar como»: the kind of PDF (PDF/X-4 first) before where to save it.
@@ -193,6 +199,7 @@ impl Dialog {
             Dialog::Adjust { adj, .. } => adj.name().into(),
             Dialog::Filter { filter, .. } => filter.name().into(),
             Dialog::Arrowhead(_) => "Editar punta de flecha".into(),
+            Dialog::Corner(_) => "Editor de esquinas".into(),
             Dialog::CreateTable(_) => "Crear tabla".into(),
             Dialog::SavePdf { .. } => "Guardar como".into(),
             Dialog::Review(r) => r.title(),
@@ -249,7 +256,7 @@ pub fn filter_editor(ui: &mut egui::Ui, f: &mut Filter) -> bool {
         }
         Filter::AddNoise { amount, mono } => {
             c |= slider(ui, "Cantidad", amount, 0.0..=100.0, " %").changed();
-            c |= ui.checkbox(mono, "Monocromático").changed();
+            c |= crate::theme::checkbox(ui, mono, "Monocromático").changed();
         }
         Filter::Median(r) | Filter::Maximum(r) | Filter::Minimum(r) | Filter::OilPaint(r) => {
             let mut v = *r as f32;
@@ -320,7 +327,7 @@ pub fn adj_editor(ui: &mut egui::Ui, adj: &mut Adj) -> bool {
             c |= slider(ui, "Tono", hue, -180.0..=180.0, "°").changed();
             c |= slider(ui, "Saturación", saturation, -100.0..=100.0, "").changed();
             c |= slider(ui, "Luminosidad", lightness, -100.0..=100.0, "").changed();
-            c |= ui.checkbox(colorize, "Colorear").changed();
+            c |= crate::theme::checkbox(ui, colorize, "Colorear").changed();
         }
         Adj::ColorBalance { shadows, midtones, highlights } => {
             for (name, v) in [("Sombras", shadows), ("Medios tonos", midtones), ("Iluminaciones", highlights)] {

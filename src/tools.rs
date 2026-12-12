@@ -89,6 +89,9 @@ pub enum Tool {
     /// Silueta: concentric outlines inside or outside an object (TraceDraw's and CorelDRAW's
     /// contour), in the Cut group.
     Contour,
+    /// Mezclar: a live blend dragged from one object to another (TraceDraw's and CorelDRAW's
+    /// blend), in the Cut group.
+    Blend,
     /// Cotas: dimension lines that measure (and follow) what they measure.
     Dimension,
     /// Medir: a line dragged between two points shows their distance and angle as it moves.
@@ -175,6 +178,7 @@ pub fn info(t: Tool) -> ToolInfo {
         Tool::Chart => i("Gráfico", "chart-column", 'X'),
         Tool::VEraser => i("Borrador", "eraser-vector", 'E'),
         Tool::Contour => i("Silueta", "contour", ' '),
+        Tool::Blend => i("Mezclar", "blend-tool", ' '),
         Tool::Dimension => i("Cotas", "dimension", ' '),
         Tool::Measure => i("Medir", "ruler", ' '),
         Tool::Code => i("Código", "code-tool", 'Q'),
@@ -227,9 +231,9 @@ const FILLS: Group = Group { name: "Relleno", tools: &[Tool::Gradient] };
 const DECK: Group = Group { name: "Vistas", tools: &[Tool::Deck] };
 const OUTLINE: Group = Group { name: "Trazado", tools: &[Tool::Outline] };
 const EYEDROPPER: Group = Group { name: "Cuentagotas", tools: &[Tool::Eyedropper] };
-// 6 — Pages, and cutting: crop, knife, eraser and silhouette (contour).
+// 6 — Pages, and cutting: crop, knife, eraser, silhouette (contour) and blend.
 const PAGES: Group = Group { name: "Lienzo", tools: &[Tool::PageTool] };
-const CUT: Group = Group { name: "Cortar", tools: &[Tool::Crop, Tool::Knife, Tool::VEraser, Tool::Contour] };
+const CUT: Group = Group { name: "Cortar", tools: &[Tool::Crop, Tool::Knife, Tool::VEraser, Tool::Contour, Tool::Blend] };
 // 7 — Pixels.
 const MARQUEE: Group = Group { name: "Selección de píxeles", tools: &[Tool::MarqueeRect, Tool::MarqueeEllipse] };
 const LASSO: Group = Group { name: "Lazo (mano alzada)", tools: &[Tool::Lasso, Tool::PolyLasso] };
@@ -440,6 +444,7 @@ pub fn tool_hint(t: Tool) -> &'static str {
         Tool::Chart => "Clic en el Lienzo: un gráfico nuevo; arrastra para darle tamaño. Clic en una columna, un sector o un punto elige su serie. Doble clic abre «Datos del gráfico» para escribir o pegar números.",
         Tool::VEraser => "Arrastra sobre los objetos para borrar las partes por las que pasas (un clic borra un punto). Grosor y punta redonda o cuadrada en las opciones. Doble clic en un objeto lo borra entero.",
         Tool::Contour => "Arrastra desde un objeto hacia fuera para una silueta exterior, o hacia su centro para una interior. Pasos, distancia, esquinas y colores en las opciones.",
+        Tool::Blend => "Arrastra de un objeto a otro para mezclarlos con pasos intermedios. Pasos, rotación, color y aceleración en las opciones; mueve o cambia un extremo y la mezcla le sigue.",
         Tool::Measure => "Arrastra de un punto a otro: la distancia y el ángulo se ven al momento, y dónde cruza los objetos.",
         Tool::Dimension => "Clic en dos puntos y donde va la línea para medir; los puntos se anclan a los objetos y la cota los sigue. Angular: vértice, cada lado y el arco. Segmento: clic en un segmento.",
         Tool::Code => "Clic en el Lienzo: el código elegido, con los datos y el aspecto de las opciones (su vista previa está en ellas). Clic en un código lo elige para cambiarlo.",
@@ -574,6 +579,8 @@ pub enum Drag {
     Erase { page: usize, pts: Vec<Point> },
     /// Medir: the line being measured (page units, its ends taken on the objects).
     Measure { page: usize, a: Point, b: Point },
+    /// Mezclar: dragged from an object (`from`) towards the one it will blend into.
+    BlendDraw { page: usize, from: u64, start: Point, cur: Point },
     /// A chart's title, subtitle, legend or axis title dragged where it goes (`base`: how far
     /// it was moved when the drag began, chart units).
     ChartPart { chart: u64, part: crate::chart::Part, page: usize, start: Point, base: [f64; 2], moved: bool },
@@ -581,9 +588,15 @@ pub enum Drag {
     Repeat { node: u64, part: crate::repeat::RepeatPart, page: usize, b: kurbo::Rect, orig: crate::model::Repeat },
     /// A page edge or corner (0..8, as the selection handles).
     PageResize { page: usize, handle: usize, start: Point, w0: f64, h0: f64 },
-    /// A guide being moved with the Move tool (on every page when `all`): `pos` is where it is
-    /// now; dropped on a ruler it goes away.
-    Guide { page: usize, vertical: bool, pos: f64, all: bool },
+    /// A guide being moved with the Move tool (on every page when `all`), parallel to itself:
+    /// `cur` is where it is now, `grab` the point it is held by; `moved` once it has changed (its
+    /// undo step taken). Dropped on a ruler it goes away (src/guides.rs).
+    Guide { page: usize, index: usize, cur: crate::model::Guide, grab: Point, all: bool, moved: bool },
+    /// A guide in rotation mode turned by one of its handles about `pivot`: its angle and the
+    /// pointer's (degrees) when the handle was pressed.
+    GuideTurn { page: usize, index: usize, pivot: Point, cur: crate::model::Guide, from: f64, start: f64, all: bool, moved: bool },
+    /// The centre point of a guide in rotation mode slid along it.
+    GuidePivot { page: usize, index: usize },
     /// A width point of a variable-width line dragged on the canvas (the Outline tool).
     Width { node: u64, idx: usize },
     /// The handle of a line's whole width (any kind of stroke): where it sits on the line, the
@@ -602,6 +615,9 @@ pub enum Drag {
     TableLine { table: u64, page: usize, cols: bool, index: usize, start: f64, sizes: Vec<f64> },
     /// Board: a cell's picture or graphic moved inside it (⌥).
     CellObject { table: u64, page: usize, row: usize, col: usize, start: Point, from: (f64, f64) },
+    /// Board: a chosen table's «=» (rows) or «||» (columns) handle dragged: rows or columns added
+    /// at its end, or empty ones taken away, from the table as it was.
+    TableGrow { table: u64, page: usize, cols: bool, start: f64, orig: Box<TableData> },
     /// The selection's centre point being moved.
     Pivot { page: usize },
     /// A box drawn with the Node tool: the nodes inside it are chosen (added to those chosen
@@ -923,7 +939,8 @@ pub fn hit_test(page: &Page, pt: Point, tol: f64, deep: bool) -> Option<u64> {
                     continue;
                 }
                 if node_hit(c, pt, tol) {
-                    return Some(if deep { deepest(c, pt, tol) } else { c.id });
+                    // A blend's ends are taken on their own (to move, reshape or colour them).
+                    return Some(if deep { deepest(c, pt, tol) } else { crate::blends::end_at(c, pt, tol).map(|e| e.id).unwrap_or(c.id) });
                 }
             }
         } else if node_hit(layer, pt, tol) {
@@ -934,6 +951,10 @@ pub fn hit_test(page: &Page, pt: Point, tol: f64, deep: bool) -> Option<u64> {
 }
 
 fn deepest(n: &Node, pt: Point, tol: f64) -> u64 {
+    // A blend: into its ends; its steps belong to the whole blend.
+    if n.blend_spec.is_some() {
+        return crate::blends::end_at(n, pt, tol).map(|e| deepest(e, pt, tol)).unwrap_or(n.id);
+    }
     // Into groups, and into what a frame or clipping mask holds.
     if n.is_group() || (matches!(n.kind, Kind::Shape(_) | Kind::Text(_)) && !n.children.is_empty()) {
         for c in n.children.iter().rev() {
@@ -1202,7 +1223,8 @@ pub fn snap_lines(tab: &DocTab, page: usize, skip: &[u64]) -> (Vec<f64>, Vec<f64
         ys.extend([-bleed, p.h + bleed]);
     }
     let master = if tab.masters_view { None } else { p.master.and_then(|m| tab.doc.masters.get(m)) };
-    for g in p.guides.iter().chain(master.map(|m| m.guides.iter()).into_iter().flatten()) {
+    // Inclined guides aren't lines across or down (snapping.rs snaps onto them).
+    for g in p.guides.iter().chain(master.map(|m| m.guides.iter()).into_iter().flatten()).filter(|g| !g.inclined()) {
         if g.vertical {
             xs.push(g.pos);
         } else {

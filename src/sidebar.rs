@@ -84,11 +84,14 @@ impl App {
         let full = full.shrink2(Vec2::new(2.0, 2.0));
         // Layers and Pages side by side in every mode (Draw's artboards and Pixel's canvases are
         // pages too).
-        let mut tab = self.left_tab;
+        // The guides' editor has its tab beside Estilos while it's open (src/guides.rs).
+        let guides = self.guide_ui.editor;
+        let mut tab = if !guides && self.left_tab == 3 { 0 } else { self.left_tab };
         {
             let r = Rect::from_min_size(full.min + Vec2::new(10.0, 8.0), Vec2::new(full.width() - 20.0, 24.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            crate::theme::segmented(&mut child, &pal, &mut tab, &[(0u8, "Capas"), (1u8, "Lienzos"), (2u8, "Estilos")], r.width());
+            let tabs: &[(u8, &str)] = if guides { &[(0u8, "Capas"), (1u8, "Lienzos"), (2u8, "Estilos"), (3u8, "Guías")] } else { &[(0u8, "Capas"), (1u8, "Lienzos"), (2u8, "Estilos")] };
+            crate::theme::segmented(&mut child, &pal, &mut tab, tabs, r.width());
             self.left_tab = tab;
         }
         let body = Rect::from_min_max(full.min + Vec2::new(8.0, 40.0), full.max - Vec2::new(8.0, 8.0));
@@ -98,6 +101,11 @@ impl App {
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         if tab == 1 {
             self.pages_panel(&mut child);
+        } else if tab == 3 {
+            egui::ScrollArea::vertical().id_salt("guides-side").auto_shrink(false).show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                self.guide_editor(ui)
+            });
         } else if tab == 2 {
             // The text's paragraph and character styles, to apply, make, update and remove.
             egui::ScrollArea::vertical().id_salt("styles-side").auto_shrink(false).show(&mut child, |ui| self.panel(ui, crate::studio::P_STYLES));

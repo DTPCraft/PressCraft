@@ -560,6 +560,8 @@ impl DocTab {
                 self.layouts.insert(sid, l);
             }
         }
+        // Blends make their steps again from their ends as they are now (texts laid out).
+        crate::blends::rebuild_doc(&mut self.doc, &self.layouts);
         self.layout_rev = self.rev;
     }
     pub fn title(&self) -> String {
@@ -924,6 +926,9 @@ pub struct App {
     pub threading: Option<u64>,
     /// A guide being dragged out of a ruler: vertical?, position on the page.
     pub guide_drag: Option<(bool, f64)>,
+    /// The guides' editor (its tab in the right bar), the guide in rotation mode and the guide
+    /// whose menu is open (src/guides.rs).
+    pub guide_ui: crate::guides::GuideUi,
     /// The rulers' zero point while it is dragged out of their corner (page points).
     pub zero_drag: Option<kurbo::Point>,
     /// The last value dragged in a panel (one undo step per burst).
@@ -981,6 +986,8 @@ pub struct App {
     pub measure_last: Option<(usize, kurbo::Point, kurbo::Point)>,
     /// Silueta's settings for the next contour.
     pub contour_draft: crate::model::Contour,
+    /// Mezclar's settings for the next blend.
+    pub blend_draft: crate::blends::BlendSpec,
     pub eraser_size: f64,
     pub eraser_square: bool,
     pub eraser_hardness: f32,
@@ -997,8 +1004,9 @@ pub struct App {
     pub math_edit: Option<crate::mathedit::Editor>,
     /// The Math keyboard shown (Básico... Gráfica).
     pub math_kb: usize,
-    /// Reading a picture of a formula: the answer to come, and where it goes.
-    pub math_read: Option<(std::sync::mpsc::Receiver<Result<serde_json::Value, String>>, usize, kurbo::Point)>,
+    /// Reading a picture of a formula or a graph: what is read (to come), where it goes and the
+    /// page units per pixel of the picture.
+    pub math_read: Option<(std::sync::mpsc::Receiver<crate::mathocr::Reading>, usize, kurbo::Point, f64)>,
     pub math_read_note: Option<String>,
     pub formula_ink: crate::model::Rgba,
     /// The extra fill or stroke (Appearance) the Fill and Outline cards edit: an object and its
@@ -1135,6 +1143,7 @@ impl App {
             crop: None,
             threading: None,
             guide_drag: None,
+            guide_ui: Default::default(),
             zero_drag: None,
             last_live: None,
             options_pass: false,
@@ -1167,6 +1176,7 @@ impl App {
             measure_hits: true,
             measure_last: None,
             contour_draft: crate::model::Contour::default(),
+            blend_draft: crate::blends::BlendSpec::default(),
             eraser_size: 8.0,
             eraser_square: false,
             eraser_hardness: 1.0,
@@ -1208,7 +1218,11 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         {
-            app.native_menu = crate::menus::NativeMenu::install(&cc.egui_ctx);
+            // PRESSCRAFT_TEST=objmenu…: the window's own menu bar (as on other systems), so a
+            // capture shows the menu open.
+            if !std::env::var("PRESSCRAFT_TEST").is_ok_and(|t| t.starts_with("objmenu")) {
+                app.native_menu = crate::menus::NativeMenu::install(&cc.egui_ctx);
+            }
         }
         // --studio draw|form|pixel opens the sample in that mode (and, for Pixel, a photo); the
         // older names vector|layout|photo still work. A scripted test session starts from the
@@ -1545,6 +1559,19 @@ impl App {
 
 fn egui_extras_install(_ctx: &egui::Context) {}
 
+/// A file dropped by PRESSCRAFT_DROP.
+#[derive(Debug)]
+struct TestDrop(PathBuf);
+
+impl egui::DroppedFile for TestDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 /// Takes the Tab and Shift+Tab presses (and their releases) out of `events`, so egui doesn't move
 /// the keyboard focus with them; returns each press, true when Shift was held. ⌘, Ctrl and ⌥ with
 /// Tab are left alone (the system's app and window switchers).
@@ -1574,6 +1601,12 @@ impl eframe::App for App {
         // PRESSCRAFT_TEST=1: a scripted session (draw, type, change studio, paint) for checks.
         if std::env::var("PRESSCRAFT_TEST").is_ok() {
             crate::selftest::scripted_input(self.frame_no, &mut raw.events);
+        }
+        // PRESSCRAFT_DROP=<file>: that file dropped on the window (a check of drops).
+        if self.frame_no == 30 {
+            if let Some(p) = std::env::var_os("PRESSCRAFT_DROP") {
+                raw.dropped_files.push(std::sync::Arc::new(TestDrop(PathBuf::from(p))));
+            }
         }
         // Tab hides the interface and Shift+Tab the panels (as in Photoshop and Affinity). They
         // are taken here, before egui uses Tab to move the keyboard focus: that would leave a
@@ -1615,6 +1648,21 @@ impl eframe::App for App {
                 crate::colormgmt::load_defs(&t.doc.color_defs);
             }
         }
+        // Files dropped on the window: a picture or an SVG goes on the Lienzo in front, as with
+        // «Colocar»; anything else (or any file, with no document open) opens.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| p.is_file()).collect());
+        for p in dropped {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let picture = ext == "svg" || crate::imgformats::READ_EXTS.contains(&ext.as_str());
+            match self.tab().map(|t| t.page) {
+                Some(page) if picture && self.dialog.is_none() => self.place_path(&p, page, now),
+                _ => {
+                    if self.open_path(&p) && matches!(self.dialog, Some(crate::dialogs::Dialog::NewDocument(_))) {
+                        self.dialog = None;
+                    }
+                }
+            }
+        }
         // The scripted session reports what was typed into its text frame (keys, then dead keys
         // composed through the input method), so the checks can read it.
         if self.frame_no == 89 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("1") {
@@ -1628,11 +1676,21 @@ impl eframe::App for App {
         }
         self.screenshot_step(&ctx, now);
         self.tool_test_step(&ctx);
+        // PRESSCRAFT_TEST=mezclar…, =orient… and =pagedrag… (src/blends.rs, src/pagemove.rs).
+        self.blend_test();
+        self.page_drag_test();
         self.overflow_test_step(&ctx);
+        self.guide_test_step(&ctx);
         self.stitch_frame(&ctx);
         // Trace: the picture to trace, the trace being made in the background and the finished
         // one shown over the picture.
         self.trace_step(&ctx);
+        // A picture of a formula or a graph read in the background (Math mode).
+        self.math_read_poll(&ctx);
+        // PRESSCRAFT_TEST=mathread / mathgraph: a picture read by the Math mode.
+        if self.frame_no == 20 && matches!(std::env::var("PRESSCRAFT_TEST").as_deref(), Ok("mathread" | "mathgraph")) {
+            self.math_read_sample(std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("mathgraph"));
+        }
         // A file window's answer (it doesn't stop the app while it is open).
         self.poll_file_ask(&ctx, now);
         // A change made after the canvas was drawn (a panel below it) shows at once.
@@ -1737,6 +1795,19 @@ impl eframe::App for App {
                 vec!["Marta".into(), String::new(), String::new(), "marta.jpg".into(), "https://example.com/c".into()],
             ];
         }
+        // PRESSCRAFT_TEST=export:<extension> opens «Exportar» with that format chosen (a check of
+        // its options); export:<extension>:list shows the «Formato» list open as well.
+        if self.frame_no == 20 {
+            if let Some(ext) = std::env::var("PRESSCRAFT_TEST").ok().and_then(|t| t.strip_prefix("export:").map(|s| s.split(':').next().unwrap_or("").to_string())) {
+                if let Some(t) = self.tab() {
+                    let mut st = crate::dialogs::ExportState::new(t);
+                    if let Some(k) = crate::menus::ExportKind::all().find(|k| k.exts().contains(&ext.as_str())) {
+                        st.kind = k;
+                    }
+                    self.dialog = Some(crate::dialogs::Dialog::Export(st));
+                }
+            }
+        }
         if self.frame_no == 20 && std::env::var("PRESSCRAFT_TEST").as_deref() == Ok("widths") {
             self.set_tool(Tool::Outline);
             if let Some(t) = self.tab_mut() {
@@ -1783,8 +1854,8 @@ impl eframe::App for App {
             if let Some(t) = self.tab_mut() {
                 let pg = t.page;
                 if let Some(p) = t.pages_mut().get_mut(pg) {
-                    p.guides.push(crate::model::Guide { vertical: true, pos: 150.0 });
-                    p.guides.push(crate::model::Guide { vertical: false, pos: 300.0 });
+                    p.guides.push(crate::model::Guide::new(true, 150.0));
+                    p.guides.push(crate::model::Guide::new(false, 300.0));
                     p.origin = Some((150.0, 300.0));
                 }
                 t.doc.look.grid_major = 5;
@@ -1962,7 +2033,9 @@ impl eframe::App for App {
         crate::dropstyle::paint_carried(&ctx);
         // A presentation being shown, over everything.
         self.deck_show_ui(&ctx);
-        if self.quit_requested {
+        // Exports still being written: their messages; PressCraft closes once they're done.
+        self.export_poll(&ctx, now);
+        if self.quit_requested && !crate::export::writing() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

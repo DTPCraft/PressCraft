@@ -87,14 +87,38 @@ pub fn plan(t: &TableData, fonts: &FontDb) -> TablePlan {
 fn fills(t: &TableData) -> Vec<(Rect, Rgba)> {
     let mut out = vec![(Rect::new(0.0, 0.0, t.w, t.h), t.fill)];
     let heads = t.header_count();
-    for r in 0..t.rows {
-        let row = Rect::new(0.0, t.row_y(r), t.w, t.row_y(r + 1));
+    // The header's and the alternate rows' tint, row by row; merged cells that take in several
+    // rows are one cell, tinted all over as their first row is.
+    let band = |r: usize| -> Option<Rgba> {
         if r < heads {
-            out.push((row, t.header_fill));
-        } else if let Some(s) = t.stripe {
-            if (r - heads) % 2 == 1 {
-                out.push((row, s));
+            Some(t.header_fill)
+        } else {
+            t.stripe.filter(|_| (r - heads) % 2 == 1)
+        }
+    };
+    for r in 0..t.rows {
+        let tint = band(r);
+        let mut run: Option<(f64, f64)> = None;
+        for c in 0..t.cols {
+            match t.merge_of(r, c).filter(|m| m[2] > m[0]) {
+                None => {
+                    let (x0, x1) = (t.col_x(c), t.col_x(c + 1));
+                    run = Some(run.map_or((x0, x1), |(a, _)| (a, x1)));
+                }
+                Some(m) => {
+                    if let (Some((a, b)), Some(s)) = (run.take(), tint) {
+                        out.push((Rect::new(a, t.row_y(r), b, t.row_y(r + 1)), s));
+                    }
+                    if (m[0], m[1]) == (r, c) {
+                        if let Some(s) = tint {
+                            out.push((t.span_rect(r, c), s));
+                        }
+                    }
+                }
             }
+        }
+        if let (Some((a, b)), Some(s)) = (run, tint) {
+            out.push((Rect::new(a, t.row_y(r), b, t.row_y(r + 1)), s));
         }
     }
     // Cells with a fill of their own.
@@ -380,4 +404,48 @@ mod tests {
         assert_eq!(r.cell_align(1, 0).1, VAlign::Bottom);
         assert_eq!(r.cell_align(0, 0).1, VAlign::Center);
     }
+
+    #[test]
+    fn merged_cells_draw_as_one() {
+        let fonts = crate::text::FontDb::quick();
+        let (bad_fills, bad_lines, texts) = merged_block_faults(&fonts);
+        assert_eq!(bad_fills, 0, "a fill cuts through the merged cells");
+        assert_eq!(bad_lines, 0, "a line runs inside the merged cells");
+        assert_eq!(texts, 1, "the merged cells' text once, clipped to all of them");
+    }
+}
+
+/// A table with alternate rows and cells merged across rows of both tints and two columns, and
+/// what its plan does wrong there: fills that cut through the merged cells, lines inside them,
+/// and how many texts are clipped to the whole of them (one is right). For the checks.
+pub fn merged_block_faults(fonts: &FontDb) -> (usize, usize, usize) {
+    let mut t = TableData::new(300.0, 120.0, 6, 3);
+    t.stripe = Some(Rgba::hex(0xEEEEEE));
+    for r in 0..6 {
+        for c in 0..3 {
+            t.set_cell(r, c, &format!("{r}{c}"));
+        }
+    }
+    t.merge(1, 0, 3, 1);
+    let block = t.span_rect(1, 0);
+    let inside = block.inflate(-0.5, -0.5);
+    let plan = plan(&t, fonts);
+    let holds = |r: &Rect| r.x0 <= block.x0 + 1e-6 && r.y0 <= block.y0 + 1e-6 && r.x1 >= block.x1 - 1e-6 && r.y1 >= block.y1 - 1e-6;
+    let bad_fills = plan.fills.iter().filter(|(r, _)| r.intersect(inside).area() > 1e-6 && !holds(r)).count();
+    // A line (across or down) inside the merged cells.
+    let bad_lines = plan
+        .lines
+        .iter()
+        .filter(|l| {
+            let b = kurbo::Shape::bounding_box(&l.path);
+            let (across, down) = (b.x1.min(inside.x1) - b.x0.max(inside.x0), b.y1.min(inside.y1) - b.y0.max(inside.y0));
+            if b.height() < 1e-9 {
+                b.y0 > inside.y0 && b.y0 < inside.y1 && across > 1e-6
+            } else {
+                b.x0 > inside.x0 && b.x0 < inside.x1 && down > 1e-6
+            }
+        })
+        .count();
+    let texts = plan.texts.iter().filter(|c| (c.clip.x0 - block.x0).abs() < 1e-6 && (c.clip.y0 - block.y0).abs() < 1e-6 && (c.clip.x1 - block.x1).abs() < 1e-6 && (c.clip.y1 - block.y1).abs() < 1e-6).count();
+    (bad_fills, bad_lines, texts)
 }

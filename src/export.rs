@@ -1,9 +1,11 @@
-//! Exports: PNG and JPEG pictures of pages, multi-page vector PDF (pdfwrite.rs: paths, text as
-//! outlines, pictures, PDF layers), SVG (vector shapes, text as outlines, embedded pictures), and
-//! Package (the document with its pictures, fonts and a report in one folder).
+//! Exports: pictures of pages in every format of imgformats.rs (PNG, JPEG, HEIF, WebP, AVIF,
+//! JPEG XL, TIFF, GIF, ICO, ICNS, BMP, TGA, PCX, PICT, WBMP), multi-page vector PDF (pdfwrite.rs:
+//! paths, text as outlines, pictures, PDF layers), SVG (vector shapes, text as outlines, embedded
+//! pictures), and Package (the document with its pictures, fonts and a report in one folder).
 
 use crate::app::DocTab;
 use crate::dialogs::ExportState;
+use crate::imgformats::Picture;
 use crate::menus::ExportKind;
 use crate::model::*;
 use crate::text::FontDb;
@@ -53,24 +55,113 @@ fn numbered(path: &Path, i: usize, many: bool) -> PathBuf {
     path.with_file_name(format!("{stem}-{}.{ext}", i + 1))
 }
 
+/// The pages an export writes: every one, or the current one.
+fn export_pages(tab: &DocTab, st: &ExportState) -> Vec<usize> {
+    if st.all_pages {
+        (0..tab.doc.pages.len()).collect()
+    } else {
+        vec![st.page.min(tab.doc.pages.len().saturating_sub(1))]
+    }
+}
+
+/// A page as a picture format takes it (imgformats.rs): one picture, or for an icon one per
+/// size, the page fitted in a square of that many pixels. Over white where the format or the
+/// options keep no transparency.
+fn page_pictures(tab: &DocTab, fonts: &FontDb, st: &ExportState, i: usize) -> Result<Vec<Picture>, String> {
+    let alpha = st.transparent && st.kind.alpha(&st.img);
+    let picture = |dpi: f64| -> Result<Picture, String> {
+        let pm = page_image(tab, fonts, i, dpi, alpha).ok_or("Lienzo vacío")?;
+        let pic = Picture::from_pixmap(&pm);
+        Ok(if alpha { pic } else { pic.flattened([255, 255, 255]) })
+    };
+    if !st.kind.is_icon() {
+        return Ok(vec![picture(st.dpi)?]);
+    }
+    let pg = &tab.doc.pages[i];
+    let long = pg.w.max(pg.h).max(0.01);
+    let sizes = if st.kind == ExportKind::Ico { &st.img.ico_sizes } else { &st.img.icns_sizes };
+    sizes.iter().map(|&s| picture(s as f64 * 72.0 / long).map(|p| p.squared(s))).collect()
+}
+
+/// One page's file in a picture format.
+fn encode_page(st: &ExportState, pics: &[Picture]) -> Result<Vec<u8>, String> {
+    match st.kind {
+        ExportKind::Ico => crate::imgformats::encode_ico(pics, st.img.ico_png),
+        ExportKind::Icns => crate::imgformats::encode_icns(pics),
+        kind => crate::imgformats::encode(kind, pics.first().ok_or("Lienzo vacío")?, st.dpi, &st.img, st.quality),
+    }
+}
+
+/// What the export tells when it's done.
+pub fn exported_message(path: &Path, n: usize) -> String {
+    format!("Exportado: {} ({} archivo{})", path.display(), n, if n == 1 { "" } else { "s" })
+}
+
+/// Exports being written away from the window (their pictures encoded on a thread of their own:
+/// AVIF, WebP and HEIF take seconds a page), and what to tell when each one ends.
+static WRITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FINISHED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The most memory the pages' pictures may take while they wait to be encoded; a bigger export
+/// is encoded page by page with the window waiting.
+const WAITING_BYTES: f64 = 1.5e9;
+
+/// Whether an export is still being written.
+pub fn writing() -> bool {
+    WRITING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// The messages of the exports written since the last call.
+pub fn finished() -> Vec<String> {
+    FINISHED.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
+/// As `export`, with a picture format's pages drawn now and encoded and written away from the
+/// window: `Ok(None)` while they are being written (`finished` gives the message when done).
+pub fn export_soon(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Result<Option<usize>, String> {
+    if !st.kind.is_raster() {
+        return export(tab, fonts, st, path).map(Some);
+    }
+    let pages = export_pages(tab, st);
+    let pixels: f64 = pages
+        .iter()
+        .map(|&i| {
+            let (w, h) = (tab.doc.pages[i].w * st.dpi / 72.0, tab.doc.pages[i].h * st.dpi / 72.0);
+            if st.kind.is_icon() { 1024.0 * 1024.0 * 2.0 } else { w.ceil() * h.ceil() }
+        })
+        .sum();
+    // Each picture, and its encoder's copy of it.
+    if pixels * 8.0 > WAITING_BYTES {
+        return export(tab, fonts, st, path).map(Some);
+    }
+    let pics = pages.iter().map(|&i| page_pictures(tab, fonts, st, i)).collect::<Result<Vec<_>, String>>()?;
+    let (st, path) = (st.clone(), path.to_path_buf());
+    WRITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let job = move || {
+        let many = pics.len() > 1;
+        let write = || pics.iter().enumerate().try_for_each(|(k, p)| std::fs::write(numbered(&path, k, many), encode_page(&st, p)?).map_err(|e| e.to_string()));
+        let msg = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)) {
+            Ok(Ok(())) => exported_message(&path, pics.len()),
+            Ok(Err(e)) => format!("No se pudo exportar: {e}"),
+            Err(_) => "No se pudo exportar: el codificador falló".to_string(),
+        };
+        if let Ok(mut v) = FINISHED.lock() {
+            v.push(msg);
+        }
+        WRITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    if std::thread::Builder::new().name("export".into()).spawn(job).is_err() {
+        WRITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        return Err("no se pudo empezar a escribir".into());
+    }
+    Ok(None)
+}
+
 /// Exports; returns how many files were written.
 pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Result<usize, String> {
-    let pages: Vec<usize> = if st.all_pages { (0..tab.doc.pages.len()).collect() } else { vec![st.page.min(tab.doc.pages.len().saturating_sub(1))] };
+    let pages = export_pages(tab, st);
     let many = pages.len() > 1;
     match st.kind {
-        ExportKind::Png | ExportKind::Jpeg => {
-            for (k, &i) in pages.iter().enumerate() {
-                let pm = page_image(tab, fonts, i, st.dpi, st.transparent && st.kind == ExportKind::Png).ok_or("Lienzo vacío")?;
-                let out = numbered(path, k, many);
-                if st.kind == ExportKind::Png {
-                    let png = pm.encode_png().map_err(|e| e.to_string())?;
-                    std::fs::write(&out, png).map_err(|e| e.to_string())?;
-                } else {
-                    std::fs::write(&out, jpeg(&pm, st.quality)?).map_err(|e| e.to_string())?;
-                }
-            }
-            Ok(pages.len())
-        }
         ExportKind::Pdf => {
             // A vector PDF (pdfwrite.rs): its objects stay editable in other design apps.
             let data = if st.keep_editing { Some(crate::fileio::document_bytes(&tab.doc)?) } else { None };
@@ -82,6 +173,36 @@ pub fn export(tab: &DocTab, fonts: &FontDb, st: &ExportState, path: &Path) -> Re
             for (k, &i) in pages.iter().enumerate() {
                 let s = svg_page(tab, i);
                 std::fs::write(numbered(path, k, many), s).map_err(|e| e.to_string())?;
+            }
+            Ok(pages.len())
+        }
+        // AI has been a PDF with the drawing since Illustrator 9: the same vector PDF, named .ai,
+        // every Lienzo in it.
+        ExportKind::Ai => {
+            let data = if st.keep_editing { Some(crate::fileio::document_bytes(&tab.doc)?) } else { None };
+            let intent = doc_intent(&tab.doc);
+            std::fs::write(path, crate::pdfwrite::vector_pdf(tab, fonts, &pages, data.as_deref(), intent_ref(&intent))).map_err(|e| e.to_string())?;
+            Ok(1)
+        }
+        // EPS, PS, CDR, CMX, WMF, EMF, DXF and PLT (vecexport.rs), from each Lienzo's SVG: one
+        // file for all the Lienzos where the format holds several, else one file a Lienzo.
+        k if k.vector().is_some() => {
+            let format = k.vector().ok_or("formato desconocido")?;
+            let svgs: Vec<String> = pages.iter().map(|&i| svg_page(tab, i)).collect();
+            if format.multi_page() {
+                std::fs::write(path, crate::vecexport::write(format, &svgs, &st.vec)?).map_err(|e| e.to_string())?;
+                return Ok(1);
+            }
+            for (n, svg) in svgs.iter().enumerate() {
+                std::fs::write(numbered(path, n, many), crate::vecexport::write(format, std::slice::from_ref(svg), &st.vec)?).map_err(|e| e.to_string())?;
+            }
+            Ok(svgs.len())
+        }
+        // Pictures (imgformats.rs): each page in the chosen format, with its options.
+        _ => {
+            for (k, &i) in pages.iter().enumerate() {
+                let pics = page_pictures(tab, fonts, st, i)?;
+                std::fs::write(numbered(path, k, many), encode_page(st, &pics)?).map_err(|e| e.to_string())?;
             }
             Ok(pages.len())
         }
@@ -254,14 +375,14 @@ fn paint_attr(p: &Paint, bbox: kurbo::Rect, defs: &mut String, next: &mut usize,
                 crate::paints::fill_path(&mut pm, &sp, &rect, other, bbox, kurbo::Affine::scale(k) * kurbo::Affine::translate((-bbox.x0, -bbox.y0)), None);
             }
             let png = pm.encode_png().unwrap_or_default();
+            // The tile sits on the object's box; what it holds is placed from the tile's own
+            // corner (0, 0), not the page's.
             defs.push_str(&format!(
-                "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\"><image x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/></pattern>",
+                "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\"><image x=\"0\" y=\"0\" width=\"{:.3}\" height=\"{:.3}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/></pattern>",
                 bbox.x0,
                 bbox.y0,
                 bbox.width(),
                 bbox.height(),
-                bbox.x0,
-                bbox.y0,
                 bbox.width(),
                 bbox.height(),
                 base64::engine::general_purpose::STANDARD.encode(png)

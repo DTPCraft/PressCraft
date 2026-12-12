@@ -122,6 +122,7 @@ pub fn new_document(nd: &NewDoc) -> Document {
         styles: vec![],
         symbols: vec![],
         schemes: vec![],
+        table_styles: vec![],
         baseline_grid: BaselineGrid::default(),
         note_opts: NoteOpts::default(),
         tocs: vec![],

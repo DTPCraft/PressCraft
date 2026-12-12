@@ -1643,7 +1643,7 @@ impl App {
                 self.graph_edit(id, "Líneas del diagrama", |dg| dg.links_as = links);
             }
             let mut arrows = d.arrows;
-            if ui.checkbox(&mut arrows, "Flechas").changed() {
+            if crate::theme::checkbox(ui, &mut arrows, "Flechas").changed() {
                 self.graph_edit(id, "Flechas", |dg| dg.arrows = arrows);
             }
             let mut v = d.clone();
@@ -1923,7 +1923,7 @@ impl App {
                             egui::Grid::new("graph-node-gantt").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                                 ui.label(RichText::new("Empieza").size(12.0)).tip("El día del proyecto en que empieza (1: el primero)");
                                 ui.horizontal(|ui| {
-                                    ch |= ui.checkbox(&mut auto, "Tras la anterior").tip("Empieza cuando acaba la tarea de antes o la que lleva a ella").changed();
+                                    ch |= crate::theme::checkbox(ui, &mut auto, "Tras la anterior").tip("Empieza cuando acaba la tarea de antes o la que lleva a ella").changed();
                                     if !auto {
                                         ch |= crate::theme::num_field!(ui, &mut start, 1.0..=3650.0, ui.add(crate::units::Num::new(&mut start).range(1.0..=3650.0).speed(0.2).max_decimals(0).prefix("día "))).changed();
                                     }

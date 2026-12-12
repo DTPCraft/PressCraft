@@ -2,7 +2,6 @@
 
 use crate::app::App;
 use crate::dialogs::Dialog;
-use crate::menus::ExportKind;
 use crate::model::*;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use crate::theme::Tip;
@@ -110,6 +109,7 @@ impl App {
             // Drawn by `start_window`.
             Dialog::NewDocument(_) => {}
             Dialog::Arrowhead(ed) => close = self.dialog_arrowhead(ui, ed, escape),
+            Dialog::Corner(ed) => close = self.dialog_corner(ui, ed, escape),
             Dialog::CreateTable(d) => close = self.table_dialog(ui, d, escape),
             Dialog::Review(r) => close = self.review_dialog(ui, r, escape),
             Dialog::SavePdf { kind } => {
@@ -151,57 +151,8 @@ impl App {
                 });
             }
             Dialog::Text(t) => close = self.text_dialog(ui, t, escape),
-            Dialog::Export(st) => {
-                close = escape;
-                crate::theme::segmented(ui, &pal, &mut st.kind, &[(ExportKind::Pdf, "PDF"), (ExportKind::Png, "PNG"), (ExportKind::Jpeg, "JPEG"), (ExportKind::Svg, "SVG")], 320.0);
-                ui.add_space(8.0);
-                egui::Grid::new("export").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    if st.kind != ExportKind::Svg {
-                        ui.label("Resolución");
-                        ui.horizontal(|ui| {
-                            for v in [72.0, 150.0, 300.0] {
-                                if ui.selectable_label(st.dpi == v, format!("{v:.0}")).clicked() {
-                                    st.dpi = v;
-                                }
-                            }
-                            crate::theme::num_field!(ui, &mut st.dpi, 36.0..=1200.0, ui.add(crate::units::Num::new(&mut st.dpi).range(36.0..=1200.0).suffix(" ppp")));
-                        });
-                        ui.end_row();
-                    }
-                    ui.label("Lienzos");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut st.all_pages, true, "Todas");
-                        ui.radio_value(&mut st.all_pages, false, "Solo la actual");
-                    });
-                    ui.end_row();
-                    if st.kind == ExportKind::Jpeg {
-                        ui.label("Calidad");
-                        crate::theme::pslider_sized(ui, 220.0, "", &mut st.quality, 10..=100, " %", 0, false);
-                        ui.end_row();
-                    }
-                    if st.kind == ExportKind::Png {
-                        ui.label("");
-                        ui.checkbox(&mut st.transparent, "Fondo transparente");
-                        ui.end_row();
-                    }
-                    if st.kind == ExportKind::Pdf {
-                        ui.label("");
-                        ui.checkbox(&mut st.keep_editing, "Conservar la edición en PressCraft").tip("El PDF lleva también el documento editable, como al guardar.");
-                        ui.end_row();
-                    }
-                });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if secondary(ui, "Cancelar") {
-                        close = true;
-                    }
-                    if primary(ui, &pal, "Exportar…") {
-                        let s = st.clone();
-                        self.run_export(s, now);
-                        close = true;
-                    }
-                });
-            }
+            // The «Formato» list and the chosen format's options (exportui.rs).
+            Dialog::Export(st) => close = self.export_dialog(ui, st, escape),
             Dialog::DocSetup { unit, units, dpi, w, h, facing, bleed, color, profile, scale, anchor, mgmt } => {
                 close = escape;
                 // The document's units (General, Trazo, Texto) in a row of their own.
@@ -214,12 +165,22 @@ impl App {
                     ui.label("Alto");
                     unit_field(ui, h, *unit, *dpi);
                     ui.end_row();
+                    // Vertical or apaisado: the width and the height change places (the content
+                    // as «Contenido» says, below).
+                    ui.label("Orientación").tip("Lienzo vertical o apaisado: intercambia el ancho y el alto de todos los Lienzos");
+                    let mut landscape = *w > *h;
+                    let was = landscape;
+                    crate::theme::segmented(ui, &pal, &mut landscape, &[(false, "icon:lienzo-vertical"), (true, "icon:lienzo-apaisado")], 80.0);
+                    if landscape != was {
+                        std::mem::swap(w, h);
+                    }
+                    ui.end_row();
                     ui.label("Resolución");
                     crate::theme::num_field!(ui, dpi, 36.0..=1200.0, ui.add(crate::units::Num::new(dpi).range(36.0..=1200.0).suffix(" ppp")));
                     ui.end_row();
                     ui.label("Sangrado");
                     unit_field(ui, bleed, *unit, *dpi);
-                    ui.checkbox(facing, "Lienzos enfrentados");
+                    crate::theme::checkbox(ui, facing, "Lienzos enfrentados");
                     ui.end_row();
                     // The colour mode, and its profile among the ones that suit it (PressCraft's
                     // own and the computer's), Affinity's way.
@@ -276,7 +237,7 @@ impl App {
                         });
                         ui.end_row();
                         ui.label("");
-                        ui.checkbox(&mut mgmt.black_point, "Compensación de punto negro").tip("El negro más oscuro de un perfil se lleva al del otro: las sombras conservan su detalle al convertir");
+                        crate::theme::checkbox(ui, &mut mgmt.black_point, "Compensación de punto negro").tip("El negro más oscuro de un perfil se lleva al del otro: las sombras conservan su detalle al convertir");
                         ui.end_row();
                     });
                 }
@@ -332,8 +293,8 @@ impl App {
                     ui.end_row();
                     ui.label("");
                     ui.vertical(|ui| {
-                        ui.checkbox(keep, "Mantener proporciones");
-                        ui.checkbox(resample, "Remuestrear los píxeles");
+                        crate::theme::checkbox(ui, keep, "Mantener proporciones");
+                        crate::theme::checkbox(ui, resample, "Remuestrear los píxeles");
                     });
                     ui.end_row();
                 });
@@ -408,7 +369,7 @@ impl App {
                     unit_field(ui, gutter, unit, rdpi);
                     ui.end_row();
                 });
-                ui.checkbox(all, "Todos los Lienzos y maestros");
+                crate::theme::checkbox(ui, all, "Todos los Lienzos y maestros");
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary(ui, "Cancelar") {
@@ -468,17 +429,17 @@ impl App {
                             let cw = (area.width() - g * (c as f64 - 1.0)) / c as f64;
                             for k in 1..c {
                                 let x = area.x0 + k as f64 * (cw + g);
-                                p.guides.push(Guide { vertical: true, pos: x - g });
+                                p.guides.push(Guide::new(true, x - g));
                                 if g > 0.0 {
-                                    p.guides.push(Guide { vertical: true, pos: x });
+                                    p.guides.push(Guide::new(true, x));
                                 }
                             }
                             let rh = (area.height() - g * (r as f64 - 1.0)) / r as f64;
                             for k in 1..r {
                                 let y = area.y0 + k as f64 * (rh + g);
-                                p.guides.push(Guide { vertical: false, pos: y - g });
+                                p.guides.push(Guide::new(false, y - g));
                                 if g > 0.0 {
-                                    p.guides.push(Guide { vertical: false, pos: y });
+                                    p.guides.push(Guide::new(false, y));
                                 }
                             }
                         });

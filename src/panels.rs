@@ -81,8 +81,9 @@ impl App {
                     match tool {
                         Tool::Rect => {
                             let mut kind = self.shape_opts.corner;
+                            let offered = self.tab().map(|t| CornerKind::offered(&t.doc.library)).unwrap_or_else(|| CornerKind::ALL.to_vec());
                             crate::theme::combo("bar-corner-kind").width(110.0).selected_text(kind.name()).show_ui(ui, |ui| {
-                                for k in CornerKind::ALL {
+                                for k in offered {
                                     ui.selectable_value(&mut kind, k, k.name());
                                 }
                             });
@@ -204,7 +205,7 @@ impl App {
                     if tool == Tool::Wand {
                         ui.label(RichText::new("Tolerancia").size(12.0));
                         crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(crate::units::Num::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
-                        ui.checkbox(&mut self.sel_opts.contiguous, "Contiguo");
+                        crate::theme::checkbox(ui, &mut self.sel_opts.contiguous, "Contiguo");
                     }
                     if ui.button("Invertir").clicked() {
                         act = Some(Action::SelectInverse);
@@ -226,7 +227,7 @@ impl App {
                     self.fg_bg_chips(ui);
                     ui.label(RichText::new("Tolerancia").size(12.0));
                     crate::theme::num_field!(ui, &mut self.sel_opts.tolerance, 0.0..=255.0, ui.add(crate::units::Num::new(&mut self.sel_opts.tolerance).range(0.0..=255.0)));
-                    ui.checkbox(&mut self.sel_opts.contiguous, "Contiguo");
+                    crate::theme::checkbox(ui, &mut self.sel_opts.contiguous, "Contiguo");
                 }
                 t if crate::tools::is_pixel_brush(t) => {
                     if !matches!(t, Tool::Eraser | Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge) {
@@ -424,10 +425,24 @@ impl App {
         }
     }
 
+    /// «Lienzo vertical» / «Lienzo apaisado»: every Lienzo turned that way, in one step.
+    pub(crate) fn turn_lienzos(&mut self, landscape: bool) {
+        let differs = self.tab().is_some_and(|t| t.doc.pages.iter().chain(t.doc.masters.iter()).any(|p| crate::actions::orientation_of(p) == Some(!landscape)));
+        if differs {
+            self.edit(if landscape { "Lienzo apaisado" } else { "Lienzo vertical" }, |t| {
+                crate::actions::set_orientation(&mut t.doc, landscape);
+                t.need_fit = true;
+            });
+        }
+    }
+
     pub(crate) fn pages_panel(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
         let ctx = ui.ctx().clone();
         let mut act: Option<Action> = None;
+        // The orientation of every Lienzo: the current Lienzo's shown (none when it's square).
+        let now = self.tab().and_then(|t| t.pages().get(t.page)).and_then(crate::actions::orientation_of);
+        let mut orient: Option<bool> = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Lienzos").font(crate::theme::semibold(13.0)).color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -440,8 +455,18 @@ impl App {
                 if icon_button(ui, &pal, "file-plus", 22.0, false, "Nuevo Lienzo").clicked() {
                     act = Some(Action::AddPage);
                 }
+                ui.add_space(4.0);
+                if icon_button(ui, &pal, "lienzo-apaisado", 22.0, now == Some(true), "Lienzo apaisado\nTodos los Lienzos, más anchos que altos").clicked() {
+                    orient = Some(true);
+                }
+                if icon_button(ui, &pal, "lienzo-vertical", 22.0, now == Some(false), "Lienzo vertical\nTodos los Lienzos, más altos que anchos").clicked() {
+                    orient = Some(false);
+                }
             });
         });
+        if let Some(l) = orient {
+            self.turn_lienzos(l);
+        }
         let masters_view = self.tab().map(|t| t.masters_view).unwrap_or(false);
         ui.horizontal(|ui| {
             let mut mv = masters_view;

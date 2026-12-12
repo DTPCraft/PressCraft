@@ -357,10 +357,7 @@ impl App {
             (&mut v.mirror_h, "Reflejar horizontalmente", "El texto se lee como en un espejo, de un extremo al otro"),
             (&mut v.mirror_v, "Reflejar verticalmente", "Las letras quedan cabeza abajo, al otro lado del trazado"),
         ] {
-            ui.horizontal(|ui| {
-                crate::theme::toggle(ui, &pal, on).tip(tip);
-                ui.label(RichText::new(label).size(12.0));
-            });
+            crate::theme::checkbox(ui, on, RichText::new(label).size(12.0)).tip(tip);
         }
         ui.add_space(4.0);
         if ui.button("Separar del trazado").tip("El texto vuelve a una línea recta y el trazado vuelve a ser una forma").clicked() {

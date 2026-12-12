@@ -522,7 +522,7 @@ impl App {
                                     ui.add(crate::units::Num::new(&mut sp.min));
                                     ui.label("hasta");
                                     ui.add(crate::units::Num::new(&mut sp.max));
-                                    ui.checkbox(&mut sp.unique, "Sin repetir");
+                                    crate::theme::checkbox(ui, &mut sp.unique, "Sin repetir");
                                     if ui.small_button("Sortear de nuevo").clicked() {
                                         sp.seed = sp.seed.wrapping_add(7919);
                                     }
@@ -727,7 +727,7 @@ impl App {
         if direct.exists() {
             return Some(direct);
         }
-        ["jpg", "jpeg", "png", "tif", "tiff", "webp", "gif", "bmp"].iter().map(|e| dir.join(format!("{name}.{e}"))).find(|c| c.exists())
+        ["jpg", "jpeg", "png", "tif", "tiff", "webp", "gif", "bmp"].iter().chain(crate::imgformats::READ_EXTS).map(|e| dir.join(format!("{name}.{e}"))).find(|c| c.exists())
     }
 
     /// A new document: the current page once per record, its fields filled, its pictures in

@@ -464,8 +464,8 @@ impl App {
         // A formula (or a graph) read from a picture on the Lienzo.
         section(ui, &pal, "Leer una imagen", None, |ui| {
             let picture = self.tab().and_then(|t| t.first_selected()).filter(|n| matches!(n.kind, Kind::Pixel(_))).map(|n| n.id);
-            crate::theme::note(ui, "Elige en el Lienzo una imagen con una fórmula o una gráfica, escrita o dibujada: el asistente de IA la lee y la pone como fórmula o gráfica editable.");
-            if ui.add_enabled(picture.is_some(), egui::Button::new("Leer la fórmula o la gráfica")).tip("Necesita el asistente de IA configurado (modo AI)").clicked() {
+            crate::theme::note(ui, "Elige en el Lienzo una imagen con una fórmula o una gráfica: se lee en este ordenador y queda como fórmula o gráfica editable.");
+            if ui.add_enabled(picture.is_some() && self.math_read.is_none(), egui::Button::new("Leer la fórmula o la gráfica")).tip("Lee la imagen elegida sin conexión y pone a su lado la fórmula o la gráfica que encuentra").clicked() {
                 if let Some(id) = picture {
                     self.math_read_picture(id);
                 }
@@ -556,20 +556,118 @@ impl App {
         });
     }
 
-    /// Reads a picture of a formula or a graph with the AI assistant, and puts what it reads on
-    /// the Lienzo beside it: a formula, or a graph of its functions.
-    fn math_read_picture(&mut self, id: u64) {
+    /// Reads a picture of a formula or a graph on this computer (mathocr.rs, in the background),
+    /// and puts what it reads on the Lienzo beside it: a formula, or a graph of its functions
+    /// (see `math_read_poll`).
+    pub(crate) fn math_read_picture(&mut self, id: u64) {
         let Some(tab) = self.tab() else { return };
         let Some(n) = tab.doc.get(id) else { return };
         let Kind::Pixel(px) = &n.kind else { return };
-        let png = match px.raster.0.encode_png() {
-            Ok(b) => b,
-            Err(_) => return,
-        };
+        let pm = px.raster.0.clone();
         let page = tab.page_of(id).unwrap_or(tab.page);
-        let at = n.page_bounds().map(|b| Point::new(b.x1 + 16.0, b.y0 + 24.0)).unwrap_or_default();
+        let b = n.page_bounds();
+        let at = b.map(|b| Point::new(b.x1 + 16.0, b.y0 + 24.0)).unwrap_or_default();
+        // Page units per pixel of the picture, so what is read keeps its size.
+        let scale = b.map(|b| b.width() / pm.width().max(1) as f64).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+        let faces: Vec<crate::text::FaceInfo> = self.fonts.families.values().flatten().cloned().collect();
+        let family = if self.formula_draft.family.is_empty() { crate::mathobj::default_family(&self.fonts) } else { self.formula_draft.family.clone() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::mathocr::read(&pm, &faces, &family));
+        });
+        self.math_read = Some((rx, page, at, scale));
         self.math_read_note = Some("Leyendo la imagen…".into());
-        self.ai_read_math(png, page, at);
+    }
+
+    /// Every pass: what was read from a picture, when it's ready.
+    pub(crate) fn math_read_poll(&mut self, ctx: &egui::Context) {
+        let Some((rx, page, at, scale)) = &self.math_read else { return };
+        let (page, at, scale) = (*page, *at, *scale);
+        let reading = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(_) => crate::mathocr::Reading::Nothing("No se pudo leer la imagen.".into()),
+        };
+        self.math_read = None;
+        self.math_place_reading(reading, page, at, scale);
+        ctx.request_repaint();
+    }
+
+    /// What was read from a picture, put on page `page` at `at` (`scale`: page units per pixel
+    /// of the picture).
+    pub(crate) fn math_place_reading(&mut self, reading: crate::mathocr::Reading, page: usize, at: Point, scale: f64) {
+        use crate::mathocr::Reading;
+        match reading {
+            Reading::Formula { latex, em, unsure, .. } => {
+                let mut f: crate::mathobj::Formula = self.formula_draft.clone();
+                f.src = latex;
+                f.built = None;
+                f.edit_src = None;
+                if f.family.is_empty() {
+                    f.family = crate::mathobj::default_family(&self.fonts);
+                }
+                // The size its letters have in the picture, as placed on the page.
+                let size = em * scale;
+                if size.is_finite() && size > 0.0 {
+                    f.size = size.clamp(8.0, 96.0).round();
+                }
+                let ink = self.formula_ink;
+                self.edit("Fórmula leída de una imagen", |t| {
+                    let id = t.doc.new_id();
+                    t.insert(page, Node::new(id, "Fórmula", Kind::Shape(ShapeData { geom: Geom::Math(Box::new(f)), fill: Paint::Solid(ink), stroke: StrokeStyle::default(), xf: Xf::translate(at.x, at.y), frame: false })));
+                    t.sel = vec![id];
+                });
+                self.math_read_note = Some(match unsure {
+                    0 => "Fórmula leída: edítala en el Lienzo con doble clic.".to_string(),
+                    1 => "Fórmula leída, con un signo dudoso: revísala en el Lienzo con doble clic.".to_string(),
+                    n => format!("Fórmula leída, con {n} signos dudosos: revísala en el Lienzo con doble clic."),
+                });
+            }
+            Reading::Graph { functions, x, y, grid, size, note } => {
+                let n = functions.len();
+                let list: Vec<String> = functions.iter().map(|f| format!("y = {}", f.0)).collect();
+                self.plot_from_reading(page, at, functions, x, y, grid, (size.0 * scale, size.1 * scale));
+                let mut msg = format!("Gráfica leída ({}): {}. Ajústala en la pestaña Gráfica.", if n == 1 { "1 función".to_string() } else { format!("{n} funciones") }, list.join("; "));
+                if let Some(note) = note {
+                    msg.push(' ');
+                    msg.push_str(&note);
+                }
+                self.math_read_note = Some(msg);
+            }
+            Reading::Nothing(why) => self.math_read_note = Some(why),
+        }
+    }
+
+    /// PRESSCRAFT_TEST=mathread (or mathgraph): a photo-like picture of a formula (or a picture
+    /// of a graph) put on the Lienzo, chosen and read (screenshots of «Leer una imagen»).
+    pub(crate) fn math_read_sample(&mut self, graph: bool) {
+        use crate::mathocr::samples;
+        let (faces, db) = samples::system_fonts();
+        let family = crate::mathobj::default_family(&db);
+        let pm = if graph {
+            let f = |e: &str, c: usize| crate::plot::PlotFn { expr: e.into(), color: crate::plot::COLORS[c], ..Default::default() };
+            let p = crate::plot::Plot { functions: vec![f("x^2 − 2", 0), f("2sin(x)", 1)], x: [-4.0, 4.0], y: [-3.0, 6.0], ..Default::default() };
+            samples::graph_picture(&db, &p, 2.0)
+        } else {
+            samples::render_formula(&db, "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", None, 3.0).map(|mut pm| {
+                samples::jpeg_like(&mut pm, 5);
+                pm
+            })
+        };
+        let Some(pm) = pm else { return };
+        let Some(page) = self.tab().map(|t| t.page) else { return };
+        let (s, x, y) = (0.35, 40.0, 80.0);
+        let w = pm.width() as f64;
+        let reading = crate::mathocr::read(&pm, &faces, &family);
+        self.edit("Imagen", |t| {
+            let id = t.doc.new_id();
+            t.insert(page, Node::new(id, "Imagen", Kind::Pixel(PixelData { raster: Raster(std::sync::Arc::new(pm)), xf: Xf::from(kurbo::Affine::translate((x, y)) * kurbo::Affine::scale(s)), source: None })));
+            t.sel = vec![id];
+        });
+        self.math_place_reading(reading, page, Point::new(x + w * s + 16.0, y + 24.0), s);
     }
 }
 
@@ -667,10 +765,13 @@ impl App {
         });
     }
 
-    /// A graph of the functions read from a picture.
-    pub(crate) fn plot_from_reading(&mut self, page: usize, at: Point, fns: Vec<String>, x: [f64; 2], y: [f64; 2]) {
-        let functions = fns.into_iter().enumerate().map(|(i, e)| crate::plot::PlotFn { expr: e, color: crate::plot::COLORS[i % crate::plot::COLORS.len()], ..Default::default() }).collect();
-        self.plot_insert(page, at, crate::plot::Plot { functions, x, y, ..Default::default() });
+    /// A graph of the functions read from a picture (with their colours), its view and grid,
+    /// about the size it has there.
+    pub(crate) fn plot_from_reading(&mut self, page: usize, at: Point, fns: Vec<(String, [u8; 4])>, x: [f64; 2], y: [f64; 2], grid: bool, size: (f64, f64)) {
+        let functions = fns.into_iter().map(|(expr, color)| crate::plot::PlotFn { expr, color, ..Default::default() }).collect();
+        let d = crate::plot::Plot::default();
+        let (w, h) = if size.0.is_finite() && size.1.is_finite() && size.0 > 1.0 && size.1 > 1.0 { (size.0.clamp(160.0, 720.0), size.1.clamp(120.0, 540.0)) } else { (d.w, d.h) };
+        self.plot_insert(page, at, crate::plot::Plot { functions, x, y, grid, w, h, ..d });
     }
 
     /// Gráfica: the chosen graph's settings, or a new graph.
@@ -773,10 +874,10 @@ impl App {
                 pslider(ui, "Inclinación", &mut p.pitch, -89.0..=89.0, "°", 0, false);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut p.grid, "Cuadrícula");
-                ui.checkbox(&mut p.axes, "Ejes");
-                ui.checkbox(&mut p.numbers, "Números");
-                ui.checkbox(&mut p.arrows, "Flechas");
+                crate::theme::checkbox(ui, &mut p.grid, "Cuadrícula");
+                crate::theme::checkbox(ui, &mut p.axes, "Ejes");
+                crate::theme::checkbox(ui, &mut p.numbers, "Números");
+                crate::theme::checkbox(ui, &mut p.arrows, "Flechas");
             });
             ui.horizontal(|ui| {
                 ui.label("Ejes");

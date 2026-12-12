@@ -700,12 +700,7 @@ impl App {
                 ui.end_row();
             });
             if d.kind != DimKind::Angular {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Mostrar unidades").size(12.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        crate::theme::toggle(ui, &pal, &mut d.show_units);
-                    });
-                });
+                crate::theme::checkbox(ui, &mut d.show_units, RichText::new("Mostrar unidades").size(12.0));
             }
             // Where the points anchor on the objects (and follow them).
             ui.horizontal(|ui| {
@@ -1029,12 +1024,7 @@ impl App {
                 num_field!(ui, &mut self.measure_precision, 0..=4, ui.add(crate::units::Num::new(&mut self.measure_precision).range(0..=4)));
                 ui.end_row();
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Cruces con los objetos").size(12.0)).tip("Marca dónde la línea cruza los contornos y mide cada tramo");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::theme::toggle(ui, &pal, &mut self.measure_hits);
-                });
-            });
+            crate::theme::checkbox(ui, &mut self.measure_hits, RichText::new("Cruces con los objetos").size(12.0)).tip("Marca dónde la línea cruza los contornos y mide cada tramo");
             if let Some((_, a, b)) = now {
                 let d = b - a;
                 egui::Grid::new("measure-values").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {

@@ -892,12 +892,12 @@ impl App {
         if st.mode != ImportMode::Styles {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut st.quotes, "Comillas tipográficas");
+                crate::theme::checkbox(ui, &mut st.quotes, "Comillas tipográficas");
                 if !st.is_plain() {
-                    ui.checkbox(&mut st.pictures, "Imágenes");
-                    ui.checkbox(&mut st.notes, "Notas al pie y al final");
+                    crate::theme::checkbox(ui, &mut st.pictures, "Imágenes");
+                    crate::theme::checkbox(ui, &mut st.notes, "Notas al pie y al final");
                 } else {
-                    ui.checkbox(&mut st.join_lines, "Unir las líneas de cada párrafo").tip("Una línea en blanco separa los párrafos");
+                    crate::theme::checkbox(ui, &mut st.join_lines, "Unir las líneas de cada párrafo").tip("Una línea en blanco separa los párrafos");
                 }
             });
             let where_ = match st.mode {

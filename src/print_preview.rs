@@ -257,7 +257,7 @@ impl App {
                         });
                         ui.end_row();
                     });
-                    ui.checkbox(&mut st.show_unprintable, "Mostrar el margen que la impresora no imprime");
+                    crate::theme::checkbox(ui, &mut st.show_unprintable, "Mostrar el margen que la impresora no imprime");
                     crate::theme::note(ui, "El margen es el de tu impresora (en su manual o en las preferencias del sistema). El desplazamiento corrige una impresora que no centra la hoja.");
                 });
                 section(ui, &pal, "Problemas", None, |ui| {
@@ -569,7 +569,7 @@ fn picked_page(ui: &mut egui::Ui, pal: &Pal, st: &mut PrintState, shown: Option<
                 let q = st.rot_of(g, s);
                 st.set_rot(g, s, q + 1);
             }
-            ui.checkbox(&mut st.rot_all, "Girar en todas las hojas");
+            crate::theme::checkbox(ui, &mut st.rot_all, "Girar en todas las hojas");
         });
         ui.horizontal(|ui| {
             if ui.button("Restablecer la casilla").clicked() {
@@ -601,7 +601,7 @@ fn cell_menu(ui: &mut egui::Ui, st: &mut PrintState, pages: usize) {
             ui.close();
         }
     }
-    ui.checkbox(&mut st.rot_all, "Girar en todas las hojas");
+    crate::theme::checkbox(ui, &mut st.rot_all, "Girar en todas las hojas");
     ui.separator();
     ui.menu_button("Lienzo", |ui| {
         egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {

@@ -95,7 +95,7 @@ fn opt_row<T: Clone>(ui: &mut egui::Ui, label: &str, v: &mut Option<T>, default:
     ui.horizontal(|ui| {
         let mut on = v.is_some();
         ui.allocate_ui_with_layout(Vec2::new(130.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            if ui.checkbox(&mut on, RichText::new(label).size(12.5)).tip("Sin marcar: el texto lo conserva como lo tenga").changed() {
+            if crate::theme::checkbox(ui, &mut on, RichText::new(label).size(12.5)).tip("Sin marcar: el texto lo conserva como lo tenga").changed() {
                 *v = on.then(|| default.clone());
             }
         });
@@ -306,7 +306,7 @@ impl App {
                     crate::theme::num_field!(ui, &mut o.start, 1..=9999, ui.add(crate::units::Num::new(&mut o.start).range(1..=9999)));
                 });
                 row(ui, "", |ui| {
-                    ui.checkbox(&mut o.restart_page, "Empezar de nuevo en cada Lienzo");
+                    crate::theme::checkbox(ui, &mut o.restart_page, "Empezar de nuevo en cada Lienzo");
                 });
                 row(ui, "Antes y después", |ui| {
                     ui.add(egui::TextEdit::singleline(&mut o.prefix).desired_width(40.0)).tip("Antes del número, en la nota");
@@ -314,7 +314,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut o.suffix).desired_width(40.0)).tip("Tras el número, en la nota");
                 });
                 row(ui, "Marca en el texto", |ui| {
-                    ui.checkbox(&mut o.superscript, "Superíndice");
+                    crate::theme::checkbox(ui, &mut o.superscript, "Superíndice");
                 });
                 row(ui, "Estilo de las notas", |ui| {
                     let shown = if o.style.is_empty() { "El del texto, más pequeño".to_string() } else { o.style.clone() };
@@ -326,7 +326,7 @@ impl App {
                     });
                 });
                 row(ui, "Filete encima", |ui| {
-                    ui.checkbox(&mut o.rule, "");
+                    crate::theme::checkbox(ui, &mut o.rule, "");
                     if o.rule {
                         num(ui, &mut o.rule_weight, 0.1..=10.0, " pt").tip("Grosor");
                         num(ui, &mut o.rule_width, 0.0..=1000.0, " pt").tip("Largo (0: la columna)");
@@ -359,7 +359,7 @@ impl App {
                 ui.set_width(400.0);
                 row(ui, "Empieza en", |ui| {
                     num(ui, &mut g.start, 0.0..=2000.0, " pt");
-                    ui.checkbox(&mut g.from_margin, "desde el margen superior");
+                    crate::theme::checkbox(ui, &mut g.from_margin, "desde el margen superior");
                 });
                 row(ui, "Cada", |ui| {
                     num(ui, &mut g.every, 1.0..=500.0, " pt").tip("Suele ser el interlineado del texto");
@@ -368,7 +368,7 @@ impl App {
                     crate::colorui::edit(ui, &mut g.color);
                 });
                 row(ui, "", |ui| {
-                    ui.checkbox(&mut g.show, "Mostrar en el Lienzo");
+                    crate::theme::checkbox(ui, &mut g.show, "Mostrar en el Lienzo");
                 });
                 crate::theme::note(ui, "Los párrafos se alinean con ella desde Párrafo › Cuadrícula base.");
                 ui.add_space(10.0);
@@ -413,10 +413,10 @@ impl App {
                 let alpha = spec.kind == IndexKind::Alphabetical;
                 if alpha {
                     row(ui, "", |ui| {
-                        ui.checkbox(&mut spec.letters, "Separadores alfabéticos").tip("Una letra sobre cada grupo de entradas");
+                        crate::theme::checkbox(ui, &mut spec.letters, "Separadores alfabéticos").tip("Una letra sobre cada grupo de entradas");
                     });
                     row(ui, "", |ui| {
-                        ui.checkbox(&mut spec.combine, "Combinar entradas idénticas").tip("Cada entrada una vez, con todos sus números de Lienzo");
+                        crate::theme::checkbox(ui, &mut spec.combine, "Combinar entradas idénticas").tip("Cada entrada una vez, con todos sus números de Lienzo");
                     });
                 }
                 ui.add_enabled_ui(!alpha, |ui| {
@@ -424,7 +424,7 @@ impl App {
                 egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (i, (name, level, on)) in styles.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.add_sized([300.0, 20.0], egui::Checkbox::new(on, name.as_str()));
+                            ui.add_sized([300.0, 20.0], crate::theme::Check::new(on, name.as_str()));
                             if *on {
                                 ui.label("nivel");
                                 ui.push_id(i, |ui| {
@@ -436,7 +436,7 @@ impl App {
                 });
                 });
                 row(ui, "Números de Lienzo", |ui| {
-                    ui.checkbox(&mut spec.numbers, "");
+                    crate::theme::checkbox(ui, &mut spec.numbers, "");
                     if spec.numbers {
                         ui.label("relleno");
                         ui.add(egui::TextEdit::singleline(&mut spec.leader).desired_width(36.0)).tip("«.» para puntos");
@@ -445,7 +445,7 @@ impl App {
                 let has_old = self.tab().map(|t| t.doc.tocs.iter().any(|x| t.doc.story(x.story).is_some())).unwrap_or(false);
                 if has_old {
                     row(ui, "", |ui| {
-                        ui.checkbox(replace, "Reemplazar la tabla existente");
+                        crate::theme::checkbox(ui, replace, "Reemplazar la tabla existente");
                     });
                 }
                 ui.add_space(10.0);
@@ -485,7 +485,7 @@ impl App {
                     });
                 });
                 row(ui, "", |ui| {
-                    ui.checkbox(main, "Entrada principal").tip("Su número de Lienzo se destaca");
+                    crate::theme::checkbox(ui, main, "Entrada principal").tip("Su número de Lienzo se destaca");
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -502,7 +502,7 @@ impl App {
             TextDialog::LineNumbers(ln) => {
                 ui.set_width(420.0);
                 row(ui, "", |ui| {
-                    ui.checkbox(&mut ln.on, "Mostrar numeración");
+                    crate::theme::checkbox(ui, &mut ln.on, "Mostrar numeración");
                 });
                 ui.add_enabled_ui(ln.on, |ui| {
                     let mut every = ln.every as f32;
@@ -528,10 +528,10 @@ impl App {
                         crate::colorui::edit(ui, &mut ln.color);
                     });
                     row(ui, "", |ui| {
-                        ui.checkbox(&mut ln.count_blank, "Contar las líneas vacías");
+                        crate::theme::checkbox(ui, &mut ln.count_blank, "Contar las líneas vacías");
                     });
                     row(ui, "", |ui| {
-                        ui.checkbox(&mut ln.restart_page, "Empezar de nuevo en cada Lienzo");
+                        crate::theme::checkbox(ui, &mut ln.restart_page, "Empezar de nuevo en cada Lienzo");
                     });
                 });
                 ui.add_space(10.0);
@@ -570,7 +570,7 @@ impl App {
                             }
                         });
                         ui.add(egui::TextEdit::singleline(&mut lv.sep).desired_width(36.0));
-                        ui.checkbox(&mut lv.chain, "").tip("Los números de los niveles de arriba van delante (1.2.3)");
+                        crate::theme::checkbox(ui, &mut lv.chain, "").tip("Los números de los niveles de arriba van delante (1.2.3)");
                         ui.push_id(("hn-start", i), |ui| {
                             crate::theme::num_field!(ui, &mut lv.start, 1..=999, ui.add(crate::units::Num::new(&mut lv.start).range(1..=999)));
                         });
@@ -688,7 +688,7 @@ impl App {
         let mut fam_on = st.family.is_some();
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(Vec2::new(130.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if ui.checkbox(&mut fam_on, RichText::new("Fuente").size(12.5)).changed() {
+                if crate::theme::checkbox(ui, &mut fam_on, RichText::new("Fuente").size(12.5)).changed() {
                     st.family = fam_on.then(|| base.family.clone());
                 }
             });
@@ -727,7 +727,7 @@ impl App {
         });
         opt_row(ui, "Resaltado", &mut st.highlight, Some(Rgba::hex(0xFFF176)), |ui, v| {
             let mut on = v.is_some();
-            if ui.checkbox(&mut on, "").tip("Sin marcar: lo quita").changed() {
+            if crate::theme::checkbox(ui, &mut on, "").tip("Sin marcar: lo quita").changed() {
                 *v = on.then_some(Rgba::hex(0xFFF176));
             }
             if let Some(c) = v {
@@ -750,10 +750,10 @@ impl App {
             num(ui, v, -60.0..=60.0, "°");
         });
         opt_row(ui, "Subrayado", &mut st.underline, true, |ui, v| {
-            ui.checkbox(v, "Sí");
+            crate::theme::checkbox(ui, v, "Sí");
         });
         opt_row(ui, "Tachado", &mut st.strike, true, |ui, v| {
-            ui.checkbox(v, "Sí");
+            crate::theme::checkbox(ui, v, "Sí");
         });
         opt_row(ui, "Mayúsculas", &mut st.caps, Caps::Small, |ui, v| {
             crate::theme::segmented(ui, &pal, v, &[(Caps::Normal, "Aa"), (Caps::All, "AA"), (Caps::Small, "Versalitas"), (Caps::AllSmall, "Todo vers.")], 300.0);
@@ -775,7 +775,7 @@ impl App {
             });
         });
         opt_row(ui, "No separar", &mut st.nobreak, true, |ui, v| {
-            ui.checkbox(v, "Sí");
+            crate::theme::checkbox(ui, v, "Sí");
         });
     }
 }

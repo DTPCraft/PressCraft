@@ -210,12 +210,7 @@ pub fn extrude_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, ex: &mut Opti
     use crate::theme::{pslider, segmented};
     use eframe::egui::RichText;
     let mut on = ex.is_some();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Extruir el objeto").size(12.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            crate::theme::toggle(ui, pal, &mut on);
-        });
-    });
+    crate::theme::checkbox(ui, &mut on, RichText::new("Extruir el objeto").size(12.0));
     if on != ex.is_some() {
         *ex = on.then(Extrude::default);
     }
@@ -237,12 +232,7 @@ pub fn extrude_options(ui: &mut egui::Ui, pal: &crate::theme::Pal, ex: &mut Opti
     pslider(ui, "Profundidad", &mut e.depth, 0.0..=1000.0, " pt", 1, false);
     pslider(ui, "Dirección", &mut e.angle, -180.0..=180.0, "°", 0, false).tip("Hacia dónde va el fondo (0°: a la derecha, 90°: abajo)");
     pslider(ui, "Tamaño del fondo", &mut e.base, 0.0..=300.0, " %", 0, false).tip("Menos de 100 %: se estrecha hacia el punto de fuga; más: se ensancha");
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Fondo sin relleno").size(12.0)).tip("La extrusión llega hasta un fondo abierto: sus caras acaban en un borde y se ve su interior");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            crate::theme::toggle(ui, pal, &mut e.open_base);
-        });
-    });
+    crate::theme::checkbox(ui, &mut e.open_base, RichText::new("Fondo sin relleno").size(12.0)).tip("La extrusión llega hasta un fondo abierto: sus caras acaban en un borde y se ve su interior");
     crate::theme::section_title(ui, pal, "Color");
     segmented(ui, pal, &mut e.color_mode, &[(0, "Sólido"), (1, "Del objeto"), (2, "Sombreado")], w);
     ui.horizontal(|ui| {

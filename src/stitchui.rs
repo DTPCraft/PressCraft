@@ -536,7 +536,7 @@ impl App {
                     crate::theme::num_field!(ui, &mut self.stitch.colors, 2..=16, ui.add(crate::units::Num::new(&mut self.stitch.colors).range(2..=16)));
                 });
                 crate::theme::pslider(ui, "Detalle", &mut self.stitch.detail, 0.0..=100.0, "", 0, false);
-                ui.checkbox(&mut self.stitch.remove_bg, "Sin bordar el fondo");
+                crate::theme::checkbox(ui, &mut self.stitch.remove_bg, "Sin bordar el fondo");
                 if crate::dialogs_ui::primary(ui, &pal, "Autodigitalizar") {
                     self.stitch_autodigitize(pictures[0]);
                 }
@@ -581,14 +581,14 @@ impl App {
                 ui.add(egui::Label::new(RichText::new("El diseño no cabe en este bastidor: elige uno mayor o reduce el diseño.").size(11.0).color(pal.warn)).wrap());
             }
             let mut real = self.stitch.realistic;
-            if ui.checkbox(&mut real, "Ver las puntadas como hilo").changed() {
+            if crate::theme::checkbox(ui, &mut real, "Ver las puntadas como hilo").changed() {
                 self.stitch.realistic = real;
                 if let Some(t) = self.tab_mut() {
                     t.canvas.key = None;
                 }
             }
-            ui.checkbox(&mut self.stitch.optimize, "Orden optimizado").tip("Menos cambios de hilo y saltos más cortos: cada objeto se adelanta cuando nada de lo que pisa se borda antes, sin cambiar el dibujo");
-            ui.checkbox(&mut self.stitch.show_jumps, "Ver el paso del hilo (saltos)").tip("Una línea discontinua de donde termina cada tramo de puntadas a donde empieza el siguiente: los saltos y cortes que hará la máquina");
+            crate::theme::checkbox(ui, &mut self.stitch.optimize, "Orden optimizado").tip("Menos cambios de hilo y saltos más cortos: cada objeto se adelanta cuando nada de lo que pisa se borda antes, sin cambiar el dibujo");
+            crate::theme::checkbox(ui, &mut self.stitch.show_jumps, "Ver el paso del hilo (saltos)").tip("Una línea discontinua de donde termina cada tramo de puntadas a donde empieza el siguiente: los saltos y cortes que hará la máquina");
         });
         fold_section(ui, &pal, "stitch-threads", "Hilos", true, |ui| {
             let blocks = self.stitch_blocks();
@@ -699,7 +699,7 @@ impl App {
             ui.label("Hilo");
             ui.horizontal(|ui| {
                 let mut own = s.color.is_none();
-                if ui.checkbox(&mut own, "Del objeto").changed() {
+                if crate::theme::checkbox(ui, &mut own, "Del objeto").changed() {
                     s.color = if own { None } else { Some(Rgba::hex(0x1D1D1F)) };
                 }
                 if let Some(c) = &mut s.color {
@@ -803,7 +803,7 @@ impl App {
             }
         });
         if s.kind == StitchKind::Motif {
-            ui.checkbox(&mut s.solid, "Motivos rellenos (satén)");
+            crate::theme::checkbox(ui, &mut s.solid, "Motivos rellenos (satén)");
         }
         if s.kind == StitchKind::Applique {
             crate::theme::note(ui, "La máquina para dos veces: tras la línea de colocación (pon la tela) y tras la de sujeción (recorta lo que sobra).");
@@ -814,13 +814,13 @@ impl App {
             s.repeats = r;
         }
         if matches!(s.kind, StitchKind::Fill | StitchKind::Satin | StitchKind::Split) {
-            ui.checkbox(&mut s.underlay, "Refuerzo (puntadas debajo)");
+            crate::theme::checkbox(ui, &mut s.underlay, "Refuerzo (puntadas debajo)");
         }
         if s.kind == StitchKind::Fill && has_line {
-            ui.checkbox(&mut s.outline, "Bordar también su contorno");
+            crate::theme::checkbox(ui, &mut s.outline, "Bordar también su contorno");
         }
         if s.kind != StitchKind::Manual {
-            ui.checkbox(&mut s.lock, "Remates al empezar y acabar");
+            crate::theme::checkbox(ui, &mut s.lock, "Remates al empezar y acabar");
         }
         if s != s0 {
             let changed = s.clone();

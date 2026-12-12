@@ -277,7 +277,7 @@ impl App {
                     ch = true;
                 }
                 let mut shown = !l.hidden;
-                if ui.checkbox(&mut shown, "Mostrar").changed() {
+                if crate::theme::checkbox(ui, &mut shown, "Mostrar").changed() {
                     l.hidden = !shown;
                     ch = true;
                 }
@@ -608,7 +608,7 @@ impl App {
             let mut v = c.clone();
             let mut changed = false;
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut v.show_title, "Título").changed();
+                changed |= crate::theme::checkbox(ui, &mut v.show_title, "Título").changed();
                 changed |= ui.add(egui::TextEdit::singleline(&mut v.title).desired_width(f32::INFINITY).hint_text("Título del gráfico")).changed();
             });
             changed |= ui.add(egui::TextEdit::singleline(&mut v.subtitle).desired_width(f32::INFINITY).hint_text("Subtítulo")).changed();
@@ -700,7 +700,7 @@ impl App {
                 changed |= pslider(ui, if k == ChartKind::Funnel { "Espacio entre etapas" } else { "Espacio entre grupos" }, &mut v.group_gap, 0.0..=400.0, " %", 0, false).changed();
                 changed |= pslider(ui, "Redondeo de las esquinas", &mut v.bar_radius, 0.0..=24.0, " pt", 1, false).changed();
                 if matches!(k, ChartKind::Column | ChartKind::Bar | ChartKind::Funnel) {
-                    changed |= ui.checkbox(&mut v.vary, "Un color por categoría").tip("Con una sola serie, cada columna toma un color de la paleta").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.vary, "Un color por categoría").tip("Con una sola serie, cada columna toma un color de la paleta").changed();
                 }
             }
             if k.lines() && k != ChartKind::Histogram {
@@ -709,7 +709,7 @@ impl App {
                     changed |= segmented(ui, &pal, &mut v.line, &opts, w);
                 }
                 if k == ChartKind::Scatter {
-                    changed |= ui.checkbox(&mut v.join, "Unir los puntos con líneas").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.join, "Unir los puntos con líneas").changed();
                 }
                 changed |= pslider(ui, "Grosor de las líneas", &mut v.line_w, 0.5..=8.0, " pt", 1, false).changed();
                 ui.horizontal(|ui| {
@@ -727,8 +727,8 @@ impl App {
                     changed |= pslider(ui, "Opacidad del relleno", &mut v.fill_opacity, 0.05..=1.0, "", 2, false).changed();
                 }
                 if k == ChartKind::Radar {
-                    changed |= ui.checkbox(&mut v.radar_fill, "Rellenar las áreas").changed();
-                    changed |= ui.checkbox(&mut v.radar_round, "Anillos redondos").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.radar_fill, "Rellenar las áreas").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.radar_round, "Anillos redondos").changed();
                 }
                 if !matches!(k, ChartKind::Radar | ChartKind::Scatter) {
                     ui.horizontal(|ui| {
@@ -752,13 +752,13 @@ impl App {
                     changed |= pslider(ui, "Separar los sectores", &mut v.explode, 0.0..=0.4, "", 2, false).changed();
                     if k == ChartKind::Donut {
                         changed |= pslider(ui, "Tamaño del hueco", &mut v.hole, 0.1..=0.9, "", 2, false).changed();
-                        changed |= ui.checkbox(&mut v.hole_total, "Total en el centro").changed();
+                        changed |= crate::theme::checkbox(ui, &mut v.hole_total, "Total en el centro").changed();
                     }
-                    changed |= ui.checkbox(&mut v.leader, "Líneas guía a las etiquetas de fuera").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.leader, "Líneas guía a las etiquetas de fuera").changed();
                     match point {
                         Some(i) => {
                             let mut on = v.pulled.get(i).copied().unwrap_or(false);
-                            if ui.checkbox(&mut on, format!("Sacar «{}» del círculo", c.category(i))).changed() {
+                            if crate::theme::checkbox(ui, &mut on, format!("Sacar «{}» del círculo", c.category(i))).changed() {
                                 while v.pulled.len() <= i {
                                     v.pulled.push(false);
                                 }
@@ -780,12 +780,12 @@ impl App {
                         ui.label(RichText::new("Total").size(12.0));
                         changed |= crate::colorui::edit(ui, &mut v.total);
                     });
-                    changed |= ui.checkbox(&mut v.connectors, "Líneas de unión").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.connectors, "Líneas de unión").changed();
                     ui.label(RichText::new("Totales").size(11.0).color(pal.muted)).tip("Sus columnas se dibujan desde cero");
                     ui.horizontal_wrapped(|ui| {
                         for i in 0..c.rows() {
                             let mut on = v.totals.get(i).copied().unwrap_or(false);
-                            if ui.checkbox(&mut on, c.category(i)).changed() {
+                            if crate::theme::checkbox(ui, &mut on, c.category(i)).changed() {
                                 while v.totals.len() <= i {
                                     v.totals.push(false);
                                 }
@@ -797,7 +797,7 @@ impl App {
                 }
                 ChartKind::Histogram => {
                     let mut auto = v.bins == 0 && v.bin_width.is_none();
-                    if ui.checkbox(&mut auto, "Intervalos automáticos").changed() {
+                    if crate::theme::checkbox(ui, &mut auto, "Intervalos automáticos").changed() {
                         if auto {
                             v.bins = 0;
                             v.bin_width = None;
@@ -814,11 +814,11 @@ impl App {
                             changed = true;
                         }
                     }
-                    changed |= ui.checkbox(&mut v.pareto, "Ordenar con la línea de Pareto").tip("Los intervalos de mayor a menor y la suma acumulada en porcentaje (eje derecho)").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.pareto, "Ordenar con la línea de Pareto").tip("Los intervalos de mayor a menor y la suma acumulada en porcentaje (eje derecho)").changed();
                 }
                 ChartKind::BoxPlot => {
-                    changed |= ui.checkbox(&mut v.mean, "Marcar la media (×)").changed();
-                    changed |= ui.checkbox(&mut v.outliers, "Valores atípicos como puntos").tip("Los que quedan a más de 1,5 veces el rango intercuartílico de la caja").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.mean, "Marcar la media (×)").changed();
+                    changed |= crate::theme::checkbox(ui, &mut v.outliers, "Valores atípicos como puntos").tip("Los que quedan a más de 1,5 veces el rango intercuartílico de la caja").changed();
                     changed |= pslider(ui, "Redondeo de las cajas", &mut v.bar_radius, 0.0..=12.0, " pt", 1, false).changed();
                 }
                 ChartKind::Stock => {
@@ -883,15 +883,15 @@ impl App {
     fn chart_axis_ui(ui: &mut egui::Ui, pal: &crate::theme::Pal, key: &str, ax: &mut chart::Axis, values: bool, categories: bool) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            changed |= ui.checkbox(&mut ax.show, "Etiquetas").changed();
-            changed |= ui.checkbox(&mut ax.line, "Línea").changed();
-            changed |= ui.checkbox(&mut ax.grid, "Cuadrícula").changed();
+            changed |= crate::theme::checkbox(ui, &mut ax.show, "Etiquetas").changed();
+            changed |= crate::theme::checkbox(ui, &mut ax.line, "Línea").changed();
+            changed |= crate::theme::checkbox(ui, &mut ax.grid, "Cuadrícula").changed();
             if values {
-                changed |= ui.checkbox(&mut ax.minor_grid, "Cuadrícula fina").changed();
+                changed |= crate::theme::checkbox(ui, &mut ax.minor_grid, "Cuadrícula fina").changed();
             }
-            changed |= ui.checkbox(&mut ax.reverse, "Orden inverso").changed();
+            changed |= crate::theme::checkbox(ui, &mut ax.reverse, "Orden inverso").changed();
             if values {
-                changed |= ui.checkbox(&mut ax.log, "Logarítmica").tip("Cada división multiplica por diez; solo valores positivos").changed();
+                changed |= crate::theme::checkbox(ui, &mut ax.log, "Logarítmica").tip("Cada división multiplica por diez; solo valores positivos").changed();
             }
         });
         changed |= ui.add(egui::TextEdit::singleline(&mut ax.title).desired_width(f32::INFINITY).hint_text("Título del eje")).changed();
@@ -899,7 +899,7 @@ impl App {
             let mut limit = |ui: &mut egui::Ui, label: &str, v: &mut Option<f64>, guess: f64| {
                 ui.horizontal(|ui| {
                     let mut auto = v.is_none();
-                    if ui.checkbox(&mut auto, "").tip("Automático").changed() {
+                    if crate::theme::checkbox(ui, &mut auto, "").tip("Automático").changed() {
                         *v = if auto { None } else { Some(guess) };
                         changed = true;
                     }
@@ -994,7 +994,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             let mut auto = f.decimals.is_none();
-            if ui.checkbox(&mut auto, "Decimales automáticos").changed() {
+            if crate::theme::checkbox(ui, &mut auto, "Decimales automáticos").changed() {
                 f.decimals = if auto { None } else { Some(1) };
                 changed = true;
             }
@@ -1002,7 +1002,7 @@ impl App {
                 changed |= crate::theme::num_field!(ui, d, 0..=8, ui.add(crate::units::Num::new(d).range(0..=8))).changed();
             }
         });
-        changed |= ui.checkbox(&mut f.thousands, "Separador de miles").changed();
+        changed |= crate::theme::checkbox(ui, &mut f.thousands, "Separador de miles").changed();
         let mut point = f.point;
         if segmented(ui, &pal, &mut point, &[(false, "1.234,5"), (true, "1,234.5")], w) {
             f.point = point;
@@ -1043,10 +1043,10 @@ impl App {
         let mut v = c.clone();
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            changed |= ui.checkbox(&mut v.show_values, "Valor").changed();
-            changed |= ui.checkbox(&mut v.show_percent, "Porcentaje").changed();
-            changed |= ui.checkbox(&mut v.show_category, "Categoría").changed();
-            changed |= ui.checkbox(&mut v.show_series, "Serie").changed();
+            changed |= crate::theme::checkbox(ui, &mut v.show_values, "Valor").changed();
+            changed |= crate::theme::checkbox(ui, &mut v.show_percent, "Porcentaje").changed();
+            changed |= crate::theme::checkbox(ui, &mut v.show_category, "Categoría").changed();
+            changed |= crate::theme::checkbox(ui, &mut v.show_series, "Serie").changed();
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("Posición").size(12.0));
@@ -1116,7 +1116,7 @@ impl App {
                 });
             }
             if matches!(c.kind, ChartKind::Column | ChartKind::Line | ChartKind::Area | ChartKind::Combo | ChartKind::Scatter | ChartKind::Bubble) {
-                changed |= ui.checkbox(&mut s.axis2, "En el segundo eje (derecha)").tip("Para series de otra escala, como un porcentaje junto a importes").changed();
+                changed |= crate::theme::checkbox(ui, &mut s.axis2, "En el segundo eje (derecha)").tip("Para series de otra escala, como un porcentaje junto a importes").changed();
             }
             // Bars and slices filled with a symbol of the document (a pictograph).
             if matches!(c.kind, ChartKind::Column | ChartKind::Bar | ChartKind::Combo | ChartKind::Pie | ChartKind::Donut | ChartKind::Histogram | ChartKind::Waterfall) {
@@ -1188,8 +1188,8 @@ impl App {
                 }
                 if !matches!(s.trend, TrendKind::None | TrendKind::Moving) {
                     ui.horizontal(|ui| {
-                        changed |= ui.checkbox(&mut s.trend_eq, "Ecuación").changed();
-                        changed |= ui.checkbox(&mut s.trend_r2, "R²").changed();
+                        changed |= crate::theme::checkbox(ui, &mut s.trend_eq, "Ecuación").changed();
+                        changed |= crate::theme::checkbox(ui, &mut s.trend_r2, "R²").changed();
                     });
                 }
                 ui.horizontal(|ui| {

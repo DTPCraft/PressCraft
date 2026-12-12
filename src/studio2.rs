@@ -89,7 +89,10 @@ impl App {
         let Some(pg) = tab.pages().get(page) else { return };
         let mut rows: Vec<(u64, usize, String, &'static str, bool, bool, bool, bool, bool)> = vec![];
         fn walk(n: &Node, depth: usize, rows: &mut Vec<(u64, usize, String, &'static str, bool, bool, bool, bool, bool)>) {
+            // A blend lists its two ends (its steps are made from them).
+            let made: &[u64] = n.blend_spec.as_deref().map(|s| s.made.as_slice()).unwrap_or(&[]);
             let icon = match &n.kind {
+                Kind::Group if n.blend_spec.is_some() => "blend-tool",
                 Kind::Group => {
                     if depth == 0 {
                         "layers"
@@ -103,10 +106,10 @@ impl App {
                 Kind::Pixel(_) => "image",
                 Kind::Adjust(_) => "sliders-horizontal",
             };
-            let has_kids = !n.children.is_empty();
+            let has_kids = n.children.iter().any(|c| !made.contains(&c.id));
             rows.push((n.id, depth, n.name.clone(), icon, n.visible, n.locked, has_kids, n.expanded, n.mask.is_some()));
             if has_kids && n.expanded {
-                for c in n.children.iter().rev() {
+                for c in n.children.iter().rev().filter(|c| !made.contains(&c.id)) {
                     walk(c, depth + 1, rows);
                 }
             }
@@ -321,7 +324,7 @@ impl App {
             match k {
                 6 => {
                     let s = &mut fx.inner_glow;
-                    ui.checkbox(&mut s.on, title("Resplandor interior"));
+                    crate::theme::checkbox(ui, &mut s.on, title("Resplandor interior"));
                     if s.on {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, &mut s.color);
@@ -335,7 +338,7 @@ impl App {
                 }
                 7 => {
                     let b = &mut fx.bevel;
-                    ui.checkbox(&mut b.on, title("Bisel y relieve"));
+                    crate::theme::checkbox(ui, &mut b.on, title("Bisel y relieve"));
                     if b.on {
                         crate::theme::segmented(ui, &pal, &mut b.emboss, &[(false, "Bisel interior"), (true, "Relieve")], ui.available_width());
                         crate::theme::slider64(ui, "Tamaño", &mut b.size, 0.5..=60.0, " pt");
@@ -354,7 +357,7 @@ impl App {
                 }
                 8 => {
                     let mut on = fx.gradient_overlay.is_some();
-                    if ui.checkbox(&mut on, title("Superposición de degradado")).changed() {
+                    if crate::theme::checkbox(ui, &mut on, title("Superposición de degradado")).changed() {
                         fx.gradient_overlay = on.then(|| GradientOverlay { colors: Gradient::linear(Rgba::hex(0xFF9F0A), Rgba::hex(0x7A3FE0)), angle: 0.0, opacity: 0.8 });
                     }
                     if let Some(g) = &mut fx.gradient_overlay {
@@ -373,7 +376,7 @@ impl App {
                 }
                 9 => {
                     let mut on = fx.motion_blur.is_some();
-                    if ui.checkbox(&mut on, title("Desenfoque de movimiento")).changed() {
+                    if crate::theme::checkbox(ui, &mut on, title("Desenfoque de movimiento")).changed() {
                         fx.motion_blur = on.then_some((12.0, 0.0));
                     }
                     if let Some((d, a)) = &mut fx.motion_blur {
@@ -393,7 +396,7 @@ impl App {
                         1 => ("Sombra interior", &mut fx.inner_shadow),
                         _ => ("Resplandor exterior", &mut fx.outer_glow),
                     };
-                    ui.checkbox(&mut s.on, RichText::new(name).font(crate::theme::semibold(12.5)));
+                    crate::theme::checkbox(ui, &mut s.on, RichText::new(name).font(crate::theme::semibold(12.5)));
                     if s.on {
                         ui.horizontal(|ui| {
                             crate::colorui::edit(ui, &mut s.color);
@@ -411,7 +414,7 @@ impl App {
                 }
                 3 => {
                     let mut outline = fx.outline.is_some();
-                    if ui.checkbox(&mut outline, RichText::new("Trazado").font(crate::theme::semibold(12.5))).changed() {
+                    if crate::theme::checkbox(ui, &mut outline, RichText::new("Trazado").font(crate::theme::semibold(12.5))).changed() {
                         fx.outline = if outline { Some((Rgba::WHITE, 3.0)) } else { None };
                     }
                     if let Some((c, w)) = &mut fx.outline {
@@ -423,7 +426,7 @@ impl App {
                 }
                 4 => {
                     let mut overlay = fx.color_overlay.is_some();
-                    if ui.checkbox(&mut overlay, RichText::new("Superposición de color").font(crate::theme::semibold(12.5))).changed() {
+                    if crate::theme::checkbox(ui, &mut overlay, RichText::new("Superposición de color").font(crate::theme::semibold(12.5))).changed() {
                         fx.color_overlay = if overlay { Some(Rgba::hex(0x7B5CFF)) } else { None };
                     }
                     if let Some(c) = &mut fx.color_overlay {

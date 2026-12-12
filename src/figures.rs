@@ -183,12 +183,15 @@ impl App {
                     }
                     hint(ui, if three { "Tres puntos: la base en cualquier ángulo, luego la altura." } else { "Dos puntos: arrastra de una esquina a la opuesta; ⇧ cuadrado, ⌥ desde el centro." });
                 }
-                ui.label(RichText::new("Tipo de esquina").size(11.0).color(pal.muted));
+                if crate::corneredit::corner_kind_title(ui, &pal) {
+                    self.open_corner_editor();
+                }
                 let shown = match &geom {
                     Some(Geom::Rect { ck, .. }) => ck.map(|k| k[0]).or(Some(crate::model::CornerKind::Rounded)),
                     _ => Some(self.shape_opts.corner),
                 };
-                if let Some(k) = crate::palettes::corner_picker(ui, &pal, shown) {
+                let offered = self.tab().map(|t| crate::model::CornerKind::offered(&t.doc.library)).unwrap_or_else(|| crate::model::CornerKind::ALL.to_vec());
+                if let Some(k) = crate::palettes::corner_picker(ui, &pal, shown, &offered) {
                     self.shape_opts.corner = k;
                     if let Some(Geom::Rect { ck, .. }) = &mut geom {
                         *ck = (k != crate::model::CornerKind::Rounded).then_some([k; 4]);

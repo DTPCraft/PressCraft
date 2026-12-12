@@ -114,9 +114,11 @@ fn drop_collinear(c: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 /// «Contornear trazado»: the area a line covers as one clean outline — its overlaps and the
 /// loops its joins make merged (non-zero), cut to the inside or outside of the closed `shape` it
 /// follows when the line is drawn there (`align` 1 inside, 2 outside, 0 centred), specks and
-/// slivers dropped, and fitted back to few smooth curves with its corners kept.
+/// slivers dropped, and fitted back to few smooth curves with its corners kept (within a
+/// fiftieth of the line's width, 0.04 pt at most, of the outline flattened ten times finer).
 pub fn clean_stroke_outline(area: &BezPath, shape: Option<&BezPath>, align: u8, width: f64) -> BezPath {
-    let tol = (width * 0.02).clamp(0.004, 0.08);
+    let fit_tol = (width * 0.02).clamp(0.004, 0.04);
+    let tol = fit_tol / 10.0;
     let a = flatten_tol(area, tol);
     let empty: Contours = vec![];
     let mut shapes = a.overlay(&empty, OverlayRule::Union, FillRule::NonZero);
@@ -139,7 +141,25 @@ pub fn clean_stroke_outline(area: &BezPath, shape: Option<&BezPath>, align: u8, 
             Some(v)
         })
         .collect();
-    to_bez_acc(&kept, (width * 0.01).clamp(0.01, 0.12))
+    let polys: Vec<Vec<[f64; 2]>> = kept.into_iter().flatten().collect();
+    crate::curvefit::fit_polygons(&polys, fit_tol, tol)
+}
+
+/// Areas as one (non-zero), each first as it fills (`true`: even-odd, as shapes fill; `false`:
+/// non-zero, as lines' areas and letters do), flattened within `tol`: the outlines of what they
+/// cover together.
+pub fn merge_areas(pieces: &[(BezPath, bool)], tol: f64) -> Vec<Vec<[f64; 2]>> {
+    let empty: Contours = vec![];
+    let mut all: Contours = vec![];
+    for (p, even_odd) in pieces {
+        let c = flatten_tol(p, tol);
+        if c.is_empty() {
+            continue;
+        }
+        let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
+        all.extend(shapes_to_contours(&c.overlay(&empty, OverlayRule::Subject, rule)));
+    }
+    shapes_to_contours(&all.overlay(&empty, OverlayRule::Union, FillRule::NonZero))
 }
 
 fn to_bez_acc(shapes: &[Vec<Vec<[f64; 2]>>], accuracy: f64) -> BezPath {

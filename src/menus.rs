@@ -8,12 +8,37 @@ use crate::booleans::BoolOp;
 use crate::model::{Adj, Align, Caps, ColorMode, WrapMode};
 use eframe::egui;
 
+/// What «Exportar» writes. Its names, extensions, groups (the «Formato» list's sections) and
+/// each picture format's options are in imgformats.rs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportKind {
     Png,
     Jpeg,
     Pdf,
     Svg,
+    /// The vector formats (vecexport.rs; AI is a PDF that design programs open as a drawing).
+    Ai,
+    Eps,
+    Ps,
+    Cdr,
+    Cmx,
+    Wmf,
+    Emf,
+    Dxf,
+    Plt,
+    WebP,
+    Avif,
+    Heif,
+    Jxl,
+    Gif,
+    Tiff,
+    Bmp,
+    Tga,
+    Pcx,
+    Pict,
+    Wbmp,
+    Ico,
+    Icns,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +223,8 @@ pub enum Action {
     MakePattern,
     /// The selection as a motif for lines kept in the document.
     MakeMotif,
+    /// The selection's outline as an arrowhead (and node marker) for lines kept in the document.
+    MakeArrow,
     /// Artistic text set along the chosen path (and back).
     TextOnPath,
     TextOffPath,
@@ -206,6 +233,13 @@ pub enum Action {
     ReleaseClip,
     /// Unlocks one object (the one under the pointer when the menu opened).
     UnlockNode(u64),
+    /// «Editar líneas guía»: the guides' editor, a tab beside Estilos (src/guides.rs).
+    EditGuides,
+    /// «Crear guías a partir de objetos»: along a chosen straight line, or the edges of the
+    /// chosen objects' boxes.
+    GuidesFromObjects,
+    /// A guide's own menu (Lienzo, guide): edit it in the editor, delete, lock or unlock it.
+    GuideCmd(usize, usize, crate::guides::GuideCmd),
     /// Opens «Combinar datos».
     DataMerge,
     /// A table anchored in the text being typed (or the chosen text frame), after its paragraph.
@@ -367,7 +401,8 @@ impl App {
                     a("Combinar datos…", A::DataMerge, None),
                     S(),
                     a("Exportar…", A::Export, Some("Alt+Shift+Cmd+W")),
-                    sub("Exportación rápida", vec![a("PDF", A::QuickExport(ExportKind::Pdf), None), a("PNG", A::QuickExport(ExportKind::Png), None), a("JPEG", A::QuickExport(ExportKind::Jpeg), None), a("SVG", A::QuickExport(ExportKind::Svg), None)]),
+                    // Every format, in the export window's groups (one this system can't write, dimmed).
+                    sub("Exportación rápida", crate::imgformats::GROUPS.iter().enumerate().flat_map(|(g, (_, kinds))| (g > 0).then(S).into_iter().chain(kinds.iter().map(|&k| MItem::Act { label: k.name().into(), act: A::QuickExport(k), key: None, checked: None, enabled: k.unavailable().is_none() }))).collect()),
                     a("Empaquetar…", A::Package, Some("Alt+Shift+Cmd+P")),
                     S(),
                     a("Configuración del documento…", A::DocSetup, Some("Alt+Cmd+P")),
@@ -713,10 +748,15 @@ impl App {
                     a("Crear símbolo", A::MakeSymbol, Some("Shift+Cmd+F8")),
                     a("Crear patrón con la selección", A::MakePattern, None),
                     a("Crear motivo de trazado con la selección", A::MakeMotif, None),
+                    a("Crear punta de flecha con la selección", A::MakeArrow, None),
                     a("Panel Símbolos", A::ShowTab(0, crate::studio::P_SYMBOLS), None),
                     S(),
                     sub("Encaje", vec![a("Llenar marco proporcionalmente", A::FitContent(Fit::FillProportional), Some("Alt+Shift+Cmd+C")), a("Encajar contenido proporcionalmente", A::FitContent(Fit::FitProportional), Some("Alt+Shift+Cmd+E")), a("Encajar contenido a marco", A::FitContent(Fit::ContentToFrame), None), a("Encajar marco a contenido", A::FitContent(Fit::FrameToContent), None), a("Centrar contenido", A::FitContent(Fit::Center), None)]),
                     sub("Efectos", vec![a("Sombra paralela", A::DropShadow, None), a("Resplandor exterior", A::OuterGlow, None), a("Borrar efectos", A::ClearEffects, None), S(), a("Panel Efectos", A::ShowTab(0, crate::studio::P_EFFECTS), None)]),
+                    // Guides (TraceDraw's guidelines editor, in the right bar).
+                    S(),
+                    MItem::Act { label: "Crear guías a partir de objetos".into(), act: A::GuidesFromObjects, key: None, checked: None, enabled: tab.is_some_and(|t| !t.sel.is_empty()) },
+                    MItem::Act { label: "Editar líneas guía".into(), act: A::EditGuides, key: None, checked: None, enabled: tab.is_some() },
                 ],
             ),
             (
@@ -1005,6 +1045,8 @@ impl App {
                 // Esc brings the hidden interface back before doing anything else (Tab, which
                 // hides it, is handled above).
                 K::Escape if self.hide_ui => self.action(Action::ToggleHideUi, ctx),
+                // Esc ends a guide's rotation mode.
+                K::Escape if self.turn_active().is_some() => self.guide_ui.turn = None,
                 // Esc leaves node editing for the selection (the shape stays chosen).
                 K::Escape if self.tool() == crate::tools::Tool::Node => {
                     self.node_sel = None;

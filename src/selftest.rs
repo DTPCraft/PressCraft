@@ -53,7 +53,11 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
         // Every tool on the canvas: src/tooltest.rs sends its own events. tool:<name> only picks
         // a tool (app.rs).
         Ok("alltools") => return,
-        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartpart" | "chartexpand" | "graphline" | "graphmove" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "linepatterns" | "fxwarp" | "stylecolor" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "stitchkinds" | "chartframe" | "graphframe") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
+        // export:<extension>: «Exportar» open on that format (app.rs).
+        Ok(t) if t.starts_with("export:") => return,
+        Ok(t) if t.starts_with("tool:") || t.starts_with("palette:") || matches!(t, "guides" | "seltext" | "widths" | "startform" | "docsetup" | "textframe" | "canvassize" | "imagesize" | "pages" | "tracecurves" | "traceresult" | "traceapply" | "traceplace" | "textpath" | "tabruler" | "fillgizmo" | "gradmove" | "arrowedit" | "strokepanel" | "dashes" | "effects" | "repeat" | "repeatgrid" | "scrollstrips" | "graphkinds" | "graphedit" | "graphtype" | "graphexpand" | "chartkinds" | "chartdata" | "chartsel" | "chartpart" | "chartexpand" | "graphline" | "graphmove" | "tablemode" | "tabledialog" | "tablestyles" | "overflow" | "cornerlines" | "linepatterns" | "fxwarp" | "stylecolor" | "threads" | "gradplus" | "stepper" | "packkinds" | "pack3d" | "stitchsample" | "stitchsim" | "stitchdesign" | "stitchkinds" | "chartframe" | "graphframe" | "arrowmade" | "arrowmenu" | "arrowmenupic" | "objmenu" | "objmenupic" | "cornereditor" | "cornercustom" | "outlinefit") || t.starts_with("pack3d:") || t.starts_with("graphshow:") => return,
+        // Math mode reading a picture: app.rs puts the picture and what is read beside it.
+        Ok("mathread" | "mathgraph") => return,
         // The tab ruler (topbar.rs types in the first text frame): =tabdrag takes the first tab
         // and drags it to the right, still held for the picture; =tabhover rests on the left
         // indent's triangle. PRESSCRAFT_DEBUG_CURSOR=1 prints the pointer the ruler asks for.
@@ -100,6 +104,9 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
             }
             return;
         }
+        // Mezclar, the Lienzo's orientation and objects dragged onto another Lienzo send their own
+        // events (src/blends.rs, src/pagemove.rs).
+        Ok(t) if t.starts_with("mezclar") || t.starts_with("orient") || t.starts_with("pagedrag") => return,
         Ok("pixelview") => {
             // The Pixels view button, then the Zoom tool on the badge three times.
             let (view, badge) = (p(1264.0, 16.0), p(840.0, 256.0));
@@ -330,6 +337,8 @@ pub fn scripted_input(frame: u64, ev: &mut Vec<eframe::egui::Event>) {
             }
             return;
         }
+        // Guides: src/guides.rs sends its own events (=guiderot, =guidemenu...).
+        Ok("guiderot" | "guidemenu" | "guideeditor" | "guideline" | "guidefont" | "guideobjmenu" | "guidectx") => return,
         Ok("modes") => {
             let bar = p(396.0, 16.0);
             match frame {
@@ -514,6 +523,68 @@ pub fn run() -> bool {
         let out = dir.join(format!("prueba.{ext}"));
         let ok = crate::fileio::export(&tab, &fonts, &st, &out).is_ok() && std::fs::metadata(&out).map(|m| m.len() > 1000).unwrap_or(false);
         check(&format!("exportar {ext}"), ok, &mut r);
+    }
+    // Every picture format (imgformats.rs), each read back as a picture of the page's size (an
+    // icon, of its biggest size). HEIF only where the system writes it.
+    for kind in crate::menus::ExportKind::all().filter(|k| k.is_raster() && !matches!(k, crate::menus::ExportKind::Png | crate::menus::ExportKind::Jpeg)) {
+        let mut st = crate::dialogs::ExportState::new(&tab);
+        st.kind = kind;
+        st.dpi = 72.0;
+        st.all_pages = false;
+        st.transparent = true;
+        let out = dir.join(format!("prueba-imagen.{}", kind.ext()));
+        if let Some(why) = kind.unavailable() {
+            println!("exportar {}: {why}", kind.ext());
+            continue;
+        }
+        let written = crate::fileio::export(&tab, &fonts, &st, &out);
+        let pg = &tab.doc.pages[st.page.min(tab.doc.pages.len() - 1)];
+        let want = match kind {
+            crate::menus::ExportKind::Ico => (256, 256),
+            crate::menus::ExportKind::Icns => (1024, 1024),
+            _ => (pg.w.round() as u32, pg.h.round() as u32),
+        };
+        // AVIF is read by the system's decoder (macOS, iOS).
+        if kind == crate::menus::ExportKind::Avif && !cfg!(any(target_os = "macos", target_os = "ios")) {
+            check("exportar avif", written.is_ok() && std::fs::metadata(&out).map(|m| m.len() > 100).unwrap_or(false), &mut r);
+            continue;
+        }
+        let back = crate::fileio::load_image(&out).map(|p| (p.width(), p.height()));
+        check(&format!("exportar {} y abrirlo ({})", kind.ext(), back.as_ref().map(|(w, h)| format!("{w} × {h}")).unwrap_or_else(|e| e.clone())), written.is_ok() && back.as_ref().ok() == Some(&want), &mut r);
+    }
+    // Every vector format (vecexport.rs, and AI as a PDF): each written from the page with its
+    // own signature at the start (EPS and PS's header, the RIFF or ZIP of CDR, CMX's RIFF, WMF's
+    // placeable key, EMF's header record, DXF's sections, PLT's initialisation).
+    {
+        use crate::menus::ExportKind as K;
+        let mut wrote = vec![];
+        let mut bad = vec![];
+        for kind in [K::Ai, K::Eps, K::Ps, K::Cdr, K::Cmx, K::Wmf, K::Emf, K::Dxf, K::Plt] {
+            let mut st = crate::dialogs::ExportState::new(&tab);
+            st.kind = kind;
+            st.all_pages = false;
+            let out = dir.join(format!("prueba-vector.{}", kind.ext()));
+            let bytes = crate::fileio::export(&tab, &fonts, &st, &out).ok().and_then(|_| std::fs::read(&out).ok()).unwrap_or_default();
+            let ok = bytes.len() > 200
+                && match kind {
+                    K::Ai => bytes.starts_with(b"%PDF-"),
+                    K::Eps => bytes.starts_with(b"%!PS-Adobe-3.0 EPSF-3.0"),
+                    K::Ps => bytes.starts_with(b"%!PS-Adobe-3.0"),
+                    K::Cdr => bytes.starts_with(b"PK") || (bytes.starts_with(b"RIFF") && &bytes[8..11] == b"CDR"),
+                    K::Cmx => bytes.starts_with(b"RIFF") && &bytes[8..12] == b"CMX1",
+                    K::Wmf => bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]),
+                    K::Emf => bytes.starts_with(&[1, 0, 0, 0]) && &bytes[40..44] == b" EMF",
+                    K::Dxf => String::from_utf8_lossy(&bytes).contains("SECTION") && String::from_utf8_lossy(&bytes).trim_end().ends_with("EOF"),
+                    K::Plt => bytes.starts_with(b"IN"),
+                    _ => false,
+                };
+            if ok {
+                wrote.push(kind.ext());
+            } else {
+                bad.push(kind.ext());
+            }
+        }
+        check(&format!("exportar en formatos vectoriales ({}){}", wrote.join(", "), if bad.is_empty() { String::new() } else { format!("; fallan {}", bad.join(", ")) }), bad.is_empty(), &mut r);
     }
     // A PDF without PressCraft's data (exported, or from another program) opens with its
     // objects editable: here, the exported page's shapes and text come back as objects.
@@ -1799,6 +1870,30 @@ fn table_and_shape_checks(r: &mut Vec<String>) {
         let outline_only = pu.lines.len() == 4 && pu.lines.iter().all(|l| !l.dashes.is_empty());
         check(&format!("tablas: líneas, márgenes, alineación y tipografía propias de cada celda (texto {bottom_right}, dobles {doubles}, solo borde exterior {outline_only})"), bottom_right && doubles && outline_only, r);
     }
+    // Merged cells are one cell (one tint, no line and one text inside them); sorting by a
+    // column carries each row's cells along and its formulas follow; a table's look kept as a
+    // style gives another table the same look.
+    {
+        let fonts = crate::text::FontDb::quick();
+        let (bad_fills, bad_lines, texts) = crate::tables::merged_block_faults(&fonts);
+        let one = bad_fills == 0 && bad_lines == 0 && texts == 1;
+        let mut s = TableData::new(200.0, 88.0, 4, 2);
+        for (row, vals) in [(0, ["Nombre", "Total"]), (1, ["Pera", "3"]), (2, ["Árbol", "=B2*2"]), (3, ["manzana", "10"])] {
+            for (c, v) in vals.iter().enumerate() {
+                s.set_cell(row, c, v);
+            }
+        }
+        let sorted = s.sort_rows(0, true) && s.cell(1, 0) == "Árbol" && s.cell(2, 0) == "manzana" && s.cell(3, 0) == "Pera" && s.display(1, 1) == "6" && s.cell(0, 0) == "Nombre";
+        let down = s.sort_rows(1, false) && s.cell(1, 0) == "manzana" && s.cell(3, 0) == "Pera";
+        let mut a = TableData::new(200.0, 60.0, 3, 2);
+        crate::tablemode::table_style("Pizarra").apply(&mut a);
+        a.size = 13.0;
+        let look = TableLook::of(&a, "Mío");
+        let mut b = TableData::new(200.0, 60.0, 3, 2);
+        look.apply(&mut b);
+        let kept = b.header_fill == a.header_fill && b.stripe == a.stripe && b.fill == a.fill && b.rules == a.rules && (b.size - 13.0).abs() < 1e-9;
+        check(&format!("tablas: celdas combinadas como una sola (rellenos {bad_fills}, líneas {bad_lines}, textos {texts}), ordenar por columna con sus fórmulas ({sorted}, {down}) y estilo propio ({kept})"), one && sorted && down && kept, r);
+    }
     // Indexes and line numbers: an alphabetical index from the marks in the text (sorted, the
     // same entry once with its Lienzos, a letter over each group); numbers beside the lines.
     {
@@ -2157,13 +2252,323 @@ fn pack_stitch_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
     check(&format!("marcos de Graph y Chart ajustados a lo que contienen (diagrama {hug}, gráfico {tight})"), hug && tight, r);
 }
 
+/// Mezclar, the Lienzos' orientation and objects dragged from one Lienzo onto another.
+fn blend_and_page_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    use crate::blends::{self, BlendSpec};
+    use kurbo::{PathEl, Shape as _, Vec2};
+    let new_tab = |kind: DocKind, w: f64, h: f64, pages: usize, facing: bool| {
+        let nd = crate::sample::NewDoc { title: "Prueba".into(), kind, w, h, pages, facing, margins: 0.0, columns: 1, gutter: 0.0, bleed: 0.0, dpi: 300.0, unit: Unit::Mm, color: ColorMode::Rgb, profile: None, transparent: false };
+        let mut tab = DocTab::new(crate::sample::new_document(&nd), None);
+        for p in tab.doc.pages.iter_mut().chain(tab.doc.masters.iter_mut()) {
+            p.bg = Some(Rgba::WHITE);
+        }
+        tab
+    };
+    let shape = |tab: &mut DocTab, page: usize, name: &str, geom: Geom, at: (f64, f64), fill: Rgba, stroke: StrokeStyle| {
+        let id = tab.doc.new_id();
+        tab.insert(page, Node::new(id, name, Kind::Shape(ShapeData { geom, fill: Paint::Solid(fill), stroke, xf: Xf::translate(at.0, at.1), frame: false })))
+    };
+    // A shape's outline on its page, its box, and how many pieces it has.
+    let outline = |n: Option<&Node>| match n.map(|n| &n.kind) {
+        Some(Kind::Shape(s)) => {
+            let mut b = s.geom.to_bez();
+            b.apply_affine(s.xf.a());
+            b
+        }
+        _ => kurbo::BezPath::new(),
+    };
+    let bbox = |n: Option<&Node>| {
+        let b = outline(n);
+        if b.elements().is_empty() { kurbo::Rect::ZERO } else { b.bounding_box() }
+    };
+    let pieces = |n: Option<&Node>| {
+        // The closing side counts when it isn't drawn.
+        let (mut count, mut start, mut last) = (0, Point::ZERO, Point::ZERO);
+        for e in outline(n).elements() {
+            match *e {
+                PathEl::MoveTo(p) => (start, last) = (p, p),
+                PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => (count, last) = (count + 1, p),
+                PathEl::ClosePath => {
+                    count += (last.distance(start) > 1e-9) as usize;
+                    last = start;
+                }
+            }
+        }
+        count
+    };
+    let fill_of = |n: Option<&Node>| match n.map(|n| &n.kind) {
+        Some(Kind::Shape(ShapeData { fill: Paint::Solid(c), .. })) => Some(*c),
+        _ => None,
+    };
+    let near = |c: Option<Rgba>, want: [f32; 3]| c.is_some_and(|c| (c.r - want[0]).abs() < 0.02 && (c.g - want[1]).abs() < 0.02 && (c.b - want[2]).abs() < 0.02);
+    let (red, blue) = (Rgba::rgb(255, 0, 0), Rgba::rgb(0, 0, 255));
+    let rect = |w: f64, h: f64| Geom::Rect { w, h, r: 0.0, rc: None, ck: None };
+
+    // Mezclar: a red square (4 nodes) into a blue star twice its size (10 nodes), three steps
+    // between them: evenly spaced in place, size and shape (every step as many pieces as the
+    // star), colour, outline width and opacity; round the colour wheel either way when asked;
+    // spaced by the acceleration; turning; following an end that moves; its ends picked on their
+    // own and its steps as the whole blend; drawn; saved; undone; inverted, separated, removed.
+    {
+        let mut tab = new_tab(DocKind::Vector, 800.0, 400.0, 1, false);
+        let sq = shape(&mut tab, 0, "Cuadrado", rect(100.0, 100.0), (50.0, 150.0), red, StrokeStyle::solid(Rgba::BLACK, 2.0));
+        let star = shape(&mut tab, 0, "Estrella", Geom::Polygon { w: 200.0, h: 200.0, sides: 5, star: true, inner: 0.5, round: 0.0, twist: 0.0 }, (500.0, 100.0), blue, StrokeStyle::solid(Rgba::BLACK, 10.0));
+        if let Some(n) = tab.doc.get_mut(star) {
+            n.opacity = 0.5;
+        }
+        tab.relayout(fonts);
+        tab.snapshot("Mezclar");
+        let g = blends::make(&mut tab, sq, star, &BlendSpec { steps: 3, ..BlendSpec::default() }).unwrap_or(0);
+        tab.touch();
+        tab.relayout(fonts);
+        let kids = |t: &DocTab| t.doc.get(g).map(|b| b.children.clone()).unwrap_or_default();
+        let k = kids(&tab);
+        let made = tab.doc.get(g).and_then(|b| b.blend_spec.as_deref()).is_some_and(|s| s.made.len() == 3 && s.from == sq && s.to == star) && k.len() == 5 && k[0].id == sq && k[4].id == star;
+        let (b_sq, b_star) = (bbox(k.first()), bbox(k.last()));
+        let mid_x = |t: f64| b_sq.center().x + (b_star.center().x - b_sq.center().x) * t;
+        let step = |i: usize| k.get(i);
+        let placed = (1..=3).all(|i| (bbox(step(i)).center().x - mid_x(i as f64 / 4.0)).abs() < 25.0) && bbox(step(2)).width() > b_sq.width() + 10.0 && bbox(step(2)).width() < b_star.width() - 10.0;
+        let shaped = (1..=3).all(|i| pieces(step(i)) == 10) && pieces(k.first()) == 4 && pieces(k.last()) == 10;
+        let stroke_w = |n: Option<&Node>| match n.map(|n| &n.kind) {
+            Some(Kind::Shape(s)) => s.stroke.width,
+            _ => 0.0,
+        };
+        let painted = near(fill_of(step(2)), [0.5, 0.0, 0.5]) && near(fill_of(step(1)), [0.75, 0.0, 0.25]) && (stroke_w(step(2)) - 6.0).abs() < 1e-6 && step(2).is_some_and(|n| (n.opacity - 0.75).abs() < 1e-4);
+        // Its ends are picked on their own; a step picks the whole blend.
+        let page = &tab.doc.pages[0];
+        let picked = crate::tools::hit_test(page, b_star.center(), 1.0, false) == Some(star) && crate::tools::hit_test(page, b_sq.center(), 1.0, false) == Some(sq) && crate::tools::hit_test(page, bbox(step(2)).center(), 1.0, false) == Some(g);
+        // Drawn: the middle step purple, three quarters opaque, on the white paper.
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
+        let pm = crate::render::render_page_image(&ctx, page, 1.0, false);
+        let c = bbox(step(2)).center();
+        let drawn = pm.as_ref().and_then(|p| p.pixel(c.x as u32, c.y as u32)).is_some_and(|p| p.red() > 120 && p.blue() > 120 && p.green() < 110);
+        let saved = serde_json::to_string(&tab.doc).ok().and_then(|s| serde_json::from_str::<Document>(&s).ok()).is_some_and(|d| d.get(g).is_some_and(|b| b.blend_spec == tab.doc.get(g).and_then(|x| x.blend_spec.clone()) && b.children.len() == 5));
+        // Undone and done again.
+        let undone = tab.undo() && tab.doc.get(g).is_none() && tab.doc.find(sq).is_some_and(|p| p.idx.len() == 2) && tab.doc.find(star).is_some_and(|p| p.idx.len() == 2);
+        let redone = tab.redo() && tab.doc.get(g).is_some_and(|b| b.blend_spec.is_some() && b.children.len() == 5);
+        tab.touch();
+        tab.relayout(fonts);
+        // Live: the star moved 100 pt to the right takes the middle step 50 pt along.
+        let before = bbox(kids(&tab).get(2)).center().x;
+        tab.snapshot("Mover");
+        if let Some(n) = tab.doc.get_mut(star) {
+            n.transform_by(Affine::translate((100.0, 0.0)));
+        }
+        tab.touch();
+        tab.relayout(fonts);
+        let live = (bbox(kids(&tab).get(2)).center().x - before - 50.0).abs() < 0.5 && kids(&tab).len() == 5;
+        // Round the colour wheel: clockwise from red to blue passes green, the other way magenta.
+        let mut wheel = vec![];
+        for (way, want) in [(1u8, [0.0, 1.0, 0.0]), (2, [1.0, 0.0, 1.0])] {
+            if let Some(Some(s)) = tab.doc.get_mut(g).map(|n| n.blend_spec.as_deref_mut()) {
+                s.colors = way;
+            }
+            tab.touch();
+            tab.relayout(fonts);
+            wheel.push(near(fill_of(kids(&tab).get(2)), want));
+        }
+        let wheel = wheel.iter().all(|w| *w);
+        // Acceleration: the steps gather by the start.
+        let even_first = bbox(kids(&tab).get(1)).center().x;
+        if let Some(Some(s)) = tab.doc.get_mut(g).map(|n| n.blend_spec.as_deref_mut()) {
+            s.colors = 0;
+            s.accel = 50.0;
+        }
+        tab.touch();
+        tab.relayout(fonts);
+        let accel = bbox(kids(&tab).get(1)).center().x < even_first - 40.0;
+        // Inverted: the star at the bottom and the first step bluish; separated: a group of its
+        // objects; removed: the two objects alone where the blend was.
+        blends::invert(&mut tab.doc, g, &tab.layouts);
+        let k = kids(&tab);
+        let inverted = k.first().map(|n| n.id) == Some(star) && k.last().map(|n| n.id) == Some(sq) && fill_of(k.get(1)).is_some_and(|c| c.b > c.r);
+        let mut d = tab.doc.clone();
+        blends::separate(&mut d, g);
+        let separated = d.get(g).is_some_and(|b| b.blend_spec.is_none() && b.children.len() == 5);
+        let mut d = tab.doc.clone();
+        let left = blends::unblend(&mut d, g);
+        let removed = d.get(g).is_none() && left.len() == 2 && left.iter().all(|id| d.find(*id).is_some_and(|p| p.idx.len() == 2)) && k.get(2).is_some_and(|s| d.get(s.id).is_none());
+        // Turning: two equal squares blended with a quarter turn; the step between them turned
+        // 45° (its box √2 as wide).
+        let mut tab2 = new_tab(DocKind::Vector, 800.0, 400.0, 1, false);
+        let a = shape(&mut tab2, 0, "A", rect(100.0, 100.0), (50.0, 150.0), red, StrokeStyle::default());
+        let b = shape(&mut tab2, 0, "B", rect(100.0, 100.0), (550.0, 150.0), blue, StrokeStyle::default());
+        let g2 = blends::make(&mut tab2, a, b, &BlendSpec { steps: 1, rotation: 90.0, ..BlendSpec::default() }).unwrap_or(0);
+        let turned = tab2.doc.get(g2).and_then(|n| n.children.get(1)).is_some_and(|s| (bbox(Some(s)).width() - 100.0 * 2f64.sqrt()).abs() < 0.5 && (bbox(Some(s)).center().x - 350.0).abs() < 0.5);
+        check(
+            &format!("mezclar: pasos en sitio, tamaño, forma de 4 a 10 nodos, color, grosor y opacidad; círculo cromático, aceleración y rotación; sigue a un extremo; se dibuja, se guarda, se deshace, se invierte, se separa y se quita (pasos {made}, sitio {placed}, forma {shaped}, color {painted}, elegir {picked}, dibujo {drawn}, guardar {saved}, deshacer {undone}/{redone}, en vivo {live}, círculo {wheel}, aceleración {accel}, invertir {inverted}, separar {separated}, quitar {removed}, giro {turned})"),
+            made && placed && shaped && painted && picked && drawn && saved && undone && redone && live && wheel && accel && inverted && separated && removed && turned,
+            r,
+        );
+        check("mezclar: un contorno de 4 nodos y otro de 10 se funden sin saltos", {
+            let sq = kurbo::Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1);
+            let mut st = Geom::Polygon { w: 100.0, h: 100.0, sides: 5, star: true, inner: 0.5, round: 0.0, twist: 0.0 }.to_bez();
+            st.apply_affine(Affine::translate((300.0, 0.0)));
+            let at = |t: f64| blends::blend_path(&sq, &st, t);
+            let nodes = |b: &kurbo::BezPath| b.elements().iter().filter_map(|e| e.end_point()).collect::<Vec<Point>>();
+            // The ends are the outlines themselves; every step between has the same nodes, each
+            // a little further along than in the step before.
+            let ends = (at(0.0).area().abs() - sq.area().abs()).abs() < 1e-6 && (at(1.0).area().abs() - st.area().abs()).abs() < 1e-3;
+            let ts: Vec<f64> = (0..=10).map(|i| i as f64 / 10.0).collect();
+            let all: Vec<Vec<Point>> = ts.iter().map(|t| nodes(&at(*t))).collect();
+            let same = all.iter().all(|n| n.len() == all[0].len());
+            let even = same && (1..all.len() - 1).all(|i| all[i].iter().zip(&all[i - 1]).zip(&all[i + 1]).all(|((p, a), b)| (*p - a.midpoint(*b)).hypot() < 1e-6));
+            ends && same && even
+        }, r);
+    }
+
+    // Orientation: every Lienzo and master laid on its side and stood up again, the width and the
+    // height changing places and the content staying centred; nothing to turn when it's already
+    // that way; a square Lienzo has none.
+    {
+        let mut tab = new_tab(DocKind::Layout, 595.0, 842.0, 2, false);
+        if tab.doc.masters.is_empty() {
+            let mid = tab.doc.new_id();
+            tab.doc.masters.push(Page::new(mid, "A-Maestro", 595.0, 842.0));
+        }
+        let id = shape(&mut tab, 0, "Centro", rect(100.0, 100.0), (247.5, 371.0), red, StrokeStyle::default());
+        let centre = |d: &Document| d.get(id).and_then(|n| n.page_bounds()).map(|b| b.center()).unwrap_or_default();
+        let sizes = |d: &Document, w: f64, h: f64| d.pages.iter().chain(d.masters.iter()).all(|p| (p.w - w).abs() < 1e-9 && (p.h - h).abs() < 1e-9);
+        let turned = crate::actions::set_orientation(&mut tab.doc, true);
+        let landscape = turned && sizes(&tab.doc, 842.0, 595.0) && (centre(&tab.doc) - Point::new(421.0, 297.5)).hypot() < 1e-6 && tab.doc.pages.iter().all(|p| crate::actions::orientation_of(p) == Some(true));
+        let again = !crate::actions::set_orientation(&mut tab.doc, true) && sizes(&tab.doc, 842.0, 595.0);
+        let back = crate::actions::set_orientation(&mut tab.doc, false) && sizes(&tab.doc, 595.0, 842.0) && (centre(&tab.doc) - Point::new(297.5, 421.0)).hypot() < 1e-6;
+        let mut sqd = tab.doc.clone();
+        for p in &mut sqd.pages {
+            p.w = 400.0;
+            p.h = 400.0;
+        }
+        sqd.masters.clear();
+        let square = crate::actions::orientation_of(&sqd.pages[0]).is_none() && !crate::actions::set_orientation(&mut sqd, true) && sqd.pages[0].w == 400.0;
+        check(&format!("orientación: todos los Lienzos y maestros apaisados y verticales otra vez, el contenido centrado (apaisado {landscape}, sin cambios {again}, vertical {back}, cuadrado {square})"), landscape && again && back && square, r);
+    }
+
+    // An object dragged from one Lienzo and let go over another goes to that Lienzo exactly where
+    // it was let go: drawn and picked there, still there after undo and redo and once saved; a
+    // blend's end takes its blend along. Draw (Lienzos side by side), Form (one under the other)
+    // and Form's facing Lienzos (2 to 3, side by side in a spread).
+    for (kind, facing, pages, from, to) in [(DocKind::Vector, false, 2, 0usize, 1usize), (DocKind::Layout, false, 2, 0, 1), (DocKind::Layout, true, 3, 1, 2)] {
+        let mut tab = new_tab(kind, 300.0, 220.0, pages, facing);
+        let id = shape(&mut tab, from, "Rojo", rect(80.0, 80.0), (40.0, 60.0), red, StrokeStyle::default());
+        let o = tab.origins();
+        let at = |t: &DocTab, page: usize, q: Point| t.doc.find(id).is_some_and(|p| p.page == page && !p.master) && t.doc.get(id).and_then(|n| n.page_bounds()).is_some_and(|b| (b.center() - q).hypot() < 1e-6);
+        // As the selection tool drags it: its middle from (80, 100) on one Lienzo to (200, 120)
+        // on the other.
+        tab.snapshot("Mover");
+        let d = (o[to] + Vec2::new(200.0, 120.0)) - (o[from] + Vec2::new(80.0, 100.0));
+        if let Some(n) = tab.doc.get_mut(id) {
+            n.transform_by(Affine::translate(d));
+        }
+        let moved = crate::pagemove::rehome(&mut tab, &[id]);
+        tab.touch();
+        let q = Point::new(200.0, 120.0);
+        let there = moved && at(&tab, to, q) && tab.page == to && tab.sel.iter().all(|s| tab.doc.get(*s).is_some());
+        let ctx = crate::render::Ctx { doc: &tab.doc, fonts, layouts: &tab.layouts, outline: false, draft: false, page_number: std::cell::Cell::new(Some(1)), grid: None, stitches: false };
+        let drawn = crate::render::render_page_image(&ctx, &tab.doc.pages[to], 1.0, false).and_then(|p| p.pixel(200, 120)).is_some_and(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60);
+        let picked = crate::tools::hit_test(&tab.doc.pages[to], q, 1.0, false) == Some(id);
+        let undone = tab.undo() && at(&tab, from, Point::new(80.0, 100.0));
+        let redone = tab.redo() && at(&tab, to, q);
+        let saved = serde_json::to_string(&tab.doc).ok().and_then(|s| serde_json::from_str::<Document>(&s).ok()).is_some_and(|dd| dd.find(id).is_some_and(|p| p.page == to) && dd.get(id).and_then(|n| n.page_bounds()).is_some_and(|b| (b.center() - q).hypot() < 1e-6));
+        // Let go over the pasteboard, it stays on its own Lienzo.
+        let stays = {
+            let mut t = DocTab::new(tab.doc.clone(), None);
+            let far = Vec2::new(0.0, -1000.0);
+            if let Some(n) = t.doc.get_mut(id) {
+                n.transform_by(Affine::translate(far));
+            }
+            !crate::pagemove::rehome(&mut t, &[id]) && t.doc.find(id).is_some_and(|p| p.page == to)
+        };
+        // A blend's end dragged onto the other Lienzo takes its blend along.
+        let a = shape(&mut tab, to, "A", rect(40.0, 40.0), (20.0, 20.0), red, StrokeStyle::default());
+        let b = shape(&mut tab, to, "B", rect(40.0, 40.0), (120.0, 20.0), blue, StrokeStyle::default());
+        let g = blends::make(&mut tab, a, b, &BlendSpec { steps: 2, ..BlendSpec::default() }).unwrap_or(0);
+        let o = tab.origins();
+        let back = (o[from] + Vec2::new(150.0, 110.0)) - (o[to] + Vec2::new(140.0, 40.0));
+        if let Some(n) = tab.doc.get_mut(b) {
+            n.transform_by(Affine::translate(back));
+        }
+        let blend_went = crate::pagemove::rehome(&mut tab, &[b]) && tab.doc.find(g).is_some_and(|p| p.page == from && p.idx.len() == 2) && tab.doc.find(b).is_some_and(|p| p.page == from && p.idx.len() == 3);
+        check(
+            &format!("arrastrar a otro Lienzo ({}): el objeto pasa a ese Lienzo donde se suelta, se dibuja y se elige allí, sigue tras deshacer, rehacer y guardar (allí {there}, dibujo {drawn}, elegir {picked}, deshacer {undone}, rehacer {redone}, guardar {saved}, fuera {stays}, mezcla {blend_went})", if kind == DocKind::Vector { "Draw" } else if facing { "Form, enfrentados" } else { "Form" }),
+            there && drawn && picked && undone && redone && saved && stays && blend_went,
+            r,
+        );
+    }
+}
+
+/// «Contornear trazado» and «Crear contornos»: outlines of few nodes (far fewer than the short
+/// straight pieces they are worked out with), within a tenth of a point of the exact outline both
+/// ways.
+fn outline_fit_checks(r: &mut Vec<String>) {
+    use crate::curvefit::{node_count, stray};
+    use kurbo::BezPath;
+    let round = |w: f64| {
+        let mut st = StrokeStyle::solid(Rgba::BLACK, w);
+        st.cap = Cap::Round;
+        st.join = Join::Round;
+        st
+    };
+    let polygons = |pp: Vec<Vec<[f64; 2]>>| {
+        let mut b = BezPath::new();
+        for c in pp.iter().filter(|c| c.len() > 2) {
+            b.move_to((c[0][0], c[0][1]));
+            for p in &c[1..] {
+                b.line_to((p[0], p[1]));
+            }
+            b.close_path();
+        }
+        b
+    };
+    let mut report = vec![];
+    let mut ok = true;
+    // A ring, an S curve with round ends and a zigzag with round joins: the exact outline is the
+    // line stroked very finely, its overlaps merged.
+    let circle = kurbo::Shape::to_path(&kurbo::Circle::new((100.0, 100.0), 60.0), 1e-5);
+    let s_curve = BezPath::from_svg("M0 80 C40 -10 120 -10 150 50 S260 120 300 20").unwrap_or_default();
+    let zigzag = BezPath::from_svg("M0 60 L50 0 L100 60 L150 0 L200 60").unwrap_or_default();
+    for (name, path, w, closed) in [("anillo", &circle, 12.0, true), ("curva en S", &s_curve, 14.0, false), ("zigzag", &zigzag, 14.0, false)] {
+        let st = round(w);
+        let stroked = kurbo::stroke(path.elements().iter().copied(), &kurbo::Stroke::new(w).with_caps(kurbo::Cap::Round).with_join(kurbo::Join::Round), &kurbo::StrokeOpts::default(), 1e-3);
+        let exact = polygons(crate::booleans::merge_areas(&[(stroked.clone(), false)], 1e-3));
+        // The short straight pieces it is worked out with.
+        let ft = (w * 0.02).clamp(0.004, 0.04) / 10.0;
+        let pieces: usize = crate::booleans::merge_areas(&[(stroked, false)], ft).iter().map(|c| c.len()).sum();
+        let Some(fit) = crate::ops::line_outline(path, &st, closed) else {
+            ok = false;
+            continue;
+        };
+        let nodes = node_count(&fit);
+        let err = stray(&fit, &exact, 0.005).max(stray(&exact, &fit, 0.005));
+        ok &= err <= 0.1 && nodes * 10 <= pieces;
+        report.push(format!("{name} {nodes} nodos de {pieces} tramos a {err:.3} pt"));
+    }
+    // A rectangle whose arched corners are drawn with many short straight pieces.
+    let g = Geom::Rect { w: 200.0, h: 120.0, r: 30.0, rc: None, ck: Some([CornerKind::Arch(50); 4]) };
+    let drawn = g.to_bez();
+    let fit = crate::ops::shape_outline(&g);
+    let (nodes, before) = (node_count(&fit), node_count(&drawn));
+    let err = stray(&fit, &drawn, 0.005).max(stray(&drawn, &fit, 0.005));
+    ok &= err <= 0.1 && nodes * 3 <= before;
+    report.push(format!("rectángulo con esquinas en arco {nodes} nodos de {before} a {err:.3} pt"));
+    check(&format!("contornear trazado y crear contornos: pocos nodos, a menos de 0,1 pt ({})", report.join("; ")), ok, r);
+}
+
 fn more_checks(fonts: &crate::text::FontDb, r: &mut Vec<String>) {
+    // Guides: inclined ones found and snapped to, older documents', from objects, Font's once.
+    for (name, ok) in crate::guides::self_checks() {
+        check(&name, ok, r);
+    }
     pack_stitch_checks(fonts, r);
     trace_checks(r);
     trace_subpixel_check(r);
     graph_checks(fonts, r);
     chart_checks(fonts, r);
+    for (name, ok) in crate::mathocr::samples::checks() {
+        check(&name, ok, r);
+    }
     table_and_shape_checks(r);
+    blend_and_page_checks(fonts, r);
+    outline_fit_checks(r);
     // A rectangle turned 30°: its box turns with it, and scaling along its own sides changes its
     // size (not its turn or its outline).
     {

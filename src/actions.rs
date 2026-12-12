@@ -43,7 +43,7 @@ pub fn resize_page_content(p: &mut Page, w: f64, h: f64, scale: bool, anchor: (u
             scale_all(l, m);
         }
         for g in &mut p.guides {
-            g.pos *= if g.vertical { sx } else { sy };
+            *g = g.transformed(m);
         }
         if let Some(o) = &mut p.origin {
             *o = (o.0 * sx, o.1 * sy);
@@ -54,12 +54,34 @@ pub fn resize_page_content(p: &mut Page, w: f64, h: f64, scale: bool, anchor: (u
             l.transform_by(Affine::translate(d));
         }
         for g in &mut p.guides {
-            g.pos += if g.vertical { d.x } else { d.y };
+            *g = g.transformed(Affine::translate(d));
         }
         if let Some(o) = &mut p.origin {
             *o = (o.0 + d.x, o.1 + d.y);
         }
     }
+}
+
+/// Every Lienzo (and master) stood upright (`landscape` false) or laid on its side: its width and
+/// height swapped where they don't match it, its content staying centred on it. True when one
+/// changed (a square one has no orientation).
+pub fn set_orientation(doc: &mut Document, landscape: bool) -> bool {
+    let mut changed = false;
+    for p in doc.pages.iter_mut().chain(doc.masters.iter_mut()) {
+        if (p.w > p.h) != landscape && (p.w - p.h).abs() > 1e-9 {
+            let (w, h) = (p.h, p.w);
+            resize_page_content(p, w, h, false, (1, 1));
+            p.w = w;
+            p.h = h;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The orientation of a Lienzo: apaisado (true), vertical (false), none when it's square.
+pub fn orientation_of(p: &Page) -> Option<bool> {
+    ((p.w - p.h).abs() > 1e-9).then_some(p.w > p.h)
 }
 
 /// Scales a layer's objects and everything in them, pictures in their frames included.
@@ -489,6 +511,9 @@ impl App {
             A::ColorHarmony => self.open_harmony(ctx),
             A::DataMerge => self.merge.open = true,
             A::TableInText => self.dialog = Some(crate::dialogs::Dialog::CreateTable(crate::tablemode::TableDraft { in_text: true, ..Default::default() })),
+            A::EditGuides => self.open_guide_editor(None),
+            A::GuidesFromObjects => self.guides_from_objects(now),
+            A::GuideCmd(page, index, cmd) => self.guide_cmd(page, index, cmd),
             A::UnlockNode(id) => {
                 self.edit("Desbloquear objeto", |t| {
                     if let Some(n) = t.doc.get_mut(id) {
@@ -558,6 +583,7 @@ impl App {
             A::MakeSymbol => self.symbol_from_selection(now),
             A::MakePattern => self.pattern_from_selection(now),
             A::MakeMotif => self.motif_from_selection(now),
+            A::MakeArrow => self.arrow_from_selection(now),
             A::TextOnPath => self.text_on_path(now),
             A::TextOffPath => self.text_off_path(now),
             A::ReleaseCompound => self.release_compound(),

@@ -126,6 +126,54 @@ pub fn shift_refs(f: &str, rows: bool, at: usize, delta: i32) -> String {
     out
 }
 
+/// A formula's references to single cells after the table's rows were reordered (sorted):
+/// `map` gives each old row its new one. Ranges (A1:B3) are kept as they are, as spreadsheets
+/// keep them when sorting.
+pub fn remap_rows(f: &str, map: &dyn Fn(usize) -> Option<usize>) -> String {
+    if !f.starts_with('=') {
+        return f.to_string();
+    }
+    let s: Vec<char> = f.chars().collect();
+    let mut out = String::with_capacity(f.len() + 4);
+    let mut i = 0;
+    let mut in_str = false;
+    while i < s.len() {
+        let ch = s[i];
+        if in_str {
+            out.push(ch);
+            in_str = ch != '"';
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        let boundary = i == 0 || !(s[i - 1].is_alphanumeric() || s[i - 1] == '$' || s[i - 1] == '_');
+        if boundary && (ch == '$' || ch.is_ascii_alphabetic()) {
+            if let Some((end, cabs, col, rabs, row)) = parse_ref(&s, i) {
+                let in_range = (i > 0 && s[i - 1] == ':') || s.get(end) == Some(&':');
+                let row = if in_range { row } else { map(row).unwrap_or(row) };
+                if cabs {
+                    out.push('$');
+                }
+                out.push_str(&col_name(col));
+                if rabs {
+                    out.push('$');
+                }
+                out.push_str(&(row + 1).to_string());
+                i = end;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
 /// A cell reference starting at `i` (A1, $B$12): where it ends, and whether its column is
 /// fixed, the column, whether its row is fixed, the row.
 fn parse_ref(s: &[char], i: usize) -> Option<(usize, bool, usize, bool, usize)> {

@@ -78,10 +78,7 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
     ui.horizontal(|ui| {
         crate::icons::paint(ui, "magnet", Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(15.0)), pal.accent);
         ui.add_space(20.0);
-        ui.label(egui::RichText::new("Ajuste").font(crate::theme::semibold(13.0)).color(pal.ink)).tip(crate::keys::os("Mantén ⌘ mientras arrastras para no ajustar en ese momento."));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            crate::theme::toggle(ui, pal, &mut st.snap);
-        });
+        crate::theme::checkbox(ui, &mut st.snap, egui::RichText::new("Ajuste").font(crate::theme::semibold(13.0)).color(pal.ink)).tip(crate::keys::os("Mantén ⌘ mientras arrastras para no ajustar en ese momento."));
     });
     ui.add_enabled_ui(st.snap, |ui| {
         // Sencillo: four groups, each on or off at once; Avanzado: every kind, by group.
@@ -90,15 +87,7 @@ fn snap_popover(ui: &mut egui::Ui, pal: &Pal, st: &mut crate::app::Settings) {
         ui.add_space(2.0);
         let switch_row = |ui: &mut egui::Ui, name: &str, help: &str, on: bool| -> bool {
             let mut v = on;
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                let r = ui.label(egui::RichText::new(name).size(12.0));
-                r.tip(help);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    changed = crate::theme::toggle(ui, pal, &mut v).tip(help).clicked();
-                });
-            });
-            changed
+            crate::theme::checkbox(ui, &mut v, egui::RichText::new(name).size(12.0)).tip(help).clicked()
         };
         if st.snap_to.advanced {
             let items = &crate::tools::SnapOpts::ITEMS;
@@ -465,6 +454,40 @@ impl App {
             (Some("arrowedit"), 60) => self.test_arrow_line(true),
             (Some("strokepanel"), 60) => self.test_arrow_line(false),
             (Some("dashes"), 60) => self.test_dash_lines(),
+            // Arrowheads made from objects: =arrowmade (one made from a leaf and a ring, on a
+            // line's ends, Estilo open); the command in the Lienzo's menu (=arrowmenu with vector
+            // objects chosen, =arrowmenupic with a picture) and in Objeto (=objmenu, =objmenupic:
+            // the window's own menu bar).
+            (Some(v @ ("arrowmade" | "arrowmenu" | "arrowmenupic" | "objmenu" | "objmenupic")), 60) => self.test_arrow_objects(v),
+            (Some(v @ ("arrowmenu" | "arrowmenupic" | "objmenu" | "objmenupic")), f @ (120 | 122 | 123)) => {
+                // A right click on what is chosen, or a click on «Objeto» in the menu bar.
+                let menu = v.starts_with("obj");
+                let at = if menu {
+                    Some(egui::pos2(crate::arrowedit::OBJECT_MENU_X, 13.0))
+                } else {
+                    self.tab().and_then(|t| {
+                        let page = t.sel_page()?;
+                        let b = t.selected().iter().filter_map(|n| n.page_bounds()).reduce(|a, b| a.union(b))?;
+                        Some(crate::canvas::page_to_screen(t, self.canvas_rect, page, b.center()))
+                    })
+                };
+                if let Some(at) = at {
+                    let button = if menu { egui::PointerButton::Primary } else { egui::PointerButton::Secondary };
+                    let press = |pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+                    self.pending_events.push(match f {
+                        120 => egui::Event::PointerMoved(at),
+                        122 => press(true),
+                        _ => press(false),
+                    });
+                }
+            }
+            // The corner editor on a rectangle's own corner (=cornereditor); rectangles with the
+            // document's own corners, one chosen with its options (=cornercustom).
+            (Some(v @ ("cornereditor" | "cornercustom")), 60) => self.test_custom_corners(v == "cornereditor"),
+            // «Contornear trazado» and «Crear contornos» on circles, ellipses, a rounded
+            // rectangle, S curves, dashes and a text: few nodes, shown with the node tool.
+            (Some("outlinefit"), 60) => self.test_outline_fit(false),
+            (Some("outlinefit"), 75) => self.test_outline_fit(true),
             (Some("effects" | "scrollstrips"), 60) => self.test_new_effects(ctx.input(|i| i.time)),
             // Graph: an example of every kind of diagram.
             (Some("graphkinds"), 60) => self.test_graph_kinds(),

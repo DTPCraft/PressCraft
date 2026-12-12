@@ -12,6 +12,8 @@ use crate::theme::Tip;
 pub enum StrokeAsk {
     EditArrow(u8),
     MotifFromSelection,
+    /// An arrowhead (and node marker) made from the objects chosen.
+    ArrowFromSelection,
 }
 
 /// The built-in motifs and the document's.
@@ -86,18 +88,20 @@ impl App {
                 }
             });
         }
+        // The objects chosen as a new arrowhead or marker (vector objects only).
+        let can = self.arrow_source_ok();
+        if ui.add_enabled(can, egui::Button::new("Crear punta con la selección")).tip("El contorno de los objetos elegidos se guarda en el documento como punta, para el inicio, el final o los nodos").on_disabled_hover_text("Elige formas, trazados o textos (no imágenes)").clicked() {
+            ask = Some(StrokeAsk::ArrowFromSelection);
+        }
         // The rough edge is in «Dibujo», after «Línea».
         // Motifs along the line.
         ui.add_space(2.0);
         if crate::theme::fold_header(ui, &pal, "stroke-motif", "Motivo a lo largo del trazado", st.motif.is_some()) {
             let motifs = motif_choices(lib);
             let mut on = st.motif.is_some();
-            ui.horizontal(|ui| {
-                if crate::theme::toggle(ui, &pal, &mut on).changed() {
-                    st.motif = if on { motifs.first().cloned() } else { None };
-                }
-                ui.add(egui::Label::new(RichText::new("Motivos en vez de la línea").size(12.0)).wrap());
-            });
+            if crate::theme::checkbox(ui, &mut on, RichText::new("Motivos en vez de la línea").size(12.0)).changed() {
+                st.motif = if on { motifs.first().cloned() } else { None };
+            }
             if let Some(m) = &mut st.motif {
                 let name = if m.name.is_empty() { "Motivo".to_string() } else { m.name.clone() };
                 crate::theme::combo("stroke-motif-pick").width(200.0).selected_text(name).show_ui(ui, |ui| {
@@ -127,14 +131,11 @@ impl App {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
-                    crate::theme::toggle(ui, &pal, &mut m.rotate);
-                    ui.label(RichText::new("Gira con la línea").size(12.0));
+                    crate::theme::checkbox(ui, &mut m.rotate, RichText::new("Gira con la línea").size(12.0));
                     ui.add_space(8.0);
-                    crate::theme::toggle(ui, &pal, &mut m.keep_line);
-                    ui.label(RichText::new("Línea debajo").size(12.0));
+                    crate::theme::checkbox(ui, &mut m.keep_line, RichText::new("Línea debajo").size(12.0));
                     ui.add_space(8.0);
-                    crate::theme::toggle(ui, &pal, &mut m.tint);
-                    ui.label(RichText::new("Color del trazado").size(12.0));
+                    crate::theme::checkbox(ui, &mut m.tint, RichText::new("Color del trazado").size(12.0));
                 });
                 // Its own colours, each one editable (they change everywhere it's used in the motif).
                 if !m.tint && m.image.is_none() {

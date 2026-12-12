@@ -485,12 +485,7 @@ impl App {
                     ("Rayas en lugar de guiones (-- y « - »)", &mut ac.dashes),
                     ("Puntos suspensivos (...)", &mut ac.ellipsis),
                 ] {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            crate::theme::toggle(ui, &pal, v);
-                        });
-                    });
+                    crate::theme::checkbox(ui, v, label);
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new("Reemplazar").size(11.0).color(pal.muted));

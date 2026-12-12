@@ -278,11 +278,13 @@ impl App {
         } else if !self.port_click(&resp) && !self.trace_divider(ui, &resp) {
             self.canvas_input(ui, &resp);
         }
-        // Where the menu was asked for (a locked object there can be unlocked).
+        // Where the menu was asked for (a locked object there can be unlocked; a guide there has
+        // its own menu).
         if resp.secondary_clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let at = self.docs.get(self.active).map(|tab| self.page_point(tab, p));
                 self.menu_at = at;
+                self.guide_ui.menu = self.guide_at(p);
             }
         }
         resp.context_menu(|ui| self.canvas_menu(ui));
@@ -366,6 +368,8 @@ impl App {
             // will print, an HDR one with the view's exposure).
             let cview = crate::colormgmt::view_for(&tab.doc, tab.exposure);
             let exposure = (cview.hdr && !outline).then_some(tab.exposure);
+            // Objects being dragged over another Lienzo, drawn over it (they go to it when let go).
+            let over = crate::pagemove::dragged_over(tab, &self.drag);
             // Draws the part of the view at device pixel (ox, oy) the size of `pm`.
             let draw_part = |pm: &mut tiny_skia::Pixmap, ox: i64, oy: i64| {
                 let (pw, ph) = (pm.width(), pm.height());
@@ -398,6 +402,9 @@ impl App {
                     } else {
                         crate::render::render_page(&ctx, page, pm, page_xf, clip);
                     }
+                }
+                for (pi, n) in &over {
+                    crate::render::render_node(&ctx, n, pm, base * Affine::translate(origins[*pi].to_vec2()), None);
                 }
                 crate::colormgmt::swap_exposure(was_exposure);
                 if !outline {
@@ -513,6 +520,7 @@ impl App {
             self.paint_cut_trails(&painter);
             self.paint_dim_draft(&painter);
             self.paint_measure(&painter);
+            self.paint_blend_drag(&painter);
             self.paint_move_distances(&painter);
             // A gradient colour chosen on the Lienzo: its colour card beside it.
             self.grad_stop_popover(ui.ctx());
@@ -730,13 +738,6 @@ impl App {
                         }
                     }
                 }
-                // Guides in dashes (TraceDraw's way), as thin as before; the master's guides show
-                // on its pages too.
-                let master_guides = if tab.masters_view { None } else { p.master.and_then(|m| tab.doc.masters.get(m)).map(|m| &m.guides) };
-                for g in p.guides.iter().chain(master_guides.into_iter().flatten()) {
-                    let (s, e) = if g.vertical { (Point::new(g.pos, -2000.0), Point::new(g.pos, p.h + 2000.0)) } else { (Point::new(-2000.0, g.pos), Point::new(p.w + 2000.0, g.pos)) };
-                    painter.extend(Shape::dashed_line(&[pt(a * s), pt(a * e)], Stroke::new(1.0, guide_c), 6.0, 4.0));
-                }
             }
             // Frame edges: text frames and empty picture frames.
             if self.settings.frame_edges && tab.doc.kind != DocKind::Pixel {
@@ -768,6 +769,14 @@ impl App {
                 }
             }
         }
+        // Guides in dashes (TraceDraw's way), as thin as before, across the part of the board
+        // nearest their Lienzo; the master's guides show on its pages too (src/guides.rs).
+        if self.settings.guides {
+            self.paint_guides(painter, view, guide_c);
+        }
+        // Tabla: the chosen table's tabs and handles, over the margins and guides (under the
+        // selection's handles).
+        self.paint_table_tabs(painter, view);
         // The object under the pointer: its handles, faint (no halo round its outline).
         if let Some(h) = self.hover_id {
             if !tab.sel.contains(&h) {
@@ -829,7 +838,7 @@ impl App {
                     let zone = match &self.drag {
                         Drag::Rotate { .. } => hover.map(|p| crate::tools::HandleZone::Rotate(nearest_corner(&hs, p))),
                         Drag::Skew { handle, .. } => Some(crate::tools::HandleZone::Skew(*handle)),
-                        Drag::None => hover.and_then(|p| crate::tools::handle_zone(&corners, p)),
+                        Drag::None => hover.filter(|p| self.table_chrome_at(*p).is_none()).and_then(|p| crate::tools::handle_zone(&corners, p)),
                         _ => None,
                     };
                     if let (Some(z), Some(p)) = (zone, hover) {
@@ -1258,6 +1267,8 @@ impl App {
         if self.guide_drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
+        // A guide in rotation mode: its centre point and rotation handles (src/guides.rs).
+        self.paint_guide_turn(painter);
         let _ = Persona::Layout;
     }
 
@@ -1424,13 +1435,20 @@ impl App {
                 if let Some((v, pos)) = self.guide_drag.take() {
                     let inside = resp.interact_pointer_pos().map(|p| view.contains(p)).unwrap_or(false);
                     if inside {
-                        // On every page with ⌥, or when the page options say so.
+                        // On every page with ⌥, or when the page options say so; its centre point
+                        // where it was let go.
                         let all = ui.input(|i| i.modifiers.alt) || self.docs[self.active].doc.look.guides_all;
+                        let at = resp.interact_pointer_pos().map(|hp| {
+                            let tab = &self.docs[self.active];
+                            let b = screen_to_board(tab, view, hp);
+                            let o = tab.origins()[page];
+                            if v { b.y - o.y } else { b.x - o.x }
+                        });
                         self.edit(if all { "Nueva guía en todos los Lienzos" } else { "Nueva guía" }, |tab| {
                             let cur = tab.page;
                             for (i, p) in tab.pages_mut().iter_mut().enumerate() {
                                 if all || i == cur {
-                                    p.guides.push(Guide { vertical: v, pos });
+                                    p.guides.push(Guide { at: at.unwrap_or(0.0), ..Guide::new(v, pos) });
                                 }
                             }
                         });

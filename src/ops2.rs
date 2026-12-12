@@ -372,16 +372,30 @@ impl App {
 
     pub fn run_export(&mut self, st: crate::dialogs::ExportState, now: f64) {
         let Some(tab) = self.tab() else { return };
-        let ext = match st.kind {
-            crate::menus::ExportKind::Png => "png",
-            crate::menus::ExportKind::Jpeg => "jpg",
-            crate::menus::ExportKind::Pdf => "pdf",
-            crate::menus::ExportKind::Svg => "svg",
-        };
-        let Some(path) = crate::fileio::pick_save(&tab.title(), ext) else { return };
-        match crate::fileio::export(tab, &self.fonts, &st, &path) {
-            Ok(n) => self.notify(format!("Exportado: {} ({} archivo{})", path.display(), n, if n == 1 { "" } else { "s" }), now),
+        let Some(path) = crate::fileio::pick_export(&tab.title(), st.kind) else { return };
+        // Pictures are encoded away from the window: the message comes when they're written.
+        match crate::export::export_soon(tab, &self.fonts, &st, &path) {
+            Ok(Some(n)) => self.notify(crate::export::exported_message(&path, n), now),
+            Ok(None) => self.notice = Some((format!("Exportando {}…", path.display()), f64::MAX)),
             Err(e) => self.notify(format!("No se pudo exportar: {e}"), now),
+        }
+    }
+
+    /// Exports being written away from the window: their message once each is done; closing
+    /// PressCraft waits until they are.
+    pub fn export_poll(&mut self, ctx: &egui::Context, now: f64) {
+        for msg in crate::export::finished() {
+            self.notify(msg, now);
+        }
+        if crate::export::writing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.quit_requested = true;
+            }
+            if self.quit_requested && self.notice.is_none() {
+                self.notice = Some(("Terminando de exportar…".into(), f64::MAX));
+            }
         }
     }
 
@@ -446,6 +460,10 @@ impl App {
     }
 
     pub fn canvas_menu(&mut self, ui: &mut egui::Ui) {
+        // A guide right-clicked: its own menu (src/guides.rs).
+        if self.guide_menu(ui) {
+            return;
+        }
         use Action as A;
         let a = |l: &str, act: A| MItem::Act { label: l.into(), act, key: None, checked: None, enabled: true };
         let sub = |l: &str, items: Vec<MItem>| MItem::Sub { label: l.into(), items };
@@ -485,6 +503,8 @@ impl App {
             items.push(a("Crear contornos", A::CreateOutlines));
             // The line of a shape as a filled outline (its fill kept apart).
             items.push(a("Contornear trazado", A::ExpandStroke));
+            // The objects' outline as an arrowhead for lines (dimmed unless they are vector).
+            items.push(a("Crear punta de flecha con la selección", A::MakeArrow));
             // The colours the object wears, kept as swatches.
             let (fill, stroke) = self.selection_colors();
             if fill.is_some() || stroke.is_some() {
@@ -546,6 +566,8 @@ impl App {
         } else {
             items.extend([a("Pegar", A::Paste), a("Colocar…", A::Place), a("Seleccionar todo", A::SelectAll), MItem::Sep, a("Encajar Lienzo en la ventana", A::FitPage), a("Añadir Lienzo", A::AddPage)]);
         }
+        // Guides along what's chosen (dimmed with nothing chosen).
+        items.extend([MItem::Sep, MItem::Act { label: "Crear guías a partir de objetos".into(), act: A::GuidesFromObjects, key: None, checked: None, enabled: has_sel }]);
         // What was right-clicked: a locked object can be unlocked; hidden objects shown again.
         if let Some((page, pt)) = self.menu_at {
             let (locked, any_hidden, any_locked) = match self.tab() {

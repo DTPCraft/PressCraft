@@ -440,7 +440,7 @@ impl App {
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut p.show_bleed, "Sangrado");
+                crate::theme::checkbox(ui, &mut p.show_bleed, "Sangrado");
                 ui.add_enabled_ui(p.show_bleed, |ui| {
                     let mut mm = p.bleed / MM;
                     if crate::theme::num_field!(ui, &mut mm, 0.0..=20.0, ui.add(crate::units::Num::new(&mut mm).range(0.0..=20.0).speed(0.1).max_decimals(1).suffix(" mm"))).changed() {
@@ -448,9 +448,9 @@ impl App {
                     }
                 });
             });
-            ui.checkbox(&mut p.show_glue, "Zonas de pegado");
-            ui.checkbox(&mut p.labels, "Nombres de las caras");
-            ui.checkbox(&mut p.dims_text, "Medidas y material");
+            crate::theme::checkbox(ui, &mut p.show_glue, "Zonas de pegado");
+            crate::theme::checkbox(ui, &mut p.labels, "Nombres de las caras");
+            crate::theme::checkbox(ui, &mut p.dims_text, "Medidas y material");
             if p != p0 {
                 self.pack_live(id, "Troquel", |q| *q = p);
             }

@@ -483,7 +483,7 @@ impl App {
                 }
                 changed |= row(ui, "Ángulo", &mut |ui| crate::theme::num_field!(ui, &mut r.sweep, 5.0..=360.0, ui.add(crate::units::Num::new(&mut r.sweep).range(5.0..=360.0).speed(0.5).max_decimals(1).suffix("°"))).changed());
                 changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(crate::units::Num::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
-                changed |= ui.checkbox(&mut r.rotate, "Girar las copias con el círculo").changed();
+                changed |= crate::theme::checkbox(ui, &mut r.rotate, "Girar las copias con el círculo").changed();
             }
             RepeatKind::Grid => {
                 changed |= row(ui, "Columnas", &mut |ui| crate::theme::num_field!(ui, &mut r.cols, 1..=50, ui.add(crate::units::Num::new(&mut r.cols).range(1..=50).speed(0.1))).changed());
@@ -499,8 +499,8 @@ impl App {
                     changed = true;
                 }
                 changed |= row(ui, "Escala por copia", &mut |ui| crate::theme::num_field!(ui, &mut r.scale, 5.0..=400.0, ui.add(crate::units::Num::new(&mut r.scale).range(5.0..=400.0).speed(0.5).max_decimals(1).suffix(" %"))).changed());
-                changed |= ui.checkbox(&mut r.flip_cols, "Reflejar las columnas alternas").changed();
-                changed |= ui.checkbox(&mut r.flip_rows, "Reflejar las filas alternas").changed();
+                changed |= crate::theme::checkbox(ui, &mut r.flip_cols, "Reflejar las columnas alternas").changed();
+                changed |= crate::theme::checkbox(ui, &mut r.flip_rows, "Reflejar las filas alternas").changed();
             }
             RepeatKind::Mirror => {
                 // Upright axis, level axis, both (four copies) or any angle.

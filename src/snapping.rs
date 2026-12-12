@@ -318,6 +318,8 @@ pub struct SnapTargets {
     /// What positions are rounded to (whole points or pixels), when asked.
     pub unit: Option<f64>,
     on: SnapOpts,
+    /// Inclined guides: a point each passes through and its direction.
+    slants: Vec<(Point, Vec2)>,
 }
 
 /// The nodes of an outline with whether each is smooth (its two tangents in line), and the
@@ -425,7 +427,7 @@ fn outline_of(n: &Node) -> Option<kurbo::BezPath> {
 /// What snaps on page `page` with the options `o` (the objects in `skip` left out); the grid
 /// only while it shows.
 pub fn snap_targets(tab: &DocTab, page: usize, skip: &[u64], o: &SnapOpts, grid_shown: bool) -> SnapTargets {
-    let mut t = SnapTargets { xs: vec![], ys: vec![], xk: vec![], yk: vec![], pts: vec![], pk: vec![], segs: vec![], boxes: vec![], grid: None, grid_pts: false, grid_lines: false, unit: None, on: *o };
+    let mut t = SnapTargets { xs: vec![], ys: vec![], xk: vec![], yk: vec![], pts: vec![], pk: vec![], segs: vec![], boxes: vec![], grid: None, grid_pts: false, grid_lines: false, unit: None, on: *o, slants: vec![] };
     let Some(p) = tab.pages().get(page) else { return t };
     let lx = |t: &mut SnapTargets, v: f64, k: SnapKind| {
         t.xs.push(v);
@@ -470,7 +472,9 @@ pub fn snap_targets(tab: &DocTab, page: usize, skip: &[u64], o: &SnapOpts, grid_
     if o.guides {
         let master = if tab.masters_view { None } else { p.master.and_then(|m| tab.doc.masters.get(m)) };
         for g in p.guides.iter().chain(master.map(|m| m.guides.iter()).into_iter().flatten()) {
-            if g.vertical {
+            if g.inclined() {
+                t.slants.push((g.center(), g.dir()));
+            } else if g.vertical {
                 lx(&mut t, g.pos, SnapKind::Guide);
             } else {
                 ly(&mut t, g.pos, SnapKind::Guide);
@@ -796,6 +800,11 @@ impl SnapTargets {
                 return SnapHit { at: q, lines: vec![], node: Some(q), kind: Some(k) };
             }
         }
+        // An inclined guide: its point nearest (where a line across or down meets it, when one
+        // is near too).
+        if let Some(h) = self.slant(p, tol) {
+            return h;
+        }
         let mut out = p;
         let mut lines = vec![];
         let mut kind = None;
@@ -817,6 +826,23 @@ impl SnapTargets {
         }
         SnapHit { at: out, lines, node: None, kind }
     }
+    /// `p` onto the nearest inclined guide within `tol`: where a line across or down near it meets
+    /// the guide, else the guide's point nearest to `p`.
+    fn slant(&self, p: Point, tol: f64) -> Option<SnapHit> {
+        let near = |c: Point, d: Vec2| c + d * (p - c).dot(d);
+        let (c, d) = self.slants.iter().copied().filter(|(c, d)| near(*c, *d).distance(p) <= tol).min_by(|a, b| near(a.0, a.1).distance(p).total_cmp(&near(b.0, b.1).distance(p)))?;
+        let q = near(c, d);
+        for across in [true, false] {
+            let dv = if across { d.x } else { d.y };
+            if let (Some((v, _)), true) = (self.axis(across, if across { q.x } else { q.y }, tol), dv.abs() > 1e-9) {
+                let r = c + d * ((v - if across { c.x } else { c.y }) / dv);
+                if r.distance(p) <= tol * 1.5 {
+                    return Some(SnapHit { at: r, lines: vec![(across, v)], node: Some(r), kind: Some(SnapKind::Guide) });
+                }
+            }
+        }
+        Some(SnapHit { at: q, lines: vec![], node: Some(q), kind: Some(SnapKind::Guide) })
+    }
     /// A point snapped (see `snap`): the point, the lines it landed on and the point target.
     pub fn point(&self, p: Point, tol: f64) -> (Point, Vec<(bool, f64)>, Option<Point>) {
         let h = self.snap(p, tol, None);
@@ -837,7 +863,7 @@ impl SnapTargets {
             refs.extend([Point::new(m.center().x, m.y0), Point::new(m.x1, m.center().y), Point::new(m.center().x, m.y1), Point::new(m.x0, m.center().y)]);
         }
         let mut near: Option<(f64, Vec2, Point, SnapKind)> = None;
-        for r in refs {
+        for &r in &refs {
             if let Some((q, k, d)) = self.near_point(r, tol) {
                 if near.map(|b| d < b.0).unwrap_or(true) {
                     near = Some((d, q - r, q, k));
@@ -846,6 +872,20 @@ impl SnapTargets {
         }
         if let Some((_, d, q, k)) = near {
             return (delta + d, vec![], Some(q), Some(k));
+        }
+        // A corner, an edge's middle or the centre onto an inclined guide.
+        let mut slant: Option<(f64, Vec2)> = None;
+        for &r in &refs {
+            for (c, d) in &self.slants {
+                let q = *c + *d * (r - *c).dot(*d);
+                let dist = q.distance(r);
+                if dist <= tol && slant.is_none_or(|b| dist < b.0) {
+                    slant = Some((dist, q - r));
+                }
+            }
+        }
+        if let Some((_, d)) = slant {
+            return (delta + d, vec![], None, Some(SnapKind::Guide));
         }
         let best = |across: bool, edges: [f64; 3]| -> Option<(f64, f64, SnapKind)> {
             let mut b: Option<(f64, f64, SnapKind)> = None;

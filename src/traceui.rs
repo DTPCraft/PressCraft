@@ -681,7 +681,7 @@ impl App {
                 let work = self.trace.result.as_ref().filter(|r| r.w != *pw).map(|r| format!(" · se traza a {} × {} px", r.w, r.h)).unwrap_or_default();
                 ui.label(RichText::new(format!("{pw} × {ph} px{work}")).size(11.0).color(pal.muted));
                 if (*pw).max(*ph) < 1000 {
-                    ui.checkbox(&mut o.enlarge, "Ampliar antes de trazar (bordes más limpios)");
+                    crate::theme::checkbox(ui, &mut o.enlarge, "Ampliar antes de trazar (bordes más limpios)");
                 }
             }
         });
@@ -705,7 +705,7 @@ impl App {
                 segmented(ui, &pal, &mut o.mode, &[(TraceColors::Color, "Color"), (TraceColors::Gray, "Grises"), (TraceColors::Mono, "Blanco y negro")], w);
             }
             if o.kind == TraceKind::Centerline || o.mode == TraceColors::Mono {
-                ui.checkbox(&mut o.auto_threshold, "Umbral automático");
+                crate::theme::checkbox(ui, &mut o.auto_threshold, "Umbral automático");
                 if !o.auto_threshold {
                     let mut t = o.threshold as f32;
                     if pslider(ui, "Umbral", &mut t, 1.0..=254.0, "", 0, false).changed() {
@@ -722,7 +722,7 @@ impl App {
                 }
                 if o.mode == TraceColors::Color {
                     let n = self.tab().map(|t| t.doc.swatches.len()).unwrap_or(0);
-                    ui.add_enabled_ui(n > 0, |ui| ui.checkbox(&mut o.swatches, format!("Usar las muestras del documento ({n})")));
+                    ui.add_enabled_ui(n > 0, |ui| crate::theme::checkbox(ui, &mut o.swatches, format!("Usar las muestras del documento ({n})")));
                 }
             }
         });
@@ -760,13 +760,13 @@ impl App {
                         }
                     });
                 }
-                ui.checkbox(&mut o.stacked, "Superponer trazados").tip("Cada zona tapa los huecos que cubren las de encima: no quedan rendijas entre colores. Sin esto, cada zona es exacta, con sus huecos.");
+                crate::theme::checkbox(ui, &mut o.stacked, "Superponer trazados").tip("Cada zona tapa los huecos que cubren las de encima: no quedan rendijas entre colores. Sin esto, cada zona es exacta, con sus huecos.");
                 if o.mode != TraceColors::Mono {
-                    ui.checkbox(&mut o.subpixel, "Bordes a la décima de píxel").tip("Lee los píxeles suaves de cada borde de la imagen para colocar la curva donde de verdad pasa el borde: una copia más fiel, sin escalones.");
+                    crate::theme::checkbox(ui, &mut o.subpixel, "Bordes a la décima de píxel").tip("Lee los píxeles suaves de cada borde de la imagen para colocar la curva donde de verdad pasa el borde: una copia más fiel, sin escalones.");
                 }
-                ui.checkbox(&mut o.merge, "Fusionar zonas del mismo color").tip("Todas las zonas de un color forman un solo trazado.");
-                ui.checkbox(&mut o.by_color, "Agrupar por color").tip("Un grupo por color en Capas.");
-                ui.checkbox(&mut o.contours, "Contornos de cómic").tip("Cada trazado con un borde oscuro, como un dibujo entintado.");
+                crate::theme::checkbox(ui, &mut o.merge, "Fusionar zonas del mismo color").tip("Todas las zonas de un color forman un solo trazado.");
+                crate::theme::checkbox(ui, &mut o.by_color, "Agrupar por color").tip("Un grupo por color en Capas.");
+                crate::theme::checkbox(ui, &mut o.contours, "Contornos de cómic").tip("Cada trazado con un borde oscuro, como un dibujo entintado.");
                 if o.contours {
                     pslider(ui, "Grosor del contorno", &mut o.contour_width, 0.25..=8.0, " pt", 2, false);
                 }
@@ -785,12 +785,12 @@ impl App {
                         o.gradient_stops = stops.round() as u32;
                     }
                 });
-                ui.checkbox(&mut o.gradients, "Sombrear cada zona").tip("Cada zona de color plano lleva además un degradado lineal suave que sigue a la imagen.");
+                crate::theme::checkbox(ui, &mut o.gradients, "Sombrear cada zona").tip("Cada zona de color plano lleva además un degradado lineal suave que sigue a la imagen.");
             }
         } else {
             section(ui, &pal, "Líneas", None, |ui| {
                 let mut auto = o.line_width <= 0.0;
-                if ui.checkbox(&mut auto, "Grosor medido en la imagen").changed() {
+                if crate::theme::checkbox(ui, &mut auto, "Grosor medido en la imagen").changed() {
                     o.line_width = if auto { 0.0 } else { self.trace.result.as_ref().map(|r| r.line_width as f32).filter(|w| *w > 0.0).unwrap_or(1.0) };
                 }
                 if !auto {
@@ -844,13 +844,13 @@ impl App {
                             ui.horizontal(|ui| {
                                 if let Some(TFill::Gradient { radial, stops, .. }) = &e.gradient {
                                     // A gradient found in the picture: its colours, as it was found.
-                                    ui.add_enabled(false, egui::Checkbox::without_text(&mut false));
+                                    ui.add_enabled(false, crate::theme::Check::new(&mut false, ""));
                                     let (r, _) = ui.allocate_exact_size(Vec2::new(36.0, 18.0), egui::Sense::hover());
                                     let g = Gradient { mids: vec![], stops: stops.clone(), start: if *radial { [0.5, 0.5] } else { [0.0, 0.5] }, end: [1.0, 0.5] };
                                     crate::theme::paint_chip(ui.painter(), r, &if *radial { Paint::Radial(g) } else { Paint::Linear(g) }, 4.0);
                                     ui.label(RichText::new(format!("Degradado {} · {} colores · {paths} · {:.0} %", if *radial { "radial" } else { "lineal" }, stops.len(), e.share * 100.0)).size(11.0).color(pal.ink));
                                 } else {
-                                    ui.checkbox(&mut self.trace.ticked[i], "");
+                                    crate::theme::checkbox(ui, &mut self.trace.ticked[i], "");
                                     let mut c = rgba_of(e.color);
                                     if crate::colorui::edit(ui, &mut c) {
                                         edit = Some((i, rgb8(c)));
@@ -911,7 +911,7 @@ impl App {
                 self.trace_apply(now);
             }
         });
-        ui.checkbox(&mut self.trace.hide_source, "Ocultar la imagen original");
+        crate::theme::checkbox(ui, &mut self.trace.hide_source, "Ocultar la imagen original");
         // Anything changed by hand makes the settings «Personalizado»; a new colour count or mode
         // forgets an edited palette.
         if o != before {

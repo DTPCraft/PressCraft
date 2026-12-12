@@ -207,6 +207,11 @@ impl App {
         if self.math_edit.is_some() && tool != Tool::Formula {
             self.math_end();
         }
+        // A guide in rotation mode: its centre point and handles; a press anywhere else ends it
+        // (panning with Space keeps it).
+        if tool != Tool::Hand && self.guide_turn_press(pos, mods) {
+            return;
+        }
         let now = ctx.input(|i| i.time);
         let Some(tab) = self.docs.get(self.active) else { return };
         let (page, pt) = self.page_point(tab, pos);
@@ -402,20 +407,27 @@ impl App {
         }
     }
 
-    /// The page's own guide within 3 points of the pointer (guides shown), as (page, index).
+    /// A page's own guide within 3 points of the pointer where it shows (guides shown), as (page,
+    /// index): the nearest, the page under the pointer first (src/guides.rs).
     pub(crate) fn guide_at(&self, pos: Pos2) -> Option<(usize, usize)> {
         if !self.settings.guides {
             return None;
         }
         let tab = self.docs.get(self.active)?;
-        let (page, _) = self.page_point(tab, pos);
-        let a = crate::canvas::xf_to_screen(tab, self.canvas_rect, page);
-        let pg = tab.pages().get(page)?;
-        let i = pg.guides.iter().position(|g| {
-            let s = a * if g.vertical { Point::new(g.pos, 0.0) } else { Point::new(0.0, g.pos) };
-            if g.vertical { (s.x as f32 - pos.x).abs() <= 3.0 } else { (s.y as f32 - pos.y).abs() <= 3.0 }
-        })?;
-        Some((page, i))
+        let (under, _) = self.page_point(tab, pos);
+        let mut best: Option<((usize, usize), f32)> = None;
+        for (page, pg) in tab.pages().iter().enumerate() {
+            let a = crate::canvas::xf_to_screen(tab, self.canvas_rect, page);
+            let zone = crate::guides::guide_zone(tab, page);
+            for (i, g) in pg.guides.iter().enumerate() {
+                let Some(d) = crate::guides::guide_on_screen(a, g, zone, self.canvas_rect).map(|(s, e)| crate::guides::seg_dist(pos, s, e)).filter(|d| *d <= 3.0) else { continue };
+                let d = if page == under { d - 0.01 } else { d };
+                if best.is_none_or(|b| d < b.1) {
+                    best = Some(((page, i), d));
+                }
+            }
+        }
+        best.map(|b| b.0)
     }
 
     /// The selection's box under the pointer (Move and the drawing tools show it): its centre
@@ -459,15 +471,9 @@ impl App {
 
     fn press_move(&mut self, page: usize, pt: Point, pos: Pos2, mods: egui::Modifiers) {
         // A guide under the pointer is moved (on every page with ⌥ or when the page options link
-        // them); dropped on a ruler it goes away.
-        if let Some((gp, i)) = self.guide_at(pos) {
-            let tab = &mut self.docs[self.active];
-            if let Some(g) = tab.pages().get(gp).and_then(|p| p.guides.get(i)).copied() {
-                let all = mods.alt || tab.doc.look.guides_all;
-                tab.snapshot("Mover guía");
-                self.drag = Drag::Guide { page: gp, vertical: g.vertical, pos: g.pos, all };
-                return;
-            }
+        // them); dropped on a ruler it goes away. A locked one stays.
+        if self.guide_press(pos, mods) {
+            return;
         }
         // Relleno on a mesh fill: its nodes come first.
         if self.mesh_press(pt) {
@@ -496,6 +502,11 @@ impl App {
         // The chosen object's gradient shows on it: its ends turn and stretch it, its stops slide
         // along it (drawn over the box's handles, they come first).
         if self.docs[self.active].sel.len() == 1 && (self.press_repeat_handle(pos) || self.press_grad_handle(pos) || self.press_fill_gizmo(pos)) {
+            return;
+        }
+        // A chosen table's tabs, corner and «=» «||» handles, round it, come before the box's
+        // turning and slanting zones (not its handles).
+        if self.table_chrome_at(pos).is_some() && self.table_press(page, pt, pos, mods) {
             return;
         }
         if self.press_handles(page, pt, pos) {
@@ -848,29 +859,14 @@ impl App {
         if self.drag_extra(pos, mods) {
             return;
         }
+        // Guides: moved, turned, their centre point slid (src/guides.rs).
+        if self.guide_drag_to(pos, mods) {
+            return;
+        }
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         let ai = self.active;
         let zoom = self.docs[ai].zoom;
         match &mut drag {
-            Drag::Guide { page, vertical, pos: at, all } => {
-                // It snaps to everything else that snaps (not to itself).
-                let p = self.to_page(*page, pos);
-                let (xs, ys) = snap_lines(&self.docs[ai], *page, &[]);
-                let raw = if *vertical { p.x } else { p.y };
-                let tol = 6.0 / zoom;
-                let new = (if *vertical { xs } else { ys }).into_iter().filter(|c| (c - *at).abs() > 1e-9 && (c - raw).abs() <= tol).min_by(|a, b| (a - raw).abs().total_cmp(&(b - raw).abs())).unwrap_or(raw);
-                let (v, from, every, pg_i) = (*vertical, *at, *all, *page);
-                let tab = &mut self.docs[ai];
-                for (i, pg) in tab.pages_mut().iter_mut().enumerate() {
-                    if every || i == pg_i {
-                        for g in pg.guides.iter_mut().filter(|g| g.vertical == v && (g.pos - from).abs() < 1e-9) {
-                            g.pos = new;
-                        }
-                    }
-                }
-                *at = new;
-                tab.touch();
-            }
             Drag::Pan { start_pan, start } => {
                 self.docs[ai].pan = *start_pan + (pos - *start);
             }
@@ -1315,6 +1311,9 @@ impl App {
         if self.release_extra(tool, pos, mods) {
             return;
         }
+        if self.guide_release(pos) {
+            return;
+        }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.snap_lines.clear();
         self.snap_node = None;
@@ -1377,18 +1376,6 @@ impl App {
                     }
                 }
             }
-            // A guide dropped outside the canvas (on a ruler) goes away.
-            Drag::Guide { page, vertical, pos: at, all } => {
-                if !rect.contains(pos) {
-                    let tab = &mut self.docs[ai];
-                    for (i, pg) in tab.pages_mut().iter_mut().enumerate() {
-                        if all || i == page {
-                            pg.guides.retain(|g| !(g.vertical == vertical && (g.pos - at).abs() < 1e-9));
-                        }
-                    }
-                    tab.touch();
-                }
-            }
             Drag::ZoomRect { start, cur } => {
                 let tab = &mut self.docs[ai];
                 if (cur - start).length() < 4.0 {
@@ -1435,7 +1422,7 @@ impl App {
                     }
                 }
             }
-            Drag::MoveSel { moved, was_dirty, .. } => {
+            Drag::MoveSel { moved, was_dirty, orig, .. } => {
                 let tab = &mut self.docs[ai];
                 // A click that only chose: no step in the history, and the document is as it was.
                 if !moved {
@@ -1443,6 +1430,10 @@ impl App {
                         tab.undo.pop();
                         tab.dirty = was_dirty;
                     }
+                } else {
+                    // Let go over another Lienzo: they go to it (in the same step of the history).
+                    let ids: Vec<u64> = orig.iter().map(|(id, _)| *id).collect();
+                    crate::pagemove::rehome(tab, &ids);
                 }
                 tab.touch();
             }
@@ -1563,6 +1554,11 @@ impl App {
     }
 
     fn double_click(&mut self, tool: Tool, pos: Pos2) {
+        // A guide (with the selection): its rotation mode, CorelDRAW's way (its centre point and
+        // two rotation handles on it).
+        if tool == Tool::Move && self.guide_double_click(pos) {
+            return;
+        }
         // A formula: edited where it is, the caret where it was clicked.
         if matches!(tool, Tool::Move | Tool::Formula) {
             if let Some((page, p)) = self.tab().map(|t| self.page_point(t, pos)) {

@@ -43,8 +43,64 @@ pub fn tidy_stories(doc: &mut Document) {
     doc.stories.retain(|s| !s.frames.is_empty());
 }
 
+/// «Contornear trazado» of one line: the area it covers (dashes, patterns, arrowheads and
+/// variable widths as drawn) as one clean outline of few curves, in its own units, cut to the
+/// inside or outside of the closed shape it follows when it is drawn there.
+pub fn line_outline(local: &kurbo::BezPath, st: &StrokeStyle, closed: bool) -> Option<kurbo::BezPath> {
+    // Worked out 16 times larger: the line's round ends and joins and its curves come out
+    // within a hundredth of a point of the exact outline (the stroker works to a quarter of a
+    // unit).
+    const K: f64 = 16.0;
+    let mut big = local.clone();
+    big.apply_affine(Affine::scale(K));
+    let mut bst = st.clone();
+    bst.width *= K;
+    let mut area = crate::strokes::stroke_area(&big, &bst, 1.0, closed)?;
+    area.apply_affine(Affine::scale(1.0 / K));
+    for (m, _) in crate::strokes::marker_shapes(local, st, closed) {
+        area.extend(m);
+    }
+    let align = if closed {
+        match st.align {
+            StrokeAlign::Inside => 1,
+            StrokeAlign::Outside => 2,
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    let clean = crate::booleans::clean_stroke_outline(&area, Some(local), align, st.width.max(0.01));
+    (!clean.elements().is_empty()).then_some(clean)
+}
+
+/// «Crear contornos» of a figure: its outline as it is, except the runs of many short straight
+/// pieces some figures are drawn with (ornamental corners and the like), fitted with few curves
+/// within a hair of them.
+pub fn shape_outline(g: &Geom) -> kurbo::BezPath {
+    let b = g.to_bez();
+    let bb = kurbo::Shape::bounding_box(&b);
+    let tol = (bb.width().max(bb.height()) * 0.0004).clamp(0.002, 0.04);
+    let mut out = kurbo::BezPath::new();
+    // Each outline on its own: fitted only when that leaves clearly fewer nodes.
+    let mut pieces: Vec<kurbo::BezPath> = vec![];
+    for el in b.elements() {
+        if matches!(el, kurbo::PathEl::MoveTo(_)) || pieces.is_empty() {
+            pieces.push(kurbo::BezPath::new());
+        }
+        if let Some(p) = pieces.last_mut() {
+            p.push(*el);
+        }
+    }
+    for p in pieces {
+        let fitted = crate::curvefit::fit(&p, tol);
+        let keep = if crate::curvefit::node_count(&fitted) * 5 < crate::curvefit::node_count(&p) * 4 { fitted } else { p };
+        out.extend(keep);
+    }
+    out
+}
+
 /// Glyph outlines of a text frame as one path in page space.
-fn text_outline(tab: &DocTab, n: &Node) -> Option<kurbo::BezPath> {
+pub(crate) fn text_outline(tab: &DocTab, n: &Node) -> Option<kurbo::BezPath> {
     let Kind::Text(t) = &n.kind else { return None };
     let fl = tab.layouts.get(&t.story)?.frame(n.id)?;
     let mut out = kurbo::BezPath::new();
@@ -704,23 +760,7 @@ impl App {
                 }
                 let local = s.geom.to_bez();
                 let closed = local.elements().iter().any(|e| matches!(e, kurbo::PathEl::ClosePath));
-                let Some(mut area) = crate::strokes::stroke_area(&local, &s.stroke, 1.0, closed) else { continue };
-                for (m, _) in crate::strokes::marker_shapes(&local, &s.stroke, closed) {
-                    area.extend(m);
-                }
-                let align = if closed {
-                    match s.stroke.align {
-                        StrokeAlign::Inside => 1,
-                        StrokeAlign::Outside => 2,
-                        _ => 0,
-                    }
-                } else {
-                    0
-                };
-                let clean = crate::booleans::clean_stroke_outline(&area, Some(&local), align, s.stroke.width.max(0.01));
-                if clean.elements().is_empty() {
-                    continue;
-                }
+                let Some(clean) = line_outline(&local, &s.stroke, closed) else { continue };
                 // The fill, kept as an object of its own without the line, under the outline.
                 if !matches!(s.fill, Paint::None) {
                     let mut f = n.clone();
@@ -807,7 +847,7 @@ impl App {
                 }
                 if shapes.contains(&id) {
                     if let Some(Node { kind: Kind::Shape(s), .. }) = t.doc.get_mut(id) {
-                        s.geom = Geom::Path(VPath::from_bez(&s.geom.to_bez()));
+                        s.geom = Geom::Path(VPath::from_bez(&shape_outline(&s.geom)));
                     }
                 }
                 sel.push(id);
@@ -948,7 +988,7 @@ impl App {
                     l.transform_by(m);
                 }
                 for g in &mut p.guides {
-                    g.pos -= if g.vertical { r.x0 } else { r.y0 };
+                    *g = g.transformed(m);
                 }
             }
             t.psel = None;

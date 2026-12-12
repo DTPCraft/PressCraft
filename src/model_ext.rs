@@ -966,6 +966,9 @@ pub enum CornerKind {
     Swirl(u8),
     /// Two hollow curves meeting in a point.
     Cusp(u8),
+    /// One of the document's own corners (made in the corner editor, see `CustomCorner`): its
+    /// id, and how far it reaches (0–100, 50 as drawn) or, when it repeats, how many times.
+    Custom(u32, u8),
 }
 
 impl CornerKind {
@@ -997,10 +1000,16 @@ impl CornerKind {
         CornerKind::Swirl(50),
         CornerKind::Cusp(50),
     ];
+    /// The kinds offered: the built-in ones and the document's own (`lib`).
+    pub fn offered(lib: &crate::model::StrokeLibrary) -> Vec<CornerKind> {
+        let mut v = Self::ALL.to_vec();
+        v.extend(lib.corners.iter().map(|c| c.kind()));
+        v
+    }
     /// How an ornamental corner is shaped (0–100); None for the others.
     pub fn shape(self) -> Option<u8> {
         match self {
-            CornerKind::Ogee(v) | CornerKind::Trefoil(v) | CornerKind::Leaf(v) | CornerKind::Gothic(v) | CornerKind::Arch(v) | CornerKind::Knob(v) | CornerKind::Crown(v) | CornerKind::Dovetail(v) | CornerKind::Steps(v) | CornerKind::Shell(v) | CornerKind::Bracket(v) | CornerKind::Tab(v) | CornerKind::Zigzag(v) | CornerKind::Swirl(v) | CornerKind::Cusp(v) => Some(v.min(100)),
+            CornerKind::Ogee(v) | CornerKind::Trefoil(v) | CornerKind::Leaf(v) | CornerKind::Gothic(v) | CornerKind::Arch(v) | CornerKind::Knob(v) | CornerKind::Crown(v) | CornerKind::Dovetail(v) | CornerKind::Steps(v) | CornerKind::Shell(v) | CornerKind::Bracket(v) | CornerKind::Tab(v) | CornerKind::Zigzag(v) | CornerKind::Swirl(v) | CornerKind::Cusp(v) | CornerKind::Custom(_, v) => Some(v.min(100)),
             _ => None,
         }
     }
@@ -1023,21 +1032,31 @@ impl CornerKind {
             CornerKind::Zigzag(_) => CornerKind::Zigzag(v),
             CornerKind::Swirl(_) => CornerKind::Swirl(v),
             CornerKind::Cusp(_) => CornerKind::Cusp(v),
+            CornerKind::Custom(id, _) => CornerKind::Custom(id, v),
             k => k,
         }
     }
     /// The same kind, whatever its shape.
     pub fn same(self, o: CornerKind) -> bool {
-        std::mem::discriminant(&self) == std::mem::discriminant(&o)
+        match (self, o) {
+            (CornerKind::Custom(a, _), CornerKind::Custom(b, _)) => a == b,
+            _ => std::mem::discriminant(&self) == std::mem::discriminant(&o),
+        }
     }
     /// Ornaments that cut into the shape (their handle sits inside); the others reach out
     /// towards the corner.
     fn cuts_in(self) -> bool {
-        matches!(self, CornerKind::Gothic(_) | CornerKind::Dovetail(_) | CornerKind::Steps(_) | CornerKind::Shell(_) | CornerKind::Bracket(_) | CornerKind::Zigzag(_))
+        match self {
+            CornerKind::Custom(id, _) => custom_corner(id).is_some_and(|c| c.cuts_in),
+            _ => matches!(self, CornerKind::Gothic(_) | CornerKind::Dovetail(_) | CornerKind::Steps(_) | CornerKind::Shell(_) | CornerKind::Bracket(_) | CornerKind::Zigzag(_)),
+        }
     }
     /// Corners whose handle sets how many times their motif repeats (not how deep it goes).
     pub fn counts(self) -> bool {
-        matches!(self, CornerKind::Shell(_) | CornerKind::Zigzag(_))
+        match self {
+            CornerKind::Custom(id, _) => custom_corner(id).is_some_and(|c| c.corner.repeat >= 2),
+            _ => matches!(self, CornerKind::Shell(_) | CornerKind::Zigzag(_)),
+        }
     }
     /// How many scallops or teeth a counting corner has for its shape (0–100): 2 to 10.
     pub fn repeats(self) -> Option<usize> {
@@ -1186,6 +1205,7 @@ impl CornerKind {
             CornerKind::Zigzag(_) => "Dientes",
             CornerKind::Swirl(_) => "Voluta",
             CornerKind::Cusp(_) => "Cúspide",
+            CornerKind::Custom(id, _) => custom_corner(id).map(|c| c.name).unwrap_or("Personalizada"),
         }
     }
 }
@@ -1208,101 +1228,415 @@ pub fn corner_frames(r: kurbo::Rect) -> [(kurbo::Point, kurbo::Vec2, kurbo::Vec2
 /// A rectangle's outline with each corner cut its own way, as big as its radius (top left, top
 /// right, bottom right, bottom left), clockwise from the top left corner's end on the top side.
 pub fn cornered_rect(r: kurbo::Rect, radii: [f64; 4], kinds: [CornerKind; 4]) -> kurbo::BezPath {
-    use kurbo::Point;
     let r = r.abs();
     let mut b = kurbo::BezPath::new();
     // The corners, each with the ways along its two sides (towards the previous corner and
     // towards the next one).
     let corners = corner_frames(r);
-    const K: f64 = 0.552_284_75;
     let mut first = true;
     for (i, (p, u, v)) in corners.iter().enumerate() {
         let k = if radii[i] > 0.0 { kinds[i] } else { CornerKind::None };
         let rad = radii[i];
-        // `a` on the side coming in, `z` on the side going out.
-        let (a, z) = (*p + *u * rad, *p + *v * rad);
+        // `a` on the side coming in.
+        let a = *p + *u * rad;
         if first {
             b.move_to(a);
             first = false;
         } else {
             b.line_to(a);
         }
-        match k {
-            CornerKind::None => {
-                b.line_to(*p);
-                b.line_to(z);
-            }
-            CornerKind::Rounded => b.curve_to(a + (*p - a) * K, z + (*p - z) * K, z),
-            CornerKind::Scallop => b.curve_to(a + *v * rad * K, z + *u * rad * K, z),
-            CornerKind::Bevel => b.line_to(z),
-            CornerKind::Inset => {
-                b.line_to(*p + *u * rad + *v * rad);
-                b.line_to(z);
-            }
-            CornerKind::Fancy => {
-                let m = *p + (*u + *v) * rad * 0.5;
-                b.quad_to(a + *v * rad * 0.5, m);
-                b.quad_to(z + *u * rad * 0.5, z);
-            }
-            // The rest in the corner's own frame: `x` along the side coming in (from the corner),
-            // `y` along the side going out; inside the shape both are positive.
-            _ => {
-                let at = |x: f64, y: f64| *p + *u * (x * rad) + *v * (y * rad);
-                // The ornaments: their points, straight or drawn smoothly through.
-                if let Some((pts, smooth)) = k.ornament() {
-                    let q: Vec<Point> = pts.iter().map(|&(x, y)| at(x, y)).collect();
-                    if smooth {
-                        for i in 0..q.len().saturating_sub(1) {
-                            let p0 = q[i.saturating_sub(1)];
-                            let (p1, p2) = (q[i], q[i + 1]);
-                            let p3 = q[(i + 2).min(q.len() - 1)];
-                            b.curve_to(p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2);
-                        }
-                    } else {
-                        for pt in q.iter().skip(1) {
-                            b.line_to(*pt);
-                        }
-                    }
-                    continue;
-                }
-                match k {
-                    CornerKind::Stepped => {
-                        b.line_to(at(1.0, 0.5));
-                        b.line_to(at(0.5, 0.5));
-                        b.line_to(at(0.5, 1.0));
-                        b.line_to(z);
-                    }
-                    CornerKind::DoubleBevel => {
-                        b.line_to(at(0.293, 0.293));
-                        b.line_to(z);
-                    }
-                    CornerKind::VNotch => {
-                        b.line_to(at(0.8, 0.8));
-                        b.line_to(z);
-                    }
-                    CornerKind::Wave => {
-                        b.quad_to(at(0.5, 0.0), at(0.5, 0.5));
-                        b.quad_to(at(0.5, 1.0), z);
-                    }
-                    CornerKind::RoundInset => {
-                        b.line_to(at(1.0, 0.45));
-                        b.curve_to(at(1.0, 0.45 + 0.55 * K), at(0.45 + 0.55 * K, 1.0), at(0.45, 1.0));
-                        b.line_to(z);
-                    }
-                    CornerKind::Spike => {
-                        b.line_to(at(-0.3, -0.3));
-                        b.line_to(z);
-                    }
-                    _ => {
-                        // Petal: a bulge out past the corner.
-                        b.curve_to(at(0.15, -0.35), at(-0.35, 0.15), z);
-                    }
-                }
-            }
+        // The corner's own frame: `x` along the side coming in (from the corner), `y` along the
+        // side going out, in radii; inside the shape both are positive.
+        let at = Affine::new([u.x * rad, u.y * rad, v.x * rad, v.y * rad, p.x, p.y]);
+        for el in corner_profile(k).elements().iter().skip(1) {
+            b.push(at * *el);
         }
     }
     b.close_path();
     b
+}
+
+/// How a corner is cut, in its own frame (see `cornered_rect`): from (1, 0) on the side coming
+/// in to (0, 1) on the side going out, the corner itself at (0, 0).
+pub fn corner_profile(k: CornerKind) -> kurbo::BezPath {
+    const K: f64 = 0.552_284_75;
+    let at = |x: f64, y: f64| Point::new(x, y);
+    let z = at(0.0, 1.0);
+    let mut b = kurbo::BezPath::new();
+    b.move_to(at(1.0, 0.0));
+    match k {
+        CornerKind::None => {
+            b.line_to(at(0.0, 0.0));
+            b.line_to(z);
+        }
+        CornerKind::Rounded => b.curve_to(at(1.0 - K, 0.0), at(0.0, 1.0 - K), z),
+        CornerKind::Scallop => b.curve_to(at(1.0, K), at(K, 1.0), z),
+        CornerKind::Bevel => b.line_to(z),
+        CornerKind::Inset => {
+            b.line_to(at(1.0, 1.0));
+            b.line_to(z);
+        }
+        CornerKind::Fancy => {
+            b.quad_to(at(1.0, 0.5), at(0.5, 0.5));
+            b.quad_to(at(0.5, 1.0), z);
+        }
+        // The document's own: its profile (as a rounded corner while it isn't known).
+        CornerKind::Custom(id, v) => match custom_profile(id, v) {
+            Some(p) => return p,
+            None => b.curve_to(at(1.0 - K, 0.0), at(0.0, 1.0 - K), z),
+        },
+        _ => {
+            // The ornaments: their points, straight or drawn smoothly through.
+            if let Some((pts, smooth)) = k.ornament() {
+                let q: Vec<Point> = pts.iter().map(|&(x, y)| at(x, y)).collect();
+                if smooth {
+                    for i in 0..q.len().saturating_sub(1) {
+                        let p0 = q[i.saturating_sub(1)];
+                        let (p1, p2) = (q[i], q[i + 1]);
+                        let p3 = q[(i + 2).min(q.len() - 1)];
+                        b.curve_to(p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2);
+                    }
+                } else {
+                    for pt in q.iter().skip(1) {
+                        b.line_to(*pt);
+                    }
+                }
+                return b;
+            }
+            match k {
+                CornerKind::Stepped => {
+                    b.line_to(at(1.0, 0.5));
+                    b.line_to(at(0.5, 0.5));
+                    b.line_to(at(0.5, 1.0));
+                    b.line_to(z);
+                }
+                CornerKind::DoubleBevel => {
+                    b.line_to(at(0.293, 0.293));
+                    b.line_to(z);
+                }
+                CornerKind::VNotch => {
+                    b.line_to(at(0.8, 0.8));
+                    b.line_to(z);
+                }
+                CornerKind::Wave => {
+                    b.quad_to(at(0.5, 0.0), at(0.5, 0.5));
+                    b.quad_to(at(0.5, 1.0), z);
+                }
+                CornerKind::RoundInset => {
+                    b.line_to(at(1.0, 0.45));
+                    b.curve_to(at(1.0, 0.45 + 0.55 * K), at(0.45 + 0.55 * K, 1.0), at(0.45, 1.0));
+                    b.line_to(z);
+                }
+                CornerKind::Spike => {
+                    b.line_to(at(-0.3, -0.3));
+                    b.line_to(z);
+                }
+                _ => {
+                    // Petal: a bulge out past the corner.
+                    b.curve_to(at(0.15, -0.35), at(-0.35, 0.15), z);
+                }
+            }
+        }
+    }
+    b
+}
+
+/// A corner's profile ready to edit in the corner editor: once across the corner, and how many
+/// times it repeats («Concha» and «Dientes»: one scallop or tooth, repeated).
+pub fn corner_period(k: CornerKind) -> (kurbo::BezPath, u8) {
+    let n = match k {
+        // Its own profile as it was made (before its repeats and mirroring).
+        CornerKind::Custom(id, _) => match custom_corner(id) {
+            Some(c) => return (c.corner.path.to_bez(), c.corner.repeat.max(1)),
+            None => 1,
+        },
+        _ if k.counts() => k.repeats().unwrap_or(1),
+        _ => 1,
+    };
+    let full = corner_profile(k);
+    if n < 2 {
+        return (full, 1);
+    }
+    // The first of the `n` copies (what ends no further across than 1/n), made whole.
+    let along = |p: Point| (1.0 + p.y - p.x) / 2.0;
+    let mut one = kurbo::BezPath::new();
+    for el in full.elements() {
+        let end = match el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => *p,
+            PathEl::ClosePath => break,
+        };
+        if !one.elements().is_empty() && along(end) > 1.0 / n as f64 + 1e-6 {
+            break;
+        }
+        one.push(*el);
+    }
+    one.apply_affine(repeat_place(0, n).inverse());
+    (one, n as u8)
+}
+
+/// Copy `j` of `n` across a corner (each `1/n` as big, one after another from (1, 0)), in the
+/// corner's frame.
+fn repeat_place(j: usize, n: usize) -> Affine {
+    let n = n.max(1) as f64;
+    Affine::new([1.0 / n, 0.0, 0.0, 1.0 / n, 1.0 - (j as f64 + 1.0) / n, j as f64 / n])
+}
+
+/// A corner's profile made `k` times as deep across the straight cut between its ends (0 flat,
+/// 1 as it is), in the corner's frame.
+fn depth_place(k: f64) -> Affine {
+    Affine::new([(1.0 + k) / 2.0, (k - 1.0) / 2.0, (k - 1.0) / 2.0, (1.0 + k) / 2.0, (1.0 - k) / 2.0, (1.0 - k) / 2.0])
+}
+
+/// A corner kind of the document's own (made in the corner editor, kept in its library by name):
+/// its profile in the corner's frame from (1, 0) to (0, 1) (see `cornered_rect`), how many times
+/// it repeats across the corner, and whether it is mirrored (its two sides swapped).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomCorner {
+    pub name: String,
+    pub path: VPath,
+    pub repeat: u8,
+    pub mirror: bool,
+}
+
+impl Default for CustomCorner {
+    fn default() -> Self {
+        CustomCorner { name: String::new(), path: VPath::default(), repeat: 1, mirror: false }
+    }
+}
+
+/// A document's own corner as every drawing knows it (outlines are drawn without their document
+/// at hand): its profile ready to draw, its name and which way it goes.
+pub struct KnownCorner {
+    pub corner: CustomCorner,
+    pub name: &'static str,
+    /// The profile mirrored as asked, from (1, 0) to (0, 1).
+    pub path: kurbo::BezPath,
+    /// It cuts into the shape more than it stands out of it.
+    pub cuts_in: bool,
+}
+
+type KnownCorners = std::sync::RwLock<std::collections::HashMap<u32, std::sync::Arc<KnownCorner>>>;
+
+fn known_corners() -> &'static KnownCorners {
+    static KNOWN: std::sync::OnceLock<KnownCorners> = std::sync::OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
+
+/// The document's own corner `id`, once it has been seen (opened or made).
+pub fn custom_corner(id: u32) -> Option<std::sync::Arc<KnownCorner>> {
+    known_corners().read().ok()?.get(&id).cloned()
+}
+
+/// Makes a document's own corners known to every drawing (when it opens, and as they are made).
+pub fn register_corners(list: &[CustomCorner]) {
+    for c in list {
+        c.register();
+    }
+}
+
+impl CustomCorner {
+    /// Its id: the same for the same profile, repeats and mirroring, whatever its name (the
+    /// corners of rectangles refer to it by this).
+    pub fn id(&self) -> u32 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |x: u64| {
+            for b in x.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        eat(self.repeat.max(1) as u64);
+        eat(self.mirror as u64);
+        for s in &self.path.subs {
+            eat(s.closed as u64 + 2);
+            for n in &s.nodes {
+                for c in [n.p, n.cin, n.cout] {
+                    eat(c[0].to_bits());
+                    eat(c[1].to_bits());
+                }
+            }
+        }
+        (h ^ (h >> 32)) as u32
+    }
+    /// Its kind for a rectangle's corners: as drawn, or repeated as many times as it was made.
+    pub fn kind(&self) -> CornerKind {
+        self.register();
+        CornerKind::Custom(self.id(), self.default_shape())
+    }
+    /// The shape (0–100) a rectangle's corners first take it with: as made (50), or repeated as
+    /// many times as made.
+    pub fn default_shape(&self) -> u8 {
+        if self.repeat >= 2 {
+            (((self.repeat.min(10) as f64 - 2.0) / 8.0) * 100.0).round() as u8
+        } else {
+            50
+        }
+    }
+    /// Its profile as made, mirrored when asked: from (1, 0) to (0, 1) in the corner's frame.
+    pub fn base(&self) -> kurbo::BezPath {
+        let path = ends_on_sides(first_piece(&self.path.to_bez()));
+        if self.mirror {
+            (Affine::new([0.0, 1.0, 1.0, 0.0, 0.0, 0.0]) * path).reverse_subpaths()
+        } else {
+            path
+        }
+    }
+    /// How it cuts a corner (see `corner_profile`) with the shape `v` (0–100).
+    pub fn profile(&self, v: u8) -> Option<kurbo::BezPath> {
+        place_custom(&self.base(), self.repeat, v)
+    }
+    /// Known to every drawing from now on (by its latest name).
+    pub fn register(&self) {
+        let id = self.id();
+        if let Ok(known) = known_corners().read() {
+            if known.get(&id).is_some_and(|k| k.name == self.name.as_str() || (self.name.trim().is_empty() && k.name == "Personalizada")) {
+                return;
+            }
+        }
+        let name: &'static str = if self.name.trim().is_empty() { "Personalizada" } else { Box::leak(self.name.clone().into_boxed_str()) };
+        let path = self.base();
+        // Which way it goes: the area between it and the straight cut from (0, 1) back to (1, 0)
+        // (positive when it runs inside the shape).
+        let mut closed = path.clone();
+        closed.close_path();
+        let cuts_in = kurbo::Shape::area(&closed) > 0.0;
+        let k = KnownCorner { corner: self.clone(), name, path, cuts_in };
+        if let Ok(mut known) = known_corners().write() {
+            known.insert(id, std::sync::Arc::new(k));
+        }
+    }
+    /// A corner from any path: its first outline (opened at its two farthest nodes when it is
+    /// closed) set across the corner, its leftmost end on the side coming in.
+    pub fn from_path(name: &str, path: &kurbo::BezPath) -> Option<CustomCorner> {
+        let mut first = first_outline(path)?;
+        let (s, e) = (start_of(&first)?, end_of_path(&first)?);
+        if e.x < s.x || (e.x == s.x && e.y < s.y) {
+            first = first.reverse_subpaths();
+        }
+        let p = profile_of(&first);
+        (p.elements().len() >= 2).then(|| CustomCorner { name: name.to_string(), path: VPath::from_bez(&p), repeat: 1, mirror: false })
+    }
+}
+
+/// A path's first outline, open (a closed one from its first node of the two farthest apart to
+/// the other, the way it runs).
+fn first_outline(path: &kurbo::BezPath) -> Option<kurbo::BezPath> {
+    let vp = VPath::from_bez(path);
+    let sub = vp.subs.into_iter().find(|s| s.nodes.len() >= 2)?;
+    if !sub.closed {
+        return Some(VPath { subs: vec![sub] }.to_bez());
+    }
+    let n = sub.nodes.len();
+    let mut best = (0usize, 1usize, -1.0f64);
+    for i in 0..n {
+        for j in i + 1..n {
+            let d = (sub.nodes[i].p[0] - sub.nodes[j].p[0]).hypot(sub.nodes[i].p[1] - sub.nodes[j].p[1]);
+            if d > best.2 {
+                best = (i, j, d);
+            }
+        }
+    }
+    let mut nodes: Vec<crate::model::PNode> = (best.0..=best.1).map(|k| sub.nodes[k]).collect();
+    if let Some(f) = nodes.first_mut() {
+        f.cin = f.p;
+    }
+    if let Some(l) = nodes.last_mut() {
+        l.cout = l.p;
+    }
+    Some(VPath { subs: vec![crate::model::SubPath { nodes, closed: false }] }.to_bez())
+}
+
+fn start_of(b: &kurbo::BezPath) -> Option<Point> {
+    match b.elements().first()? {
+        PathEl::MoveTo(p) => Some(*p),
+        _ => None,
+    }
+}
+
+fn end_of_path(b: &kurbo::BezPath) -> Option<Point> {
+    b.elements().iter().rev().find_map(|el| match el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(*p),
+        PathEl::ClosePath => None,
+    })
+}
+
+/// An open path set across a corner: its first point on (1, 0), its last on (0, 1) (turned,
+/// scaled and mirrored as one piece, so that what rises above it, from its first end to its
+/// last, stands out of the corner).
+fn profile_of(path: &kurbo::BezPath) -> kurbo::BezPath {
+    let b = first_piece(path);
+    let (Some(s), Some(e)) = (start_of(&b), end_of_path(&b)) else { return kurbo::BezPath::new() };
+    let d = e - s;
+    let l2 = d.hypot2();
+    if l2 < 1e-18 {
+        return kurbo::BezPath::new();
+    }
+    // z ↦ A·conj(z − s) + (1, 0), with A·conj(d) = (−1, 1): a mirrored turn and scale.
+    let (ar, ai) = ((-d.x - d.y) / l2, (d.x - d.y) / l2);
+    let f = Affine::translate((1.0, 0.0)) * Affine::new([ar, ai, ai, -ar, 0.0, 0.0]) * Affine::translate(-s.to_vec2());
+    ends_on_sides(f * b)
+}
+
+/// A path's first piece (up to its next start or its close).
+fn first_piece(path: &kurbo::BezPath) -> kurbo::BezPath {
+    let mut one: Vec<PathEl> = vec![];
+    for el in path.elements() {
+        match el {
+            PathEl::MoveTo(_) if !one.is_empty() => break,
+            PathEl::ClosePath => break,
+            _ => one.push(*el),
+        }
+    }
+    kurbo::BezPath::from_vec(one)
+}
+
+/// A profile exactly on the corner's sides at both ends: (1, 0) and (0, 1).
+fn ends_on_sides(b: kurbo::BezPath) -> kurbo::BezPath {
+    let mut els: Vec<PathEl> = b.elements().to_vec();
+    if els.len() < 2 {
+        return kurbo::BezPath::new();
+    }
+    if let Some(PathEl::MoveTo(p)) = els.first_mut() {
+        *p = Point::new(1.0, 0.0);
+    }
+    if let Some(PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p)) = els.last_mut() {
+        *p = Point::new(0.0, 1.0);
+    }
+    kurbo::BezPath::from_vec(els)
+}
+
+/// A document's own corner drawn in the corner's frame: repeated as many times as asked, or as
+/// deep as asked (0–100, 50 as made).
+fn custom_profile(id: u32, v: u8) -> Option<kurbo::BezPath> {
+    let c = custom_corner(id)?;
+    place_custom(&c.path, c.corner.repeat, v)
+}
+
+/// A profile (from (1, 0) to (0, 1)) repeated across the corner as many times as the shape `v`
+/// says (when it repeats), or made as deep as it says (50: as it is).
+fn place_custom(base: &kurbo::BezPath, repeat: u8, v: u8) -> Option<kurbo::BezPath> {
+    if base.elements().len() < 2 {
+        return None;
+    }
+    let mut b = kurbo::BezPath::new();
+    b.move_to(Point::new(1.0, 0.0));
+    if repeat >= 2 {
+        // As «Concha» counts its scallops: 2 to 10.
+        let n = 2 + ((v.min(100) as f64 / 100.0) * 8.0).round() as usize;
+        for j in 0..n {
+            let f = repeat_place(j, n);
+            for el in base.elements().iter().skip(1) {
+                b.push(f * *el);
+            }
+        }
+    } else {
+        let f = depth_place(v.min(100) as f64 / 50.0);
+        for el in base.elements().iter().skip(1) {
+            b.push(f * *el);
+        }
+    }
+    Some(b)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2208,6 +2542,82 @@ pub struct CellFont {
 impl CellFont {
     pub fn is_plain(&self) -> bool {
         self.family.is_none() && self.style.is_none() && self.size.is_none() && self.color.is_none()
+    }
+}
+
+/// A table's look kept as a style (Tabla ▸ Estilo ▸ «Agregar estilo», in the document): its
+/// header, alternate rows, background, lines and text. The ready-made styles leave the table's
+/// type, alignment and padding as they are (None).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableLook {
+    #[serde(default)]
+    pub name: String,
+    pub header_fill: Rgba,
+    pub header_color: Rgba,
+    #[serde(default)]
+    pub stripe: Option<Rgba>,
+    pub fill: Rgba,
+    pub border: Rgba,
+    pub border_w: f64,
+    #[serde(default)]
+    pub line_style: LineKind,
+    #[serde(default = "all_rules")]
+    pub rules: [bool; 3],
+    pub color: Rgba,
+    /// Its type: family, style and size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<(String, String, f64)>,
+    /// Where the text sits in the cells, across and down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<(Align, VAlign)>,
+    /// The space round the text in the cells: left, top, right and bottom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<[f64; 4]>,
+}
+
+impl TableLook {
+    /// The look of a table, all of it, named `name`.
+    pub fn of(t: &TableData, name: &str) -> TableLook {
+        TableLook {
+            name: name.to_string(),
+            header_fill: t.header_fill,
+            header_color: t.header_color,
+            stripe: t.stripe,
+            fill: t.fill,
+            border: t.border,
+            border_w: t.border_w,
+            line_style: t.line_style,
+            rules: t.rules,
+            color: t.color,
+            font: Some((t.family.clone(), t.style.clone(), t.size)),
+            align: Some((t.align, t.valign)),
+            pads: Some(t.table_pads()),
+        }
+    }
+    /// Gives a table this look (its cells' own fills, lines and type stay).
+    pub fn apply(&self, t: &mut TableData) {
+        t.header_fill = self.header_fill;
+        t.header_color = self.header_color;
+        t.stripe = self.stripe;
+        t.fill = self.fill;
+        t.border = self.border;
+        t.border_w = self.border_w;
+        t.line_style = self.line_style;
+        t.rules = self.rules;
+        t.color = self.color;
+        if let Some((family, style, size)) = &self.font {
+            t.family = family.clone();
+            t.style = style.clone();
+            t.size = *size;
+        }
+        if let Some((a, v)) = self.align {
+            t.align = a;
+            t.valign = v;
+        }
+        if let Some(p) = self.pads {
+            t.pads = Some(p);
+            t.pad = p[0];
+        }
     }
 }
 
@@ -3149,6 +3559,121 @@ impl TableData {
         self.cols -= 1;
         self.set_col_widths(&ws);
         self.shift_formulas(false, at, -1);
+    }
+    /// Whether a row (column) holds nothing: no text in its cells, no picture or graphic.
+    pub fn row_empty(&self, r: usize) -> bool {
+        (0..self.cols).all(|c| self.cell(r, c).trim().is_empty()) && !self.objects.iter().any(|o| o.row == r)
+    }
+    pub fn col_empty(&self, c: usize) -> bool {
+        (0..self.rows).all(|r| self.cell(r, c).trim().is_empty()) && !self.objects.iter().any(|o| o.col == c)
+    }
+    /// Whether its body rows (below the header rows) can be sorted: two or more, none of them
+    /// merged with another row.
+    pub fn can_sort(&self) -> bool {
+        let head = self.header_count();
+        self.rows >= head + 2 && !self.merges.iter().any(|m| m[2] > m[0] && m[2] >= head)
+    }
+    /// Sorts the body rows by what column `col` shows (Numbers' «Ordenar»): numbers by value
+    /// before text in alphabetical order, empty cells last; `ascending` false turns it round.
+    /// Each row takes its cells, height, looks, pictures and merges along, and every formula's
+    /// references to a single cell follow that cell's row. False when it can't be sorted.
+    pub fn sort_rows(&mut self, col: usize, ascending: bool) -> bool {
+        if col >= self.cols || !self.can_sort() {
+            return false;
+        }
+        let head = self.header_count();
+        enum Key {
+            Num(f64),
+            Text(String),
+        }
+        let fold = |s: &str| -> String {
+            s.trim()
+                .to_lowercase()
+                .chars()
+                .map(|ch| match ch {
+                    'á' | 'à' | 'ä' | 'â' | 'ã' => "a".to_string(),
+                    'é' | 'è' | 'ë' | 'ê' => "e".to_string(),
+                    'í' | 'ì' | 'ï' | 'î' => "i".to_string(),
+                    'ó' | 'ò' | 'ö' | 'ô' | 'õ' => "o".to_string(),
+                    'ú' | 'ù' | 'ü' | 'û' => "u".to_string(),
+                    'ñ' => "n~".to_string(),
+                    'ç' => "c".to_string(),
+                    c => c.to_string(),
+                })
+                .collect()
+        };
+        let keys: Vec<Option<Key>> = (head..self.rows)
+            .map(|r| {
+                let v = self.display(r, col);
+                if v.trim().is_empty() {
+                    None
+                } else if let Some(n) = crate::chart::parse_number(&v) {
+                    Some(Key::Num(n))
+                } else {
+                    Some(Key::Text(fold(&v)))
+                }
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..keys.len()).collect();
+        order.sort_by(|a, b| match (&keys[*a], &keys[*b]) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, _) => std::cmp::Ordering::Greater,
+            (_, None) => std::cmp::Ordering::Less,
+            (Some(x), Some(y)) => {
+                let o = match (x, y) {
+                    (Key::Num(p), Key::Num(q)) => p.total_cmp(q),
+                    (Key::Num(_), Key::Text(_)) => std::cmp::Ordering::Less,
+                    (Key::Text(_), Key::Num(_)) => std::cmp::Ordering::Greater,
+                    (Key::Text(p), Key::Text(q)) => p.cmp(q),
+                };
+                if ascending {
+                    o
+                } else {
+                    o.reverse()
+                }
+            }
+        });
+        // Where each old row goes.
+        let mut new_of: Vec<usize> = (0..self.rows).collect();
+        for (k, old) in order.iter().enumerate() {
+            new_of[head + old] = head + k;
+        }
+        let cols = self.cols;
+        let old_cells = self.cells.clone();
+        let hs = self.row_heights();
+        let mut nh = hs.clone();
+        for (old, new) in new_of.iter().enumerate() {
+            for c in 0..cols {
+                if let Some(v) = old_cells.get(old * cols + c) {
+                    self.cells[new * cols + c].clone_from(v);
+                }
+            }
+            nh[*new] = hs[old];
+        }
+        self.set_row_heights(&nh);
+        for l in &mut self.cell_looks {
+            if l.row < new_of.len() {
+                l.row = new_of[l.row];
+            }
+        }
+        for o in &mut self.objects {
+            if o.row < new_of.len() {
+                o.row = new_of[o.row];
+            }
+        }
+        for m in &mut self.merges {
+            if m[0] >= head && m[0] < new_of.len() {
+                m[0] = new_of[m[0]];
+                m[2] = m[0];
+            }
+        }
+        let map = |r: usize| new_of.get(r).copied();
+        for cell in &mut self.cells {
+            if cell.starts_with('=') {
+                *cell = crate::formulas::remap_rows(cell, &map);
+            }
+        }
+        true
     }
 }
 
